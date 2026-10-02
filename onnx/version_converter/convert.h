@@ -79,6 +79,7 @@
 #include "onnx/version_converter/adapters/split_12_13.h"
 #include "onnx/version_converter/adapters/split_13_12.h"
 #include "onnx/version_converter/adapters/split_17_18.h"
+#include "onnx/version_converter/adapters/stft_30_29.h"
 #include "onnx/version_converter/adapters/sum_8_7.h"
 #include "onnx/version_converter/adapters/topk_10_9.h"
 #include "onnx/version_converter/adapters/topk_9_10.h"
@@ -1349,6 +1350,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(29), OpSetID(30)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Size", OpSetID(29), OpSetID(30)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("STFT", OpSetID(29), OpSetID(30)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(29), OpSetID(30)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(29), OpSetID(30)));
 
@@ -1373,6 +1375,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("Transpose", OpSetID(30), OpSetID(29), fp6_types));
     registerAdapter(std::make_unique<TypeRestriction>("Unsqueeze", OpSetID(30), OpSetID(29), fp6_types));
 
+    registerAdapter(std::make_unique<STFT_30_29>());
     registerLinearAttentionAdapters();
   }
 

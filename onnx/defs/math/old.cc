@@ -3521,4 +3521,6 @@ ONNX_OPERATOR_SET_SCHEMA(
         )ONNX")
                           .c_str()));
 
+ONNX_OPERATOR_SET_SCHEMA(STFT, 17, OpSchema().FillUsing(defs::math::utils::STFTOpGenerator(/*allow_rank2=*/false)));
+
 } // namespace ONNX_NAMESPACE

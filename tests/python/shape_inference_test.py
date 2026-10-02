@@ -14845,7 +14845,7 @@ class TestShapeInference(TestShapeInferenceHelper):
             [],
         )
         with pytest.raises(onnx.shape_inference.InferenceError):
-            self._inferred(graph)
+            self._inferred(graph, opset_imports=[make_opsetid("", 17)])
 
     @pytest.mark.parametrize(
         ("input_name", "input_shape", "node_inputs"),
