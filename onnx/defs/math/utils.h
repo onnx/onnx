@@ -16,6 +16,8 @@
 
 namespace ONNX_NAMESPACE::defs::math::utils {
 
+std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name);
+
 std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_types);
 
 std::function<void(OpSchema&)> EinsumOpGenerator(std::vector<std::string> allowed_types);

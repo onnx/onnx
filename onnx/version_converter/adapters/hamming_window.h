@@ -69,7 +69,25 @@ class HammingWindowAdapter final : public Adapter {
       }
     }
     auto* replacement = values.at(source->outputs()[0]);
-    node->output()->replaceAllUsesWith(replacement);
+    auto* original = node->output();
+    const auto original_name = original->uniqueName();
+    replacement->setElemType(original->elemType());
+    if (original->has_sizes()) {
+      replacement->setSizes(original->sizes());
+    } else {
+      replacement->wipeSizes();
+    }
+    if (original->has_doc_string()) {
+      replacement->setDocString(original->docString());
+    }
+    // Retain the binding's name, including captures, without rewriting unrelated
+    // descendant bindings that shadow it. Rewire only uses in this graph.
+    original->setUniqueName(graph->getNextUniqueName(), false);
+    replacement->setUniqueName(original_name, false);
+    const auto direct_uses = original->uses();
+    for (const auto& use : direct_uses) {
+      use.user->replaceInput(use.offset, replacement);
+    }
     node->destroy();
     return replacement->node();
   }

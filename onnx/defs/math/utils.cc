@@ -466,4 +466,71 @@ std::function<void(OpSchema&)> EinsumOpGenerator(std::vector<std::string> allowe
   };
 }
 
+std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name) {
+  return [=](OpSchema& schema) {
+    std::string doc;
+    POPULATE_OP_DOC_STR(
+        doc = R"DOC(
+Generates a {name} window as described in the paper https://ieeexplore.ieee.org/document/1455106.
+)DOC";
+        ReplaceAll(doc, "{name}", name););
+
+    schema.SetDoc(doc);
+    schema.Attr(
+        "output_datatype",
+        "The data type of the output tensor. "
+        "Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. "
+        "The default value is 1 = FLOAT. ",
+        AttributeProto::INT,
+        static_cast<int64_t>(TensorProto_DataType_FLOAT));
+    schema.Attr(
+        "periodic",
+        "If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window "
+        "of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.",
+        AttributeProto::INT,
+        static_cast<int64_t>(1));
+    schema.Input(
+        0,
+        "size",
+        "A scalar value indicating the length of the window.",
+        "T1",
+        OpSchema::Single,
+        true,
+        1,
+        OpSchema::NonDifferentiable);
+    std::string output_doc("A {name} window with length: size. The output has the shape: [size].");
+    ReplaceAll(output_doc, "{name}", name);
+    schema.Output(0, "output", output_doc, "T2", OpSchema::Single, true, 1, OpSchema::NonDifferentiable);
+    schema.TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
+      // Update the output data type to the output_datatype
+      auto output_datatype = getAttribute(ctx, "output_datatype", static_cast<int64_t>(TensorProto_DataType_FLOAT));
+      updateOutputElemType(ctx, 0, narrow<int32_t>(output_datatype));
+
+      if (!hasInputShape(ctx, 0)) {
+        // If no shape is available for the input, skip shape inference.
+        return;
+      }
+
+      const auto* const size = ctx.getInputData(0);
+      if (size == nullptr) {
+        // Size is not available, so return early
+        return;
+      }
+
+      if (size->dims_size() != 0) {
+        fail_shape_inference("size input must be a scalar.");
+      }
+
+      auto size_value = defs::math::utils::GetScalarValueFromTensor<int64_t>(size);
+      if (size_value <= 0) {
+        fail_shape_inference("size input must be greater than 0.");
+      }
+
+      ONNX_NAMESPACE::TensorShapeProto result_shape;
+      result_shape.add_dim()->set_dim_value(size_value);
+      updateOutputShape(ctx, 0, result_shape);
+    });
+  };
+}
+
 } // namespace ONNX_NAMESPACE::defs::math::utils

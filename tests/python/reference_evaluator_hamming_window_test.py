@@ -127,3 +127,138 @@ def test_hamming_conversion_in_subgraphs(source, target, capture_output):
         np.testing.assert_array_equal(
             after.run(None, feeds)[0], before.run(None, feeds)[0]
         )
+
+
+@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
+@pytest.mark.parametrize("binding", ["input", "initializer", "intermediate"])
+@pytest.mark.parametrize("depth", [1, 2])
+def test_hamming_conversion_avoids_unused_enclosing_names(
+    source, target, binding, depth
+):
+    window = make_window_model(source, 0, TensorProto.FLOAT)
+    branch = helper.make_graph(
+        [*window.graph.node], "window", [], [*window.graph.output]
+    )
+    for level in range(1, depth):
+        output = f"nested_result_{level}"
+        branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "If",
+                    ["condition"],
+                    [output],
+                    then_branch=branch,
+                    else_branch=branch,
+                )
+            ],
+            f"level_{level}",
+            [],
+            [helper.make_tensor_value_info(output, TensorProto.FLOAT, [None])],
+        )
+    inputs = [
+        *window.graph.input,
+        helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
+    ]
+    nodes, initializers = [], []
+    feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(True)}
+    # These names are visible to the branch but never captured by it.
+    for index in range(1, 65):
+        name = f"_v_{index}"
+        value = helper.make_tensor(name, TensorProto.FLOAT, [], [0.0])
+        if binding == "input":
+            inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, []))
+            feeds[name] = np.array(0.0, dtype=np.float32)
+        elif binding == "initializer":
+            initializers.append(value)
+        else:
+            nodes.append(helper.make_node("Constant", [], [name], value=value))
+    nodes.append(
+        helper.make_node(
+            "If", ["condition"], ["result"], then_branch=branch, else_branch=branch
+        )
+    )
+    model = helper.make_model(
+        helper.make_graph(
+            nodes,
+            "enclosing",
+            inputs,
+            [helper.make_tensor_value_info("result", TensorProto.FLOAT, [None])],
+            initializer=initializers,
+        ),
+        opset_imports=[helper.make_opsetid("", source)],
+    )
+    onnx.checker.check_model(model, full_check=True)
+    expected = ReferenceEvaluator(model, new_ops=[HammingWindow]).run(None, feeds)[0]
+    converted = version_converter.convert_version(model, target)
+    onnx.checker.check_model(converted, full_check=True)
+    np.testing.assert_array_equal(
+        ReferenceEvaluator(converted).run(None, feeds)[0], expected
+    )
+
+
+@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
+def test_hamming_conversion_keeps_shadowed_descendant_capture(source, target):
+    leaf = helper.make_graph(
+        [helper.make_node("Identity", ["y"], ["leaf_output"])],
+        "leaf",
+        [],
+        [helper.make_tensor_value_info("leaf_output", TensorProto.FLOAT, [2])],
+    )
+    shadow = helper.make_graph(
+        [
+            helper.make_node(
+                "Constant",
+                [],
+                ["y"],
+                value=helper.make_tensor("local", TensorProto.FLOAT, [2], [2.0, 3.0]),
+            ),
+            helper.make_node(
+                "If",
+                ["condition"],
+                ["nested_output"],
+                then_branch=leaf,
+                else_branch=leaf,
+            ),
+        ],
+        "shadow",
+        [],
+        [helper.make_tensor_value_info("nested_output", TensorProto.FLOAT, [2])],
+    )
+    # The local y is defined before, and is unrelated to, the outer window's y.
+    nodes = [
+        helper.make_node(
+            "If",
+            ["condition"],
+            ["shadow_output"],
+            then_branch=shadow,
+            else_branch=shadow,
+        ),
+        helper.make_node("HammingWindow", ["size"], ["y"]),
+        helper.make_node("Identity", ["y"], ["window_output"]),
+    ]
+    model = helper.make_model(
+        helper.make_graph(
+            nodes,
+            "shadowed",
+            [
+                helper.make_tensor_value_info("size", TensorProto.INT64, []),
+                helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
+            ],
+            [
+                helper.make_tensor_value_info("shadow_output", TensorProto.FLOAT, [2]),
+                helper.make_tensor_value_info(
+                    "window_output", TensorProto.FLOAT, [None]
+                ),
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", source)],
+    )
+    onnx.checker.check_model(model, full_check=True)
+    converted = version_converter.convert_version(model, target)
+    onnx.checker.check_model(converted, full_check=True)
+    for condition in (False, True):
+        feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(condition)}
+        expected = ReferenceEvaluator(model, new_ops=[HammingWindow]).run(None, feeds)
+        actual = ReferenceEvaluator(converted).run(None, feeds)
+        for result, original in zip(actual, expected, strict=False):
+            np.testing.assert_array_equal(result, original)
