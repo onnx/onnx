@@ -46,6 +46,11 @@ _QUANT_INTEGER_RANGES = {
 }
 
 
+# Bound used to keep the float to int32 cast well defined. The int32 maximum is
+# not exactly representable in float32, so a smaller power of two is used.
+_INT32_CAST_LIMIT = 1 << 30
+
+
 class _CommonQuantizeLinear(OpRun):
     def _run(
         self,
@@ -86,7 +91,12 @@ class _CommonQuantizeLinear(OpRun):
             x = x / y_scale
 
         if tensor_type in _QUANT_INTEGER_RANGES:
-            xi = np.rint(x).astype(np.int32)
+            # Clip in floating point before the int32 cast. Values outside the
+            # int32 range, including +/-inf, cast to INT32_MIN and would then
+            # saturate to the minimum of the output type instead of the maximum.
+            xi = np.rint(
+                np.clip(x.astype(np.float64), -_INT32_CAST_LIMIT, _INT32_CAST_LIMIT)
+            ).astype(np.int32)
             if zero_point is not None:
                 xi += zero_point
             dtype = tensor_dtype_to_np_dtype(tensor_type)
