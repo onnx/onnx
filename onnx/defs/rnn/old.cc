@@ -79,6 +79,7 @@ static void RNNShapeInference_opset14(InferenceContext& ctx) {
 }
 static std::function<void(OpSchema&)> RNNDocGenerator_opset14(const char* /*name*/) {
   return [=](OpSchema& schema) {
+    // Register execution and activation attributes, including opset-14 layout semantics.
     schema.Attr(
         "direction",
         "Specify if the RNN is forward, reverse, or bidirectional. "
@@ -121,6 +122,7 @@ static std::function<void(OpSchema&)> RNNDocGenerator_opset14(const char* /*name
         "of activations. No clip if not specified.",
         AttributeProto::FLOAT,
         OPTIONAL_VALUE);
+    // Describe the sequence input, optional lengths, and initial hidden state.
     schema.Input(
         0,
         "X",
@@ -152,6 +154,7 @@ static std::function<void(OpSchema&)> RNNDocGenerator_opset14(const char* /*name
         true,
         1,
         OpSchema::NonDifferentiable);
+    // Describe both the complete hidden-state sequence and its final value.
     schema.Output(
         0,
         "Y",
@@ -172,6 +175,7 @@ static std::function<void(OpSchema&)> RNNDocGenerator_opset14(const char* /*name
         true,
         1,
         OpSchema::Differentiable);
+    // Finish with type constraints and layout-aware shape inference.
     schema.TypeConstraint(
         "T", {types::Float16, types::Float, types::Double}, "Constrain input and output types to float tensors.");
     schema.TypeConstraint("T1", {types::Int32}, "Constrain seq_lens to integer tensor.");

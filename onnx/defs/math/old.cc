@@ -30,12 +30,14 @@ static bool BuildContextDependentFunctionBody_opset13(
   std::string reduction_attr =
       reduction_attr_proto != nullptr && reduction_attr_proto->has_s() ? reduction_attr_proto->s() : "mean";
 
+  // Seed the gather and slice inputs shared by every loss-reduction path.
   FunctionBuilder builder(functionProto);
   builder.Const1D("const_zero", static_cast<int64_t>(0))
       .Const1D("const_one", static_cast<int64_t>(1))
       .Const1D("axes", static_cast<int64_t>(1))
       .Add("expanded_target = Unsqueeze (target, axes)");
 
+  // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     builder.Add(R"(
       input_gather_element = GatherElements <axis = 1> (input, expanded_target)
@@ -73,6 +75,7 @@ static bool BuildContextDependentFunctionBody_opset13(
       }
     }
   } else {
+    // Mask ignored targets before gathering so out-of-range ignore values are safe.
     builder.Const1D("const_ignore_index", ctx.getAttribute("ignore_index")->i());
     builder.Add(R"(
       const_zero_target_typed = Sub (expanded_target, expanded_target)
@@ -126,6 +129,7 @@ static bool BuildContextDependentFunctionBody_opset13(
     }
   }
 
+  // Materialize the selected weighting and reduction path as the function body.
   schema.BuildFunction(functionProto);
   return true;
 }
@@ -1571,6 +1575,7 @@ static bool BuildContextDependentFunctionBody_opset12(
   const auto* const reduction_attr_proto = ctx.getAttribute("reduction");
   std::string reduction_attr =
       reduction_attr_proto != nullptr && reduction_attr_proto->has_s() ? reduction_attr_proto->s() : "mean";
+  // Seed the node list with constants and target expansion shared by every reduction path.
   std::vector<FunctionBodyHelper::NodeDef> body;
   body.reserve(23);
   body.push_back({{"const_zero"}, "Constant", {}, {MakeAttribute("value", ToDimensionOneTensor_old(0))}});
@@ -1579,6 +1584,7 @@ static bool BuildContextDependentFunctionBody_opset12(
 
   body.push_back({{"expanded_target"}, "Unsqueeze", {"target"}, {MakeAttribute("axes", std::vector<int64_t>({1}))}});
 
+  // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     body.push_back(
         {{"input_gather_element"},
@@ -1624,6 +1630,7 @@ static bool BuildContextDependentFunctionBody_opset12(
       }
     }
   } else {
+    // Mask ignored targets before gathering so out-of-range ignore values are safe.
     body.push_back(
         {{"const_ignore_index"},
          "Constant",
@@ -1710,6 +1717,7 @@ static bool BuildContextDependentFunctionBody_opset12(
     }
   }
 
+  // Convert the selected weighting and reduction path into the function body.
   auto func_nodes = FunctionBodyHelper::BuildNodes(body);
   for (const auto& node : func_nodes) {
     auto* new_node = functionProto.add_node();

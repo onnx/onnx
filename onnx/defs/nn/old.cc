@@ -898,6 +898,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static std::function<void(OpSchema&)> ConvTransposeOpSchemaGenerator_opset11(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the filter description and output-shape equations into the historical documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -917,6 +918,7 @@ output_shape can also be explicitly specified in which case pads values are auto
     )DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the opset-11 data, filter, optional bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -968,6 +970,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         true,
         1,
         OpSchema::Differentiable);
+    // Constrain element types before registering spatial and output-shape controls.
     schema.TypeConstraint(
         "T", {types::Float16, types::Float, types::Double}, "Constrain input and output types to float tensors.");
     schema.Attr(
@@ -1013,6 +1016,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         "number of groups input channels and output channels are divided into.",
         AttributeProto::INT,
         static_cast<int64_t>(1));
+    // Preserve the opset-11 output-shape rules through its dedicated inference routine.
     schema.TypeAndShapeInferenceFunction([](InferenceContext& ctx) { convTransposeShapeInference_opset11(ctx); });
   };
 }
@@ -1021,6 +1025,7 @@ ONNX_OPERATOR_SET_SCHEMA(ConvTranspose, 11, OpSchema().FillUsing(ConvTransposeOp
 
 static std::function<void(OpSchema&)> ConvOpSchemaGenerator_opset11(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the caller-provided filter description into the historical Conv documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1028,6 +1033,7 @@ The convolution operator consumes an input tensor and {filter_desc}, and
 computes the output.)DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the opset-11 data, filter, optional bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -1091,6 +1097,7 @@ computes the output.)DOC";
         true,
         1,
         OpSchema::Differentiable);
+    // Register the type constraints and spatial attributes used by inference.
     schema.TypeConstraint(
         "T", {types::Float16, types::Float, types::Double}, "Constrain input and output types to float tensors.");
     schema.Attr(
@@ -1115,6 +1122,7 @@ computes the output.)DOC";
         "number of groups input channels and output channels are divided into.",
         AttributeProto::INT,
         static_cast<int64_t>(1));
+    // Apply the historical convolution shape rules for this schema version.
     schema.TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
       propagateElemTypeFromInputToOutput(ctx, 0, 0);
       convPoolShapeInference_opset19(ctx, true, false, 0, 1);
@@ -1400,6 +1408,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator_opset19(
     bool use_dilation,
     bool supports8bit = false) {
   return [=](OpSchema& schema) {
+    // Expand the pooling variant's parameters into its opset-19 documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1443,6 +1452,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator_opset19(
             "{kernelSpatialShape}",
             use_dilation ? "((kernel_spatial_shape[i] - 1) * dilations[i] + 1)" : "kernel_spatial_shape[i]"););
     schema.SetDoc(doc);
+    // Register the spatial controls shared by average and max pooling.
     schema.Attr("kernel_shape", "The size of the kernel along each axis.", AttributeProto::INTS);
     schema.Attr(
         "strides",
@@ -1456,6 +1466,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator_opset19(
         "Whether to use ceil or floor (default) to compute the output shape.",
         AttributeProto::INT,
         static_cast<int64_t>(0));
+    // Describe the common input and primary output contracts.
     schema.Input(
         0,
         "X",
@@ -1487,6 +1498,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator_opset19(
         true,
         1,
         OpSchema::Differentiable);
+    // Select the variant's element types and preserve opset-19 shape rules.
     schema.TypeConstraint(
         "T",
         GetSupportedDataTypesForPoolingOps_opset19(supports8bit),

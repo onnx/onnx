@@ -230,6 +230,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
     bool use_dilation,
     bool supports8bit = false) {
   return [=](OpSchema& schema) {
+    // Expand the pooling variant's parameters into its operator documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -273,6 +274,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
             "{kernelSpatialShape}",
             use_dilation ? "((kernel_spatial_shape[i] - 1) * dilations[i] + 1)" : "kernel_spatial_shape[i]"););
     schema.SetDoc(doc);
+    // Register the spatial controls shared by average and max pooling.
     schema.Attr("kernel_shape", "The size of the kernel along each axis.", AttributeProto::INTS);
     schema.Attr(
         "strides",
@@ -286,6 +288,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
         "Whether to use ceil or floor (default) to compute the output shape.",
         AttributeProto::INT,
         static_cast<int64_t>(0));
+    // Describe the common input and primary output contracts.
     schema.Input(
         0,
         "X",
@@ -317,6 +320,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
         true,
         1,
         OpSchema::Differentiable);
+    // Select the variant's element types and attach pooling shape inference.
     schema.TypeConstraint(
         "T",
         GetSupportedDataTypesForPoolingOps(supports8bit),
@@ -738,6 +742,7 @@ ONNX_OPERATOR_SET_SCHEMA(MaxRoiPool, 22, OpSchema().FillUsing(RoiPoolOpSchemaGen
 
 static std::function<void(OpSchema&)> ConvOpSchemaGenerator(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the caller-provided filter description into the Conv documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -745,6 +750,7 @@ The convolution operator consumes an input tensor and {filter_desc}, and
 computes the output.)DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the data, filter, optional bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -808,6 +814,7 @@ computes the output.)DOC";
         true,
         1,
         OpSchema::Differentiable);
+    // Register the spatial attributes consumed by convolution shape inference.
     schema.TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain input and output types to float tensors.");
     schema.Attr(
         "kernel_shape",
@@ -1289,6 +1296,7 @@ ONNX_API void convTransposeShapeInference(InferenceContext& ctx) {
 
 static std::function<void(OpSchema&)> ConvTransposeOpSchemaGenerator(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the filter description and output-shape equations into the operator documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1308,6 +1316,7 @@ output_shape can also be explicitly specified in which case pads values are auto
     )DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the transposed-convolution data, filter, bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -1359,6 +1368,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         true,
         1,
         OpSchema::Differentiable);
+    // Constrain element types before registering the spatial and output-shape controls.
     schema.TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain input and output types to float tensors.");
     schema.Attr(
         "kernel_shape",
@@ -1403,6 +1413,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         "number of groups input channels and output channels are divided into.",
         AttributeProto::INT,
         static_cast<int64_t>(1));
+    // Delegate output dimensions to the shared transposed-convolution inference routine.
     schema.TypeAndShapeInferenceFunction([](InferenceContext& ctx) { convTransposeShapeInference(ctx); });
   };
 }
