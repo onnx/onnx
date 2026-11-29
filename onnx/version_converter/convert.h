@@ -521,7 +521,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("Flatten", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Floor", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Gather", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
-    registerAdapter(std::make_unique<TypeRestriction>("GatherElements", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("GatherElements", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("GatherND", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Gemm", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Greater", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
@@ -540,13 +541,15 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMax", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceProd", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
-    registerAdapter(std::make_unique<TypeRestriction>("ScatterElements", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("ScatterElements", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("ScatterND", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Sigmoid", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Sign", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Size", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Slice", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
-    registerAdapter(std::make_unique<TypeRestriction>("SoftmaxCrossEntropyLoss", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("SoftmaxCrossEntropyLoss", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("SpaceToDepth", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Sqrt", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("Sum", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
