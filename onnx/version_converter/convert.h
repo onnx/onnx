@@ -1123,6 +1123,10 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSumExp", OpSetID(28), OpSetID(27)));
 
     /******** 28 -> 29 ********/
+    registerAdapter(std::make_unique<CompatibleAdapter>("RandomNormal", OpSetID(28), OpSetID(29)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("RandomNormalLike", OpSetID(28), OpSetID(29)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("RandomUniform", OpSetID(28), OpSetID(29)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("RandomUniformLike", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<CompatibleAdapter>("CausalConvWithState", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<MeanVarianceNormalization_28_29>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Gemm", OpSetID(28), OpSetID(29)));
@@ -1131,6 +1135,20 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ScatterND", OpSetID(28), OpSetID(29)));
 
     /******** 29 -> 28 ********/
+    for (const auto* op : {"RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"}) {
+      registerAdapter(op, 29, 28, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+        const size_t state_index =
+            node->kind() == Symbol("RandomNormalLike") || node->kind() == Symbol("RandomUniformLike") ? 1 : 0;
+        ONNX_ASSERTM(
+            node->inputs().size() <= state_index || node->inputs()[state_index]->uniqueName().empty(),
+            "Cannot downgrade explicit PRNG state sampling to opset 28.");
+        if (node->inputs().size() > state_index) {
+          node->removeInput(state_index);
+        }
+        return node;
+      });
+    }
+
     registerAdapter("CausalConvWithState", 29, 28, RemoveAttribute(Symbol("dilation"), int64_t{1}));
     registerAdapter(std::make_unique<MeanVarianceNormalization_29_28>());
     registerAdapter(std::make_unique<Gemm_29_28>());

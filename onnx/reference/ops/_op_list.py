@@ -178,10 +178,14 @@ __all__ = [
     "QuantizeLinear_21",
     "QuantizeLinear_23",
     "QuantizeLinear_25",
-    "RandomNormal",
-    "RandomNormalLike",
-    "RandomUniform",
-    "RandomUniformLike",
+    "RandomNormal_1",
+    "RandomNormal_29",
+    "RandomNormalLike_1",
+    "RandomNormalLike_29",
+    "RandomUniform_1",
+    "RandomUniform_29",
+    "RandomUniformLike_1",
+    "RandomUniformLike_29",
     "Range",
     "Reciprocal",
     "ReduceL1_1",
@@ -460,10 +464,16 @@ from onnx.reference.ops.op_quantize_linear import (
     QuantizeLinear_23,
     QuantizeLinear_25,
 )
-from onnx.reference.ops.op_random_normal import RandomNormal
-from onnx.reference.ops.op_random_normal_like import RandomNormalLike
-from onnx.reference.ops.op_random_uniform import RandomUniform
-from onnx.reference.ops.op_random_uniform_like import RandomUniformLike
+from onnx.reference.ops.op_random_normal import RandomNormal_1, RandomNormal_29
+from onnx.reference.ops.op_random_normal_like import (
+    RandomNormalLike_1,
+    RandomNormalLike_29,
+)
+from onnx.reference.ops.op_random_uniform import RandomUniform_1, RandomUniform_29
+from onnx.reference.ops.op_random_uniform_like import (
+    RandomUniformLike_1,
+    RandomUniformLike_29,
+)
 from onnx.reference.ops.op_range import Range
 from onnx.reference.ops.op_reciprocal import Reciprocal
 from onnx.reference.ops.op_reduce_l1 import ReduceL1_1, ReduceL1_18

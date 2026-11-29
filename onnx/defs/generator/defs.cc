@@ -208,11 +208,42 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateShapeFromInputToOutput(ctx, 0, 0);
         }));
 
+static void ValidateSamplingState(InferenceContext& ctx, size_t index) {
+  if (ctx.getNumInputs() <= index || ctx.getInputType(index) == nullptr) {
+    return;
+  }
+  if (ctx.getAttribute("seed") != nullptr) {
+    fail_shape_inference("The 'seed' attribute and 'prng_state' input are mutually exclusive.");
+  }
+  if (hasInputShape(ctx, index)) {
+    const auto& shape = getInputShape(ctx, index);
+    if (shape.dim_size() != 1 || (shape.dim(0).has_dim_value() && shape.dim(0).dim_value() != 2)) {
+      fail_shape_inference("The 'prng_state' input must have shape [2].");
+    }
+  }
+}
+
+static void RandomInference29(InferenceContext& ctx) {
+  ValidateSamplingState(ctx, 0);
+  propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0, TensorProto::FLOAT);
+  propagateShapeFromAttributeToOutput(ctx, "shape", 0);
+}
+
+static void RandomLikeInference29(InferenceContext& ctx) {
+  ValidateSamplingState(ctx, 1);
+  if (ctx.getAttribute("dtype") != nullptr) {
+    propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0);
+  } else {
+    propagateElemTypeFromInputToOutput(ctx, 0, 0);
+  }
+  propagateShapeFromInputToOutput(ctx, 0, 0);
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     RandomUniform,
-    22,
+    29,
     OpSchema()
-        .SetDoc(kDoc_RandomUniform_ver1)
+        .SetDoc(std::string(kDoc_RandomUniform_ver1) + kDoc_RandomSampling_ver29)
         .Attr("low", "Lower boundary of the output values.", AttributeProto::FLOAT, 0.0f)
         .Attr("high", "Upper boundary of the output values.", AttributeProto::FLOAT, 1.0f)
         .Attr(
@@ -226,19 +257,22 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::INT,
             static_cast<int64_t>(TensorProto::FLOAT))
         .Attr("shape", "The shape of the output tensor.", AttributeProto::INTS)
+        .Input(
+            0,
+            "prng_state",
+            "Optional Threefry key: int64[2], with words in [0, 2^32).",
+            "tensor(int64)",
+            OpSchema::Optional)
         .Output(0, "output", "Output tensor of random values drawn from uniform distribution", "T")
         .TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain output types to float tensors.")
         .SetNodeDeterminism(OpSchema::NodeDeterminism::NonDeterministic)
-        .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
-          propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0, TensorProto::FLOAT);
-          propagateShapeFromAttributeToOutput(ctx, "shape", 0);
-        }));
+        .TypeAndShapeInferenceFunction(RandomInference29));
 
 ONNX_OPERATOR_SET_SCHEMA(
     RandomNormal,
-    22,
+    29,
     OpSchema()
-        .SetDoc(kDoc_RandomNormal_ver1)
+        .SetDoc(std::string(kDoc_RandomNormal_ver1) + kDoc_RandomSampling_ver29)
         .Attr("mean", "The mean of the normal distribution.", AttributeProto::FLOAT, 0.0f)
         .Attr("scale", "The standard deviation of the normal distribution.", AttributeProto::FLOAT, 1.0f)
         .Attr(
@@ -252,19 +286,22 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::INT,
             static_cast<int64_t>(TensorProto::FLOAT))
         .Attr("shape", "The shape of the output tensor.", AttributeProto::INTS)
+        .Input(
+            0,
+            "prng_state",
+            "Optional Threefry key: int64[2], with words in [0, 2^32).",
+            "tensor(int64)",
+            OpSchema::Optional)
         .Output(0, "output", "Output tensor of random values drawn from normal distribution", "T")
         .TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain output types to float tensors.")
         .SetNodeDeterminism(OpSchema::NodeDeterminism::NonDeterministic)
-        .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
-          propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0, TensorProto::FLOAT);
-          propagateShapeFromAttributeToOutput(ctx, "shape", 0);
-        }));
+        .TypeAndShapeInferenceFunction(RandomInference29));
 
 ONNX_OPERATOR_SET_SCHEMA(
     RandomUniformLike,
-    22,
+    29,
     OpSchema()
-        .SetDoc(kDoc_RandomUniformLike_ver1)
+        .SetDoc(std::string(kDoc_RandomUniformLike_ver1) + kDoc_RandomSampling_ver29)
         .Attr("low", "Lower boundary of the output values.", AttributeProto::FLOAT, 0.0f)
         .Attr("high", "Upper boundary of the output values.", AttributeProto::FLOAT, 1.0f)
         .Attr(
@@ -279,6 +316,12 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::INT,
             OPTIONAL_VALUE)
         .Input(0, "input", "Input tensor to copy shape and optionally type information from.", "T1")
+        .Input(
+            1,
+            "prng_state",
+            "Optional Threefry key: int64[2], with words in [0, 2^32).",
+            "tensor(int64)",
+            OpSchema::Optional)
         .Output(0, "output", "Output tensor of random values drawn from uniform distribution", "T2")
         .TypeConstraint(
             "T1",
@@ -286,22 +329,13 @@ ONNX_OPERATOR_SET_SCHEMA(
             "Constrain to any tensor type. If the dtype attribute is not provided this must be a valid output type.")
         .TypeConstraint("T2", OpSchema::all_float_types_ir4(), "Constrain output types to float tensors.")
         .SetNodeDeterminism(OpSchema::NodeDeterminism::NonDeterministic)
-        .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
-          if (ctx.getAttribute("dtype") != nullptr)
-            propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0);
-          else
-            propagateElemTypeFromInputToOutput(ctx, 0, 0);
-          if (!hasNInputShapes(ctx, 1)) {
-            return;
-          }
-          propagateShapeFromInputToOutput(ctx, 0, 0);
-        }));
+        .TypeAndShapeInferenceFunction(RandomLikeInference29));
 
 ONNX_OPERATOR_SET_SCHEMA(
     RandomNormalLike,
-    22,
+    29,
     OpSchema()
-        .SetDoc(kDoc_RandomNormalLike_ver1)
+        .SetDoc(std::string(kDoc_RandomNormalLike_ver1) + kDoc_RandomSampling_ver29)
         .Attr("mean", "The mean of the normal distribution.", AttributeProto::FLOAT, 0.0f)
         .Attr("scale", "The standard deviation of the normal distribution.", AttributeProto::FLOAT, 1.0f)
         .Attr(
@@ -316,6 +350,12 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::INT,
             OPTIONAL_VALUE)
         .Input(0, "input", "Input tensor to copy shape and optionally type information from.", "T1")
+        .Input(
+            1,
+            "prng_state",
+            "Optional Threefry key: int64[2], with words in [0, 2^32).",
+            "tensor(int64)",
+            OpSchema::Optional)
         .Output(0, "output", "Output tensor of random values drawn from normal distribution", "T2")
         .TypeConstraint(
             "T1",
@@ -323,16 +363,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "Constrain to any tensor type. If the dtype attribute is not provided this must be a valid output type.")
         .TypeConstraint("T2", OpSchema::all_float_types_ir4(), "Constrain output types to float tensors.")
         .SetNodeDeterminism(OpSchema::NodeDeterminism::NonDeterministic)
-        .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
-          if (ctx.getAttribute("dtype") != nullptr)
-            propagateElemTypeFromAttributeToOutput(ctx, "dtype", 0);
-          else
-            propagateElemTypeFromInputToOutput(ctx, 0, 0);
-          if (!hasNInputShapes(ctx, 1)) {
-            return;
-          }
-          propagateShapeFromInputToOutput(ctx, 0, 0);
-        }));
+        .TypeAndShapeInferenceFunction(RandomLikeInference29));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Multinomial,

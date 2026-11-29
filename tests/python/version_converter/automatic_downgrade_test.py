@@ -56,6 +56,20 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         mode = "strict_downgrade" if strict_check else "downgrade"
         self._test_op_conversion(op, *args, **kwargs, mode=mode)
 
+    @pytest.mark.parametrize(
+        "op", ["RandomUniform", "RandomNormal", "RandomUniformLike", "RandomNormalLike"]
+    )
+    def test_random_without_explicit_state(self, op) -> None:
+        like = op.endswith("Like")
+        self._test_op_downgrade(
+            op,
+            28,
+            [[2, 3]] if like else [],
+            [[2, 3]],
+            attrs={"seed": 7.0, **({} if like else {"shape": [2, 3]})},
+            strict_check=True,
+        )
+
     def test_prng_state_ops(self) -> None:
         self._test_op_downgrade(
             "InitPRNG",

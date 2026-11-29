@@ -12,7 +12,7 @@ from onnx.reference.op_run import OpRun
 class _CommonRandom(OpRun):
     def __init__(self, onnx_node, run_params):
         OpRun.__init__(self, onnx_node, run_params)
-        if hasattr(self, "shape") and len(self.shape) == 0:
+        if hasattr(self, "shape") and len(self.shape) == 0 and not any(onnx_node.input):
             raise ValueError(  # pragma: no cover
                 f"shape cannot be empty for operator {self.__class__.__name__}."
             )

@@ -38,6 +38,32 @@ Threefry2x32 to the input state and the 64-bit counter i. With `data`, output i
 is produced by folding `data[i]` into the input state.
 )DOC";
 
+const char kDoc_RandomSampling_ver29[] = R"DOC(
+
+Explicit PRNG state sampling (since opset 29):
+The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+random state. It is an int64 tensor of shape [2], with each element storing an
+unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+Supplying both `seed` and `prng_state` is invalid. Without the state input,
+legacy seed-based behavior is preserved.
+
+For explicit-state sampling, distribution parameters must be finite. Uniform
+bounds must satisfy `low < high` and contain at least one finite value
+representable in the output type; samples must remain in the half-open interval
+`[low, high)` after rounding. Normal scale must be nonnegative.
+
+With a state input, identical inputs, shapes, types, and attributes reproduce
+identical samples within an implementation. Sampling does not modify the key
+or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+reusing a key intentionally repeats its stream. Independent draws may be
+reordered without changing their results.
+
+The conversion of PRNG bits to distribution samples is implementation-defined,
+including the normal-distribution transformation. Bitwise-identical samples
+across implementations are not required. See [the reference sampling
+implementation](PRNG.md) for an example and reproducibility demonstrations.
+)DOC";
+
 const char kDoc_BitShift_ver11[] = R"DOC(
 Bitwise shift operator performs element-wise operation. For each input element, if the
 attribute "direction" is "RIGHT", this operator moves its binary representation toward
@@ -6909,6 +6935,7 @@ const char kDoc_NonZero_ver9[] = R"DOC(
     but for scalar input, NonZero produces output shape (0, N) instead of (1, N), which is different from Numpy's behavior.
 )DOC";
 #else
+const char kDoc_RandomSampling_ver29[] = "";
 const char kDoc_InitPRNG_ver29[] = "";
 const char kDoc_SplitPRNG_ver29[] = "";
 const char kDoc_BitShift_ver11[] = "";

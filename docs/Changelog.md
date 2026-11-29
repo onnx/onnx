@@ -35409,6 +35409,305 @@ This version of the operator has been available since version 29 of the default 
 <dd>Unsigned storage word tensors.</dd>
 </dl>
 
+### <a name="RandomNormal-29"></a>**RandomNormal-29**</a>
+
+  Generate a tensor with random values drawn from a normal distribution. The shape
+  of the tensor is specified by the `shape` argument and the parameter of the normal distribution
+  specified by `mean` and `scale`.
+
+  The data type is specified by the 'dtype' argument. The 'dtype' argument must
+  be one of the data types specified in the 'DataType' enum field in the
+  TensorProto message.
+
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Attributes
+
+<dl>
+<dt><tt>dtype</tt> : int (default is 1)</dt>
+<dd>The data type for the elements of the output tensor. Default is TensorProto::FLOAT.</dd>
+<dt><tt>mean</tt> : float (default is 0.0)</dt>
+<dd>The mean of the normal distribution.</dd>
+<dt><tt>scale</tt> : float (default is 1.0)</dt>
+<dd>The standard deviation of the normal distribution.</dd>
+<dt><tt>seed</tt> : float</dt>
+<dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
+<dt><tt>shape</tt> : list of ints (required)</dt>
+<dd>The shape of the output tensor.</dd>
+</dl>
+
+#### Inputs (0 - 1)
+
+<dl>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>output</tt> : T</dt>
+<dd>Output tensor of random values drawn from normal distribution</dd>
+</dl>
+
+#### Type Constraints
+
+<dl>
+<dt><tt>T</tt> : tensor(bfloat16), tensor(float16), tensor(float), tensor(double)</dt>
+<dd>Constrain output types to float tensors.</dd>
+</dl>
+
+### <a name="RandomNormalLike-29"></a>**RandomNormalLike-29**</a>
+
+  Generate a tensor with random values drawn from a normal distribution.
+  The shape of the output tensor is copied from the shape of the input tensor,
+  and the parameters of the normal distribution are specified by `mean` and `scale`.
+
+  The data type is specified by the 'dtype' argument, or copied from the input tensor if not provided.
+  The 'dtype' argument must be one of the data types specified in the 'DataType' enum field in the
+  TensorProto message, and be valid as an output type.
+
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Attributes
+
+<dl>
+<dt><tt>dtype</tt> : int</dt>
+<dd>(Optional) The data type for the elements of the output tensor, if not specified, we will use the data type of the input tensor.</dd>
+<dt><tt>mean</tt> : float (default is 0.0)</dt>
+<dd>The mean of the normal distribution.</dd>
+<dt><tt>scale</tt> : float (default is 1.0)</dt>
+<dd>The standard deviation of the normal distribution.</dd>
+<dt><tt>seed</tt> : float</dt>
+<dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
+</dl>
+
+#### Inputs (1 - 2)
+
+<dl>
+<dt><tt>input</tt> : T1</dt>
+<dd>Input tensor to copy shape and optionally type information from.</dd>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>output</tt> : T2</dt>
+<dd>Output tensor of random values drawn from normal distribution</dd>
+</dl>
+
+#### Type Constraints
+
+<dl>
+<dt><tt>T1</tt> : tensor(uint8), tensor(uint16), tensor(uint32), tensor(uint64), tensor(int8), tensor(int16), tensor(int32), tensor(int64), tensor(bfloat16), tensor(float16), tensor(float), tensor(double), tensor(string), tensor(bool), tensor(complex64), tensor(complex128)</dt>
+<dd>Constrain to any tensor type. If the dtype attribute is not provided this must be a valid output type.</dd>
+<dt><tt>T2</tt> : tensor(bfloat16), tensor(float16), tensor(float), tensor(double)</dt>
+<dd>Constrain output types to float tensors.</dd>
+</dl>
+
+### <a name="RandomUniform-29"></a>**RandomUniform-29**</a>
+
+  Generate a tensor with random values drawn from a uniform distribution. The shape
+  of the tensor is specified by the `shape` argument and the range by `low` and `high`.
+
+  The data type is specified by the 'dtype' argument. The 'dtype' argument must
+  be one of the data types specified in the 'DataType' enum field in the
+  TensorProto message.
+
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Attributes
+
+<dl>
+<dt><tt>dtype</tt> : int (default is 1)</dt>
+<dd>The data type for the elements of the output tensor. If not specified, default is TensorProto::FLOAT.</dd>
+<dt><tt>high</tt> : float (default is 1.0)</dt>
+<dd>Upper boundary of the output values.</dd>
+<dt><tt>low</tt> : float (default is 0.0)</dt>
+<dd>Lower boundary of the output values.</dd>
+<dt><tt>seed</tt> : float</dt>
+<dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
+<dt><tt>shape</tt> : list of ints (required)</dt>
+<dd>The shape of the output tensor.</dd>
+</dl>
+
+#### Inputs (0 - 1)
+
+<dl>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>output</tt> : T</dt>
+<dd>Output tensor of random values drawn from uniform distribution</dd>
+</dl>
+
+#### Type Constraints
+
+<dl>
+<dt><tt>T</tt> : tensor(bfloat16), tensor(float16), tensor(float), tensor(double)</dt>
+<dd>Constrain output types to float tensors.</dd>
+</dl>
+
+### <a name="RandomUniformLike-29"></a>**RandomUniformLike-29**</a>
+
+  Generate a tensor with random values drawn from a uniform distribution.
+  The shape of the output tensor is copied from the shape of the input tensor,
+  and the parameters of the uniform distribution are specified by `low` and `high`.
+
+  The data type is specified by the 'dtype' argument, or copied from the input tensor if not provided.
+  The 'dtype' argument must be one of the data types specified in the 'DataType' enum field in the
+  TensorProto message and be valid as an output type.
+
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Attributes
+
+<dl>
+<dt><tt>dtype</tt> : int</dt>
+<dd>(Optional) The data type for the elements of the output tensor, if not specified, we will use the data type of the input tensor.</dd>
+<dt><tt>high</tt> : float (default is 1.0)</dt>
+<dd>Upper boundary of the output values.</dd>
+<dt><tt>low</tt> : float (default is 0.0)</dt>
+<dd>Lower boundary of the output values.</dd>
+<dt><tt>seed</tt> : float</dt>
+<dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
+</dl>
+
+#### Inputs (1 - 2)
+
+<dl>
+<dt><tt>input</tt> : T1</dt>
+<dd>Input tensor to copy shape and optionally type information from.</dd>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>output</tt> : T2</dt>
+<dd>Output tensor of random values drawn from uniform distribution</dd>
+</dl>
+
+#### Type Constraints
+
+<dl>
+<dt><tt>T1</tt> : tensor(uint8), tensor(uint16), tensor(uint32), tensor(uint64), tensor(int8), tensor(int16), tensor(int32), tensor(int64), tensor(bfloat16), tensor(float16), tensor(float), tensor(double), tensor(string), tensor(bool), tensor(complex64), tensor(complex128)</dt>
+<dd>Constrain to any tensor type. If the dtype attribute is not provided this must be a valid output type.</dd>
+<dt><tt>T2</tt> : tensor(bfloat16), tensor(float16), tensor(float), tensor(double)</dt>
+<dd>Constrain output types to float tensors.</dd>
+</dl>
+
 ### <a name="ScatterElements-29"></a>**ScatterElements-29**</a>
 
   ScatterElements takes three inputs `data`, `indices`, and `updates` of the same

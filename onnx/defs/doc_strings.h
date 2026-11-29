@@ -68,6 +68,7 @@ extern const char kDoc_Pad_ver24[];
 extern const char kDoc_Pow_ver13[];
 extern const char kDoc_PRelu_ver7[];
 extern const char kDoc_QLinearMatMul_ver10[];
+extern const char kDoc_RandomSampling_ver29[];
 extern const char kDoc_RandomNormal_ver1[];
 extern const char kDoc_RandomNormalLike_ver1[];
 extern const char kDoc_RandomUniform_ver1[];

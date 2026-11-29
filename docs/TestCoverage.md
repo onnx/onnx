@@ -6,7 +6,7 @@
 * [Overall Test Coverage](#overall-test-coverage)
 # Node Test Coverage
 ## Summary
-Node tests have covered 203/212 (95.75%, 5 generators excluded) common operators.
+Node tests have covered 207/216 (95.83%, 1 generators excluded) common operators.
 
 Node tests have covered 1/1 (100.00%, 0 generators excluded) experimental operators.
 
@@ -23213,6 +23213,116 @@ expect(
 </details>
 
 
+### RandomNormal
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormal",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomnormal_keyed",
+)
+```
+
+</details>
+
+
+### RandomNormalLike
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormalLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomnormallike_keyed",
+)
+```
+
+</details>
+
+
+### RandomUniform
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniform",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomuniform_keyed",
+)
+```
+
+</details>
+
+
+### RandomUniformLike
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniformLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomuniformlike_keyed",
+)
+```
+
+</details>
+
+
 ### Range
 There are 4 test cases, listed as following:
 <details>
@@ -34857,18 +34967,6 @@ expect(node, inputs=[x, y], outputs=[z], name="test_xor_bcast4v4d")
 
 
 ### OptionalGetElement (call for test cases)
-
-
-### RandomNormal (random generator operator)
-
-
-### RandomNormalLike (random generator operator)
-
-
-### RandomUniform (random generator operator)
-
-
-### RandomUniformLike (random generator operator)
 
 
 ### SequenceAt (call for test cases)

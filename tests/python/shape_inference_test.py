@@ -5284,6 +5284,50 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph, [make_tensor_value_info("out", TensorProto.DOUBLE, (3, 4, 5))]
         )
 
+    @pytest.mark.parametrize(
+        "op", ["RandomUniform", "RandomNormal", "RandomUniformLike", "RandomNormalLike"]
+    )
+    @pytest.mark.parametrize("state_shape", [(2,), (None,)])
+    def test_keyed_random(self, op, state_shape) -> None:
+        like = op.endswith("Like")
+        inputs = [("state", TensorProto.INT64, state_shape)]
+        names = ["state"]
+        attrs = {"dtype": TensorProto.DOUBLE}
+        if like:
+            inputs.insert(0, ("X", TensorProto.FLOAT, ("N", 3)))
+            names.insert(0, "X")
+        else:
+            attrs["shape"] = (2, 3)
+        graph = self._make_graph(inputs, [make_node(op, names, ["out"], **attrs)], [])
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info(
+                    "out", TensorProto.DOUBLE, ("N", 3) if like else (2, 3)
+                )
+            ],
+            opset_imports=[helper.make_opsetid("", 29)],
+        )
+
+    @pytest.mark.parametrize(
+        "op", ["RandomUniform", "RandomNormal", "RandomUniformLike", "RandomNormalLike"]
+    )
+    @pytest.mark.parametrize("state_shape", [(), (3,), (1, 2)])
+    def test_keyed_random_invalid_state_shape(self, op, state_shape) -> None:
+        like = op.endswith("Like")
+        inputs = [("state", TensorProto.INT64, state_shape)]
+        names = ["state"]
+        attrs = {}
+        if like:
+            inputs.insert(0, ("X", TensorProto.FLOAT, (2, 3)))
+            names.insert(0, "X")
+        else:
+            attrs["shape"] = (2, 3)
+        graph = self._make_graph(inputs, [make_node(op, names, ["out"], **attrs)], [])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 29)])
+        with pytest.raises(onnx.shape_inference.InferenceError, match="prng_state"):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
     def test_init_prng(self) -> None:
         graph = self._make_graph(
             [("seed", TensorProto.INT64, ())],
