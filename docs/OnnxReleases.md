@@ -68,9 +68,7 @@ RC-Candidates
  * User should install the rc-packages with `pip install onnx=={rc version}`
  * Open Issues for external repos:
      * Create GitHub issues in converters' repos to provide them the package links and oppuruntity to test the release before it goes public.
-        * https://github.com/microsoft/onnxruntime
-            * Example: https://github.com/microsoft/onnxruntime/issues/19783
-            * Note: [How_To_Update_ONNX_Dev_Notes](https://github.com/microsoft/onnxruntime/blob/main/docs/How_To_Update_ONNX_Dev_Notes.md) exists in their repo documenting how to pull in new ONNX releases.
+        * [ONNX Runtime](https://onnxruntime.ai/)
         * https://github.com/pytorch/pytorch
             * Example: https://github.com/pytorch/pytorch/issues/121258
         * https://github.com/onnx/tensorflow-onnx
@@ -79,13 +77,14 @@ RC-Candidates
             * Example: https://github.com/onnx/onnx-tensorrt/issues/956
         * https://github.com/onnx/sklearn-onnx
             * Example: https://github.com/onnx/sklearn-onnx/issues/1079
-        * https://github.com/microsoft/onnxconverter-common
-            * Example: https://github.com/microsoft/onnxconverter-common/issues/277
+        * [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
         * https://github.com/onnx/onnxmltools
             * Example: https://github.com/onnx/onnxmltools/issues/685
         * https://github.com/Quantco/spox
         * https://github.com/openvinotoolkit/openvino
         * https://github.com/conda-forge/onnx-feedstock
+
+     * If a partner's issue tracker is unavailable, coordinate validation with the partner's release contacts.
 
  * If issues are found, the bugs are to be fixed in the onnx `main` branch and then cherry-picked into the release branch.
     * Follow up with reporter to ensure issues are resolved (and validated in a new rc) or deferred to a new release.
