@@ -53,3 +53,11 @@ def test_quantize_linear_uint8_keeps_in_range_values() -> None:
     x = np.array([-254.0, -128.5, 0.0, 127.4, 254.0], dtype=np.float32)
     got = ReferenceEvaluator(model).run(None, {"x": x})[0]
     assert got.tolist() == [0, 0, 128, 255, 255]
+
+def test_quantize_linear_int8_negative_zero_point_positive_overflow() -> None:
+    # -5 zero point would land on 122 for +inf if the clip ran after the add,
+    # so this pins that saturation happens on the output range, not the add.
+    model = _quantize_model(TensorProto.FLOAT, TensorProto.INT8, -5)
+    x = np.array([np.inf, 1e9], dtype=np.float32)
+    got = ReferenceEvaluator(model).run(None, {"x": x})[0]
+    assert got.tolist() == [127, 127]
