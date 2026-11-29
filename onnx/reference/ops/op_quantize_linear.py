@@ -46,8 +46,9 @@ _QUANT_INTEGER_RANGES = {
 }
 
 
-# Bound used to keep the float to int32 cast well defined. The int32 maximum is
-# not exactly representable in float32, so a smaller power of two is used.
+# Bound used to keep the int32 cast well defined. Deliberately conservative:
+# any value above the largest supported integer output range (uint16) saturates
+# to the same result, and +/-2**30 leaves room for the zero point add.
 _INT32_CAST_LIMIT = 1 << 30
 
 
