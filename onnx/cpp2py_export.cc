@@ -703,6 +703,12 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
           nb::arg("read_only"));
 
   checker.def("_open_external_data", &checker::open_external_data);
+  checker.def(
+      "_verify_external_data_checksum",
+      &checker::verify_external_data_checksum,
+      nb::arg("file_descriptor"),
+      nb::arg("checksum"),
+      nb::arg("tensor_name"));
 
   // Submodule `version_converter`
   auto version_converter = onnx_cpp2py_export.def_submodule("version_converter");

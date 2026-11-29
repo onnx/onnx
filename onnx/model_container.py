@@ -328,33 +328,24 @@ class ModelContainer:
             if external_data_context is None:
                 external_data_context = ext_data._ExternalDataContext(base_dir)
 
-            info = ext_data.ExternalDataInfo(tensor)
             key = f"#t{i}"
-            _set_external_data(tensor, location=key)
-
-            fd = ext_data._open_external_data_fd(
+            raw_data = ext_data._read_external_data_bytes(
+                tensor,
                 base_dir,
-                info.location,
-                tensor.name,
-                True,
                 context=external_data_context,
             )
-            with os.fdopen(fd, "rb") as data_file:
-                raw_data = ext_data._validate_external_data_file_bounds(
-                    data_file, info, tensor.name
+            dtype = onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type)
+            shape = tuple(tensor.dims)
+
+            if sys.byteorder == "big":
+                np_tensor = (
+                    np.frombuffer(raw_data, dtype=dtype).byteswap().reshape(shape)
                 )
+            else:
+                np_tensor = np.frombuffer(raw_data, dtype=dtype).reshape(shape)
 
-                dtype = onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type)
-                shape = tuple(tensor.dims)
-
-                if sys.byteorder == "big":
-                    np_tensor = (
-                        np.frombuffer(raw_data, dtype=dtype).byteswap().reshape(shape)
-                    )
-                else:
-                    np_tensor = np.frombuffer(raw_data, dtype=dtype).reshape(shape)
-
-                self.large_initializers[key] = np_tensor
+            _set_external_data(tensor, location=key)
+            self.large_initializers[key] = np_tensor
 
 
 def make_large_model(

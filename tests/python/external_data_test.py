@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import pathlib
@@ -1025,6 +1026,68 @@ class TestCheckExternalDataBounds:
         )
         checker.check_model(model_filename)
         onnx.load(model_filename)
+
+    @pytest.mark.parametrize(
+        "suffix_size", [0, 23, 24, 31, 32, 33, 65503, 65504, 65505]
+    )
+    def test_checksum_covers_whole_file(self, suffix_size: int) -> None:
+        prefix = b"prefix!!"
+        suffix = bytes(suffix_size)
+        data = prefix + self.value.tobytes() + suffix
+        checksum = hashlib.sha1(data, usedforsecurity=False).hexdigest().upper()
+        model_filename = self.create_test_model(
+            {
+                "offset": str(len(prefix)),
+                "length": str(self.value.nbytes),
+                "checksum": checksum,
+            },
+            data,
+        )
+
+        checker.check_model(model_filename)
+        loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
+
+    def test_checksum_mismatch_rejected_by_checker_and_loader(self) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "0" * 40}, self.value.tobytes()
+        )
+
+        # Metadata-only checking must retain its no-file-access behavior.
+        checker.check_model(model_filename, check_external_data_files=False)
+        for operation in (checker.check_model, onnx.load):
+            with pytest.raises(checker.ValidationError) as excinfo:
+                operation(model_filename)
+            assert excinfo.value.code == "external-data-checksum-mismatch"
+
+    def test_empty_file_checksum(self) -> None:
+        data_path = os.path.join(self.temp_dir, "empty.bin")
+        with open(data_path, "wb"):
+            pass
+        tensor = TensorProto(
+            name="empty",
+            data_type=TensorProto.UINT8,
+            dims=[0],
+            data_location=TensorProto.EXTERNAL,
+        )
+        tensor.external_data.add(key="location", value="empty.bin")
+        tensor.external_data.add(
+            key="checksum",
+            value=hashlib.sha1(b"", usedforsecurity=False).hexdigest(),
+        )
+
+        load_external_data_for_tensor(tensor, self.temp_dir)
+        assert tensor.raw_data == b""
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_malformed_checksum_is_invalid_metadata(self, check_files: bool) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "sha1:not-a-digest"}, self.value.tobytes()
+        )
+
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-entry-invalid"
 
     def test_check_model_in_memory_does_not_resolve_against_cwd(self) -> None:
         model_filename = self.create_test_model({}, self.value.tobytes())

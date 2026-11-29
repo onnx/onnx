@@ -178,6 +178,10 @@ def _read_external_data_bytes(
         base_dir, info.location, tensor.name, True, context=context
     )
     with os.fdopen(fd, "rb") as data_file:
+        if info.checksum is not None:
+            c_checker._verify_external_data_checksum(
+                data_file.fileno(), info.checksum, tensor.name
+            )
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
 
 

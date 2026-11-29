@@ -56,3 +56,6 @@ def check_model_path(
 def _open_external_data(
     base_dir: str, location: str, tensor_name: str, read_only: bool
 ) -> int: ...
+def _verify_external_data_checksum(
+    file_descriptor: int, checksum: str, tensor_name: str
+) -> None: ...

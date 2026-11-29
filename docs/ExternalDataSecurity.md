@@ -60,6 +60,17 @@ All POSIX descriptors use `O_CLOEXEC`. All platforms return a CRT file
 descriptor to Python. Write mode creates missing leaves with owner-only
 permissions on POSIX and delays truncation until after validation.
 
+### Checksum Verification
+
+When a tensor declares `checksum`, it must be a 40-character hexadecimal SHA1
+digest. The native external-data verifier hashes the entire file named by
+`location`, not only the tensor's `offset`/`length` range, and rewinds the same
+validated descriptor before the tensor bytes are read. The shared Python byte
+reader invokes this verifier, so model loading, `numpy_helper`, and
+`ModelContainer` use identical behavior. The C++ checker uses the same verifier
+when file checks are enabled. Metadata-only checking validates the digest's
+syntax without opening or hashing the sidecar.
+
 ## Protected Entry Points
 
 All Python entry points use the C++ `ExternalDataContext`. Model-level entry
@@ -120,6 +131,7 @@ Test coverage is in:
   - `TestLoadExternalDataSymlinkProtection` — load-side symlink rejection, parent-directory symlink, `load_external_data_for_model` rejection.
   - `TestLoadExternalDataHardlinkProtection` — load-side hardlink rejection.
   - `TestSaveExternalDataAbsolutePathValidation` — absolute path rejection.
+  - `TestCheckExternalDataBounds` — checksum format, whole-file digest verification, and mismatch rejection.
 
 Symlink and hardlink tests are skipped on Windows (`os.name == "nt"`).
 

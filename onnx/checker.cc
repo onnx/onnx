@@ -380,18 +380,19 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
 
     // Every location is validated, but, as in the Python loader, the last value
     // of each key is the one that describes the data.
-    bool has_location = false;
     std::filesystem::path data_path;
     std::optional<std::uintmax_t> file_size;
     auto external_data_context = ctx.get_external_data_context();
+    const StringStringEntryProto* location_entry = nullptr;
     const StringStringEntryProto* offset_entry = nullptr;
     const StringStringEntryProto* length_entry = nullptr;
+    const StringStringEntryProto* checksum_entry = nullptr;
     for (const StringStringEntryProto& entry : tensor.external_data()) {
       if (!entry.has_key()) {
         continue;
       }
       if (entry.key() == "location") {
-        has_location = true;
+        location_entry = &entry;
         // An in-memory model has no model directory, so an external data
         // location must not be resolved against the current working
         // directory. (A '#' location refers to in-memory data, not a
@@ -414,23 +415,15 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
             check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
         check_external_data_location_in_model_dir(ctx.get_model_dir(), relative_path, tensor.name());
         data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
-        // Classify after joining the model directory: a file named '#weights.bin'
-        // beside a model on disk is still a file, not an in-memory tensor key.
-        const auto data_path_str = path_to_utf8(data_path);
-        file_size.reset();
-        if (ctx.check_external_data_files() && !data_path_str.empty() && data_path_str[0] != '#') {
-          if (!external_data_context) {
-            external_data_context = std::make_shared<ExternalDataContext>(ctx.get_model_dir());
-          }
-          file_size = external_data_context->file_size(entry.value(), tensor.name());
-        }
       } else if (entry.key() == "offset") {
         offset_entry = &entry;
       } else if (entry.key() == "length") {
         length_entry = &entry;
+      } else if (entry.key() == "checksum") {
+        checksum_entry = &entry;
       }
     }
-    if (!has_location) {
+    if (location_entry == nullptr) {
       fail_check_with_code(
           error_code::kExternalDataEntryInvalid,
           "TensorProto ( tensor name: ",
@@ -445,11 +438,24 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     if (length_entry != nullptr) {
       length = parse_external_data_integer(*length_entry, tensor.name());
     }
+    if (checksum_entry != nullptr) {
+      check_external_data_checksum(checksum_entry->value(), tensor.name());
+    }
     // As in resolve_external_data_location, a location starting with '#' refers to
     // in-memory data rather than a file.
     const auto data_path_str = path_to_utf8(data_path);
     if (data_path_str.empty() || data_path_str[0] == '#') {
       return;
+    }
+    // Classify after joining the model directory: a file named '#weights.bin'
+    // beside a model on disk is still a file, not an in-memory tensor key.
+    if (ctx.check_external_data_files()) {
+      if (!external_data_context) {
+        external_data_context = std::make_shared<ExternalDataContext>(ctx.get_model_dir());
+      }
+      file_size = checksum_entry == nullptr ? external_data_context->file_size(location_entry->value(), tensor.name())
+                                            : external_data_context->file_size_and_verify_checksum(
+                                                  location_entry->value(), tensor.name(), checksum_entry->value());
     }
     check_external_data_size(tensor, nelem, file_size, offset, length);
     return;

@@ -11,8 +11,6 @@ finding.
 
 from __future__ import annotations
 
-# Numeric comparisons below select operations from the fixed fuzz-input format.
-# ruff: noqa: PLR2004
 import contextlib
 import os
 import shutil
@@ -277,7 +275,7 @@ def _exercise(
         loaded.load(str(model_path), load_large_initializers=True)
 
 
-def TestOneInput(data: bytes) -> None:  # noqa: N802 -- Atheris entry point
+def TestOneInput(data: bytes) -> None:
     if len(data) < 6:
         return
     locations = _locations()

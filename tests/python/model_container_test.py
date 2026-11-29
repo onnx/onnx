@@ -141,6 +141,44 @@ class TestLargeOnnx:
                                 copy[ext.value], expected[tensor.name]
                             )
 
+    def test_load_routes_weights_through_external_data_reader(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        large_model = _large_linear_regression()
+        read_external_data = ext_data._read_external_data_bytes
+        read_tensors: list[str] = []
+
+        def track_read(*args, **kwargs):
+            read_tensors.append(args[0].name)
+            return read_external_data(*args, **kwargs)
+
+        monkeypatch.setattr(ext_data, "_read_external_data_bytes", track_read)
+        with tempfile.TemporaryDirectory() as temp:
+            filename = os.path.join(temp, "model.onnx")
+            large_model.save(filename, True)
+            copy = onnx.model_container.ModelContainer()
+            copy.load(filename)
+
+        assert read_tensors == ["A", "C"]
+
+    def test_load_rejects_external_data_checksum_mismatch(self) -> None:
+        large_model = _large_linear_regression()
+        with tempfile.TemporaryDirectory() as temp:
+            filename = os.path.join(temp, "model.onnx")
+            large_model.save(filename, True)
+            proto = onnx.load(filename, load_external_data=False)
+            for tensor in ext_data._get_all_tensors(proto):
+                if ext_data.uses_external_data(tensor):
+                    tensor.external_data.add(key="checksum", value="0" * 40)
+                    break
+            with open(filename, "wb") as model_file:
+                model_file.write(proto.SerializeToString())
+
+            copy = onnx.model_container.ModelContainer()
+            with pytest.raises(onnx.checker.ValidationError) as excinfo:
+                copy.load(filename)
+            assert excinfo.value.code == "external-data-checksum-mismatch"
+
     def test_large_model_save_does_not_stage_data_in_proto(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

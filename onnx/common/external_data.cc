@@ -4,8 +4,12 @@
 
 #include "onnx/common/external_data.h"
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
+#include <cstdint>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -16,6 +20,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 // path.h undefines the SDK annotation to avoid conflicts with ONNX enums.
 #ifndef OPTIONAL
 #define OPTIONAL
@@ -41,6 +46,232 @@ using ONNX_NAMESPACE::utf8_to_path;
 #ifdef _WIN32
 using ONNX_NAMESPACE::ScopedHandle;
 #endif
+
+namespace {
+
+constexpr size_t kSha1BlockSize = 64;
+constexpr size_t kSha1DigestSize = 20;
+
+uint32_t rotate_left(uint32_t value, unsigned int count) {
+  return (value << count) | (value >> (32U - count));
+}
+
+// SHA1 is implemented here solely because the ONNX external-data format
+// specifies it. It is used for file-integrity compatibility, not as a modern
+// cryptographic primitive.
+class Sha1 final {
+ public:
+  void update(const uint8_t* data, size_t size) {
+    total_bytes_ += size;
+    if (buffer_size_ != 0) {
+      const size_t copied = std::min(size, kSha1BlockSize - buffer_size_);
+      std::copy_n(data, copied, buffer_.begin() + static_cast<std::ptrdiff_t>(buffer_size_));
+      buffer_size_ += copied;
+      data += copied;
+      size -= copied;
+      if (buffer_size_ == kSha1BlockSize) {
+        process_block(buffer_.data());
+        buffer_size_ = 0;
+      }
+    }
+    while (size >= kSha1BlockSize) {
+      process_block(data);
+      data += kSha1BlockSize;
+      size -= kSha1BlockSize;
+    }
+    if (size != 0) {
+      std::copy_n(data, size, buffer_.begin());
+      buffer_size_ = size;
+    }
+  }
+
+  std::array<uint8_t, kSha1DigestSize> finish() {
+    const uint64_t bit_count = total_bytes_ * 8U;
+    const uint8_t marker = 0x80;
+    const uint8_t zero = 0;
+    update(&marker, 1);
+    while (buffer_size_ != 56) {
+      update(&zero, 1);
+    }
+    std::array<uint8_t, 8> encoded_length{};
+    for (size_t i = 0; i < encoded_length.size(); ++i) {
+      encoded_length[encoded_length.size() - 1 - i] = static_cast<uint8_t>(bit_count >> (i * 8U));
+    }
+    update(encoded_length.data(), encoded_length.size());
+
+    std::array<uint8_t, kSha1DigestSize> digest{};
+    for (size_t i = 0; i < state_.size(); ++i) {
+      for (size_t byte = 0; byte < 4; ++byte) {
+        digest[(i * 4) + byte] = static_cast<uint8_t>(state_[i] >> ((3U - byte) * 8U));
+      }
+    }
+    return digest;
+  }
+
+ private:
+  void process_block(const uint8_t* block) {
+    std::array<uint32_t, 80> words{};
+    for (size_t i = 0; i < 16; ++i) {
+      words[i] = (static_cast<uint32_t>(block[i * 4]) << 24U) | (static_cast<uint32_t>(block[(i * 4) + 1]) << 16U) |
+          (static_cast<uint32_t>(block[(i * 4) + 2]) << 8U) | static_cast<uint32_t>(block[(i * 4) + 3]);
+    }
+    for (size_t i = 16; i < words.size(); ++i) {
+      words[i] = rotate_left(words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16], 1);
+    }
+
+    uint32_t a = state_[0];
+    uint32_t b = state_[1];
+    uint32_t c = state_[2];
+    uint32_t d = state_[3];
+    uint32_t e = state_[4];
+    for (size_t i = 0; i < words.size(); ++i) {
+      uint32_t function = 0;
+      uint32_t constant = 0;
+      if (i < 20) {
+        function = (b & c) | ((~b) & d);
+        constant = 0x5A827999U;
+      } else if (i < 40) {
+        function = b ^ c ^ d;
+        constant = 0x6ED9EBA1U;
+      } else if (i < 60) {
+        function = (b & c) | (b & d) | (c & d);
+        constant = 0x8F1BBCDCU;
+      } else {
+        function = b ^ c ^ d;
+        constant = 0xCA62C1D6U;
+      }
+      const uint32_t next = rotate_left(a, 5) + function + e + constant + words[i];
+      e = d;
+      d = c;
+      c = rotate_left(b, 30);
+      b = a;
+      a = next;
+    }
+    state_[0] += a;
+    state_[1] += b;
+    state_[2] += c;
+    state_[3] += d;
+    state_[4] += e;
+  }
+
+  std::array<uint32_t, 5> state_{0x67452301U, 0xEFCDAB89U, 0x98BADCFEU, 0x10325476U, 0xC3D2E1F0U};
+  std::array<uint8_t, kSha1BlockSize> buffer_{};
+  size_t buffer_size_ = 0;
+  uint64_t total_bytes_ = 0;
+};
+
+bool is_hex_digit(char value) {
+  return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F');
+}
+
+char lowercase_hex(char value) {
+  return value >= 'A' && value <= 'F' ? static_cast<char>(value - 'A' + 'a') : value;
+}
+
+int checked_file_descriptor(int64_t file_descriptor, const std::string& tensor_name) {
+  if (file_descriptor < 0 || file_descriptor > std::numeric_limits<int>::max()) {
+    fail_check("Invalid external data file descriptor for tensor ", tensor_name, ".");
+  }
+  return static_cast<int>(file_descriptor);
+}
+
+void rewind_external_data(int file_descriptor, const std::string& tensor_name) {
+#ifdef _WIN32
+  if (_lseeki64(file_descriptor, 0, SEEK_SET) < 0) {
+#else
+  if (lseek(file_descriptor, 0, SEEK_SET) < 0) {
+#endif
+    fail_check("Cannot seek external data for tensor ", tensor_name, ".");
+  }
+}
+
+int64_t read_external_data(int file_descriptor, uint8_t* buffer, size_t size, const std::string& tensor_name) {
+  while (true) {
+#ifdef _WIN32
+    const int64_t read_count = _read(file_descriptor, buffer, static_cast<unsigned int>(size));
+#else
+    const int64_t read_count = read(file_descriptor, buffer, size);
+#endif
+    if (read_count >= 0) {
+      return read_count;
+    }
+    if (errno != EINTR) {
+      fail_check("Cannot read external data for tensor ", tensor_name, ".");
+    }
+  }
+}
+
+std::string sha1_file(int file_descriptor, const std::string& tensor_name) {
+  Sha1 sha1;
+  std::array<uint8_t, static_cast<size_t>(64U * 1024U)> buffer{};
+  while (true) {
+    const int64_t read_count = read_external_data(file_descriptor, buffer.data(), buffer.size(), tensor_name);
+    if (read_count == 0) {
+      break;
+    }
+    sha1.update(buffer.data(), static_cast<size_t>(read_count));
+  }
+  constexpr char kHexDigits[] = "0123456789abcdef";
+  const auto digest = sha1.finish();
+  std::string result;
+  result.reserve(digest.size() * 2);
+  for (uint8_t byte : digest) {
+    result.push_back(kHexDigits[byte >> 4U]);
+    result.push_back(kHexDigits[byte & 0x0FU]);
+  }
+  return result;
+}
+
+std::uintmax_t external_data_file_size(int file_descriptor, const std::string& tensor_name) {
+#ifdef _WIN32
+  struct _stat64 file_stat{};
+  if (_fstat64(file_descriptor, &file_stat) != 0 || file_stat.st_size < 0) {
+#else
+  struct stat file_stat{};
+  if (fstat(file_descriptor, &file_stat) != 0 || file_stat.st_size < 0) {
+#endif
+    fail_check("Cannot determine external data file size for tensor ", tensor_name, ".");
+  }
+  return static_cast<std::uintmax_t>(file_stat.st_size);
+}
+
+} // namespace
+
+void check_external_data_checksum(const std::string& checksum, const std::string& tensor_name) {
+  if (checksum.size() != kSha1DigestSize * 2 ||
+      !std::all_of(checksum.begin(), checksum.end(), [](char value) { return is_hex_digit(value); })) {
+    fail_check_with_code(
+        error_code::kExternalDataEntryInvalid,
+        "External data checksum of TensorProto (tensor name: ",
+        tensor_name,
+        ") must be a 40-character hexadecimal SHA1 digest.");
+  }
+}
+
+void verify_external_data_checksum(
+    int64_t file_descriptor,
+    const std::string& checksum,
+    const std::string& tensor_name) {
+  check_external_data_checksum(checksum, tensor_name);
+  const int fd = checked_file_descriptor(file_descriptor, tensor_name);
+  rewind_external_data(fd, tensor_name);
+  const std::string actual = sha1_file(fd, tensor_name);
+  rewind_external_data(fd, tensor_name);
+  const bool matches = std::equal(checksum.begin(), checksum.end(), actual.begin(), [](char expected, char found) {
+    return lowercase_hex(expected) == found;
+  });
+  if (!matches) {
+    fail_check_with_code(
+        error_code::kExternalDataChecksumMismatch,
+        "External data checksum mismatch for tensor ",
+        tensor_name,
+        ": expected ",
+        checksum,
+        ", computed ",
+        actual,
+        ".");
+  }
+}
 
 // Treat both separators as path boundaries for portable lexical validation.
 template <typename Pred>
@@ -568,6 +799,15 @@ int64_t ExternalDataContext::open_model_file_impl(const std::string& location, M
   }
   return guard.release();
 #endif
+}
+
+std::uintmax_t ExternalDataContext::file_size_and_verify_checksum(
+    const std::string& location,
+    const std::string& tensor_name,
+    const std::string& checksum) const {
+  ScopedFd data_fd(checked_file_descriptor(open(location, tensor_name, true), tensor_name));
+  verify_external_data_checksum(data_fd.get(), checksum, tensor_name);
+  return external_data_file_size(data_fd.get(), tensor_name);
 }
 
 std::uintmax_t ExternalDataContext::file_size(const std::string& location, const std::string& tensor_name) const {
