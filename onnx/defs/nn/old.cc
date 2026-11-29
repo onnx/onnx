@@ -898,7 +898,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static std::function<void(OpSchema&)> ConvTransposeOpSchemaGenerator_opset11(const char* filter_desc) {
   return [=](OpSchema& schema) {
-    // Expand the filter description and output-shape equations into the historical documentation.
+    // Expand the filter description and output-shape equations into the opset-11 documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1025,7 +1025,7 @@ ONNX_OPERATOR_SET_SCHEMA(ConvTranspose, 11, OpSchema().FillUsing(ConvTransposeOp
 
 static std::function<void(OpSchema&)> ConvOpSchemaGenerator_opset11(const char* filter_desc) {
   return [=](OpSchema& schema) {
-    // Expand the caller-provided filter description into the historical Conv documentation.
+    // Expand the caller-provided filter description into the opset-11 Conv documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1122,7 +1122,7 @@ computes the output.)DOC";
         "number of groups input channels and output channels are divided into.",
         AttributeProto::INT,
         static_cast<int64_t>(1));
-    // Apply the historical convolution shape rules for this schema version.
+    // Apply the convolution shape rules defined for opset 11.
     schema.TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
       propagateElemTypeFromInputToOutput(ctx, 0, 0);
       convPoolShapeInference_opset19(ctx, true, false, 0, 1);
