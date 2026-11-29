@@ -64,7 +64,7 @@ static constexpr const char* reduce_l2_func_body = R"ONNX(
   {
     data_square = Mul(data, data)
     sum_square = ReduceSum<keepdims: int = @keepdims, noop_with_empty_axes: int = @noop_with_empty_axes>(data_square, axes)
-    sum_square_dbl = Cast <to = 1>(sum_square)
+    sum_square_dbl = Cast <to = 11>(sum_square)
     sqrt = Sqrt(sum_square_dbl)
     reduced = CastLike(sqrt, data)
   }
