@@ -78,6 +78,9 @@ lintrunner -a      # Auto-fix
 - No relative imports — use absolute imports from `onnx`
 - Copyright header on all files: `# Copyright (c) ONNX Project Contributors` + `# SPDX-License-Identifier: Apache-2.0`
 - DCO sign-off required on all commits (`git commit -s`)
+- When referring to schemas from earlier opset versions, prefer "older opset
+  versions" or an exact version such as "opset 11"; do not call them
+  "historical".
 
 ## Auto-Generated Files (Do Not Edit)
 
