@@ -2292,6 +2292,33 @@ static bool BuildContextDependentFunctionBody(
       .Const1D("axes", static_cast<int64_t>(1))
       .Add("expanded_target = Unsqueeze (target, axes)");
 
+  auto weighted_reduce = [&]() {
+    if (reduction_attr == "mean" && (input_type == TensorProto::FLOAT16 || input_type == TensorProto::BFLOAT16)) {
+      builder.Add(R"(
+        values = Cast <to = 1> (loss_unweighted)
+        weights = Cast <to = 1> (weight_gather)
+        weighted = Mul (values, weights)
+        numerator = ReduceSum <keepdims = 0> (weighted)
+        denominator = ReduceSum <keepdims = 0> (weights)
+        quotient = Div (numerator, denominator)
+      )");
+      builder.Add("loss = Cast (quotient)", "to", static_cast<int64_t>(input_type));
+    } else if (reduction_attr == "none") {
+      builder.Add("loss = Mul (loss_unweighted, weight_gather)");
+    } else {
+      builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
+      if (reduction_attr == "mean") {
+        builder.Add(R"(
+          loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
+          weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
+          loss = Div (loss_sum, weight_gather_sum)
+        )");
+      } else {
+        builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
+      }
+    }
+  };
+
   if (ctx.getAttribute("ignore_index") == nullptr) {
     builder.Add(R"(
       input_gather_element = GatherElements <axis = 1> (input, expanded_target)
@@ -2313,20 +2340,7 @@ static bool BuildContextDependentFunctionBody(
     } else {
       builder.Add("weight_gather = Gather (weight, target)");
       builder.Add("loss_unweighted = Squeeze (loss_N1dd, axes)");
-      if (reduction_attr == "none") {
-        builder.Add("loss = Mul (loss_unweighted, weight_gather)");
-      } else {
-        builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
-        if (reduction_attr == "mean") {
-          builder.Add(R"(
-            loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
-            weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
-            loss = Div (loss_sum, weight_gather_sum)
-          )");
-        } else {
-          builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
-        }
-      }
+      weighted_reduce();
     }
   } else {
     builder.Const1D("const_ignore_index", ctx.getAttribute("ignore_index")->i());
@@ -2366,20 +2380,7 @@ static bool BuildContextDependentFunctionBody(
     }
 
     builder.Add("loss_unweighted = Squeeze (loss_N1dd, axes)");
-    if (reduction_attr == "none") {
-      builder.Add("loss = Mul (loss_unweighted, weight_gather)");
-    } else {
-      builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
-      if (reduction_attr == "mean") {
-        builder.Add(R"(
-            loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
-            weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
-            loss = Div (loss_sum, weight_gather_sum)
-        )");
-      } else {
-        builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
-      }
-    }
+    weighted_reduce();
   }
 
   schema.BuildFunction(functionProto);
