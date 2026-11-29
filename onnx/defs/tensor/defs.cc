@@ -2651,8 +2651,8 @@ ONNX_OPERATOR_SET_SCHEMA(
                   thetaN23 = GatherElements <axis=2> (theta, gather_idx_N23) # N by 2 by 3 => N by 3 by 2
 
                   r1, r2 = Split <axis: int=1, num_outputs: int=2> (thetaN23) # N by 1 by 3
-                  r1_ = Squeeze (r1) # N by 3
-                  r2_ = Squeeze (r2)
+                  r1_ = Squeeze (r1, one_1d) # N by 3
+                  r2_ = Squeeze (r2, one_1d)
                   r11, r12, t1 = Split <axis: int=1, num_outputs: int=3> (r1_) # N by 1
                   r21, r22, t2 = Split <axis: int=1, num_outputs: int=3> (r2_)
 
