@@ -3447,6 +3447,7 @@ ONNX_OPERATOR_SET_SCHEMA(
                                                    const OpSchema& schema,
                                                    FunctionProto& functionProto) {
           FunctionBuilder builder(functionProto);
+          builder.Add("target_shape = Cast (shape)", "to", static_cast<int64_t>(TensorProto::INT64));
           builder.Const("k2", std::vector<int64_t>{2});
 
           auto axes_attr = ctx.getAttribute("axes");
@@ -3458,7 +3459,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           }
 
           // First: Pad step
-          builder.Add("padded_sh = Max(x_shape, shape)")
+          builder.Add("padded_sh = Max(x_shape, target_shape)")
               .Add("pad_amount = Sub(padded_sh, x_shape)")
               .Add("pad_amount_left = Div(pad_amount, k2)")
               .Add("pad_amount_right = Sub(pad_amount, pad_amount_left)")
@@ -3476,9 +3477,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             builder.Add("x_shape2 = Shape (padded_input)");
           }
 
-          builder.Add("sh_diff = Sub (x_shape2, shape)")
+          builder.Add("sh_diff = Sub (x_shape2, target_shape)")
               .Add("start_dims = Div (sh_diff, k2)")
-              .Add("end_dims = Add (start_dims, shape)");
+              .Add("end_dims = Add (start_dims, target_shape)");
           if (axes_attr)
             builder.Add("output_data = Slice (padded_input, start_dims, end_dims, axes_input)");
           else
