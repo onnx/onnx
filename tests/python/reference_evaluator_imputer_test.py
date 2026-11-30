@@ -54,3 +54,12 @@ def test_imputer_input_shapes(dtype, shape, per_feature, replace_nan):
     assert actual.shape == x.shape
     assert actual.dtype == x.dtype
     assert not np.shares_memory(actual, x)
+
+
+@pytest.mark.parametrize("shape", [(), (1, 2, 3)])
+def test_imputer_rejects_unsupported_input_ranks(shape):
+    node = helper.make_node(
+        "Imputer", ["X"], ["Y"], domain="ai.onnx.ml", imputed_value_floats=[5.0]
+    )
+    with pytest.raises(TypeError):
+        ReferenceEvaluator(node).run(None, {"X": np.zeros(shape, dtype=np.float32)})
