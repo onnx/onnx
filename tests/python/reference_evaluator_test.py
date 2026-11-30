@@ -6121,6 +6121,38 @@ class TestReferenceEvaluator:
         got = ReferenceEvaluator(model).run(None, feeds)[0]
         np.testing.assert_array_equal(got, expected)
 
+    @pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+    @pytest.mark.parametrize(
+        "op_type,attrs,opset,expected",
+        [
+            ("Softsign", {}, onnx_opset_version(), -2.0 / 3.0),
+            ("ReduceLogSumExp", {}, 13, -2.0),
+            ("ReduceLogSumExp", {}, onnx_opset_version(), -2.0),
+            ("ReduceLogSumExp", {"keepdims": 0}, onnx_opset_version(), -2.0),
+            (
+                "ReduceLogSumExp",
+                {"noop_with_empty_axes": 1},
+                onnx_opset_version(),
+                -2.0,
+            ),
+        ],
+    )
+    def test_scalar_input(self, dtype, op_type, attrs, opset, expected):
+        elem_type = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype))
+        model = make_model(
+            make_graph(
+                [make_node(op_type, ["X"], ["Y"], **attrs)],
+                "g",
+                [make_tensor_value_info("X", elem_type, [])],
+                [make_tensor_value_info("Y", elem_type, [])],
+            ),
+            opset_imports=[make_opsetid("", opset)],
+        )
+        got = ReferenceEvaluator(model).run(None, {"X": np.array(-2.0, dtype=dtype)})[0]
+        assert got.shape == ()
+        assert got.dtype == dtype
+        np.testing.assert_allclose(got, np.array(expected, dtype=dtype), rtol=1e-3)
+
     @pytest.mark.parametrize("dim", [1, 2, 3, 4, 5, 6])
     def test_pad(self, dim):
         X = make_tensor_value_info("X", TensorProto.FLOAT, None)
