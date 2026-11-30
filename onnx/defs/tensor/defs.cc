@@ -1516,13 +1516,13 @@ ONNX_OPERATOR_SET_SCHEMA(
             // index computation can overflow or step outside the input.
             int64_t count = 0;
             if (step > 0 && start < end) {
-              count = (end - start - 1) / step + 1;
+              count = ((end - start - 1) / step) + 1;
             } else if (step < 0 && start > end) {
-              count = (end - start + 1) / step + 1;
+              count = ((end - start + 1) / step) + 1;
             }
             TensorShapeProto tsp;
             for (int64_t k = 0; k < count; ++k) {
-              *tsp.add_dim() = input_data->dim(static_cast<int>(start + k * step));
+              *tsp.add_dim() = input_data->dim(static_cast<int>(start + (k * step)));
             }
             if (tsp.dim_size() > 0) {
               ctx.addOutputData(0, std::move(tsp));
