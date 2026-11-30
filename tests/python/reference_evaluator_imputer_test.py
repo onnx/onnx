@@ -7,10 +7,8 @@ import numpy as np
 import pytest
 
 import onnx
-from onnx import helper
-from onnx.defs import ONNX_ML
+from onnx import ONNX_ML, helper
 from onnx.reference import ReferenceEvaluator
-
 
 pytestmark = pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
 
