@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops._op_common_rnn import get_rnn_activations
 
 
 class CommonLSTM(OpRun):
@@ -13,15 +14,6 @@ class CommonLSTM(OpRun):
         OpRun.__init__(self, onnx_node, run_params)
         self.n_outputs = len(onnx_node.output)
         self.n_gates = 3
-
-    def f(self, x: np.ndarray) -> np.ndarray:
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
-
-    def h(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
 
     def _run_forward(
         self,
@@ -32,6 +24,7 @@ class CommonLSTM(OpRun):
         P: np.ndarray,
         H_0: np.ndarray,
         C_0: np.ndarray,
+        activations: list,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run a forward pass of the LSTM.
 
@@ -39,6 +32,7 @@ class CommonLSTM(OpRun):
         inputs. (And returns Y, Yh, Yc without it.)
         """
         h_list = []
+        act_f, act_g, act_h = activations
 
         [p_i, p_o, p_f] = np.split(P, 3)
         H_t = H_0
@@ -50,12 +44,12 @@ class CommonLSTM(OpRun):
                 + np.add(*np.split(B, 2))
             )
             i, o, f, c = np.split(gates, 4, -1)
-            i = self.f(i + p_i * C_t)
-            f = self.f(f + p_f * C_t)
-            c = self.g(c)
+            i = act_f(i + p_i * C_t)
+            f = act_f(f + p_f * C_t)
+            c = act_g(c)
             C = f * C_t + i * c
-            o = self.f(o + p_o * C)
-            H = o * self.h(C)
+            o = act_f(o + p_o * C)
+            H = o * act_h(C)
             h_list.append(H)
             H_t = H
             C_t = C
@@ -75,6 +69,7 @@ class CommonLSTM(OpRun):
         C_0: np.ndarray,
         P: np.ndarray,
         num_directions: int,
+        activations: list,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if self.direction not in {"forward", "reverse", "bidirectional"}:
             raise RuntimeError(f"Unknown direction {self.direction!r}.")
@@ -94,6 +89,7 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                activations[0],
             )
             # Add num_directions axis to outputs
             Y = np.expand_dims(Y, 1)
@@ -108,6 +104,7 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                activations[0],
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -122,6 +119,7 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                activations[0],
             )
             Yb, Yb_h, Yb_c = self._run_forward(
                 np.flip(X, axis=0),
@@ -131,6 +129,7 @@ class CommonLSTM(OpRun):
                 P[1],
                 H_0[1],
                 C_0[1],
+                activations[1],
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -154,9 +153,9 @@ class CommonLSTM(OpRun):
         initial_h=None,
         initial_c=None,
         P=None,
-        activation_alpha=None,  # noqa: ARG002
-        activation_beta=None,  # noqa: ARG002
-        activations=None,  # noqa: ARG002
+        activation_alpha=None,
+        activation_beta=None,
+        activations=None,
         clip=None,  # noqa: ARG002
         direction=None,  # noqa: ARG002
         hidden_size=None,
@@ -194,8 +193,24 @@ class CommonLSTM(OpRun):
                 (num_directions, batch_size, hidden_size), dtype=X.dtype
             )
 
+        functions = get_rnn_activations(
+            "LSTM",
+            activations,
+            activation_alpha,
+            activation_beta,
+            ("Sigmoid", "Tanh", "Tanh"),
+            num_directions,
+        )
         Y, Y_h, Y_c = self._step(
-            X, R, B, W, initial_h, initial_c, P, num_directions=num_directions
+            X,
+            R,
+            B,
+            W,
+            initial_h,
+            initial_c,
+            P,
+            num_directions=num_directions,
+            activations=functions,
         )
         Y = Y.astype(X.dtype)
 

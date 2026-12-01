@@ -489,6 +489,151 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(Y_c, expected_c, rtol=rtol, atol=atol)
         np.testing.assert_allclose(Y_h, expected_h, rtol=rtol, atol=atol)
 
+    @pytest.mark.parametrize("direction", ["forward", "reverse", "bidirectional"])
+    @pytest.mark.parametrize(
+        "op_type,activations,activation_alpha,activation_beta,expected_functions",
+        [
+            ("RNN", ["Relu"], None, None, [lambda x: np.maximum(x, 0)]),
+            (
+                "RNN",
+                ["LeakyRelu"],
+                [0.3],
+                None,
+                [lambda x: np.where(x >= 0, x, 0.3 * x)],
+            ),
+            (
+                "GRU",
+                ["HardSigmoid", "Relu"],
+                None,
+                None,
+                [lambda x: np.clip(0.2 * x + 0.5, 0, 1), lambda x: np.maximum(x, 0)],
+            ),
+            # Sigmoid takes no alpha, so LeakyRelu consumes the first value.
+            (
+                "GRU",
+                ["Sigmoid", "LeakyRelu"],
+                [0.3],
+                None,
+                [
+                    lambda x: 1 / (1 + np.exp(-x)),
+                    lambda x: np.where(x >= 0, x, 0.3 * x),
+                ],
+            ),
+            (
+                "LSTM",
+                ["HardSigmoid", "Relu", "Softsign"],
+                [0.3],
+                [0.4],
+                [
+                    lambda x: np.clip(0.3 * x + 0.4, 0, 1),
+                    lambda x: np.maximum(x, 0),
+                    lambda x: x / (1 + np.abs(x)),
+                ],
+            ),
+            (
+                "LSTM",
+                ["Sigmoid", "Elu", "Softplus"],
+                [0.5],
+                None,
+                [
+                    lambda x: 1 / (1 + np.exp(-x)),
+                    lambda x: np.where(x >= 0, x, 0.5 * (np.exp(x) - 1)),
+                    lambda x: np.log(1 + np.exp(x)),
+                ],
+            ),
+        ],
+    )
+    def test_rnn_activations(
+        self,
+        op_type,
+        activations,
+        activation_alpha,
+        activation_beta,
+        expected_functions,
+        direction,
+    ) -> None:
+        num_directions = 2 if direction == "bidirectional" else 1
+        if direction == "bidirectional":
+            # The reverse direction keeps the default activations, so this
+            # checks each direction uses its own half of the list.
+            default_activations = {
+                "RNN": ["Tanh"],
+                "GRU": ["Sigmoid", "Tanh"],
+                "LSTM": ["Sigmoid", "Tanh", "Tanh"],
+            }[op_type]
+            activations = activations + default_activations
+            reverse_functions = [
+                (lambda x: 1 / (1 + np.exp(-x))) if name == "Sigmoid" else np.tanh
+                for name in default_activations
+            ]
+        else:
+            reverse_functions = expected_functions
+        n_gates = {"RNN": 1, "GRU": 3, "LSTM": 4}[op_type]
+        hidden_size, input_size, batch_size, seq_length = 2, 3, 2, 4
+        rng = np.random.default_rng(0)
+        X = rng.uniform(-2, 2, (seq_length, batch_size, input_size))
+        W = rng.uniform(-1, 1, (num_directions, n_gates * hidden_size, input_size))
+        R = rng.uniform(-1, 1, (num_directions, n_gates * hidden_size, hidden_size))
+        X, W, R = X.astype(np.float32), W.astype(np.float32), R.astype(np.float32)
+
+        def run_direction(x_seq, w, r, f):
+            h = np.zeros((batch_size, hidden_size), dtype=np.float32)
+            c = np.zeros_like(h)
+            out = []
+            for x in x_seq:
+                if op_type == "RNN":
+                    h = f[0](x @ w.T + h @ r.T)
+                elif op_type == "GRU":
+                    wz, wr, wh = np.split(w, 3)
+                    rz, rr, rh = np.split(r, 3)
+                    z = f[0](x @ wz.T + h @ rz.T)
+                    rt = f[0](x @ wr.T + h @ rr.T)
+                    h = (1 - z) * f[1](x @ wh.T + (rt * h) @ rh.T) + z * h
+                else:
+                    wi, wo, wf, wc = np.split(w, 4)
+                    ri, ro, rf, rc = np.split(r, 4)
+                    i = f[0](x @ wi.T + h @ ri.T)
+                    ft = f[0](x @ wf.T + h @ rf.T)
+                    c = ft * c + i * f[1](x @ wc.T + h @ rc.T)
+                    h = f[0](x @ wo.T + h @ ro.T) * f[2](c)
+                out.append(h)
+            return np.stack(out)
+
+        if direction == "reverse":
+            expected = [run_direction(X[::-1], W[0], R[0], expected_functions)[::-1]]
+        else:
+            expected = [run_direction(X, W[0], R[0], expected_functions)]
+        if direction == "bidirectional":
+            expected.append(run_direction(X[::-1], W[1], R[1], reverse_functions)[::-1])
+        expected = np.stack(expected, axis=1)
+
+        attributes = {"activations": activations}
+        if activation_alpha is not None:
+            attributes["activation_alpha"] = activation_alpha
+        if activation_beta is not None:
+            attributes["activation_beta"] = activation_beta
+        node = make_node(
+            op_type,
+            ["X", "W", "R"],
+            ["Y"],
+            direction=direction,
+            hidden_size=hidden_size,
+            **attributes,
+        )
+        graph = make_graph(
+            [node],
+            "rnn_activations",
+            [
+                make_tensor_value_info("X", TensorProto.FLOAT, None),
+                make_tensor_value_info("W", TensorProto.FLOAT, None),
+                make_tensor_value_info("R", TensorProto.FLOAT, None),
+            ],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        (Y,) = ReferenceEvaluator(model).run(None, {"X": X, "W": W, "R": R})
+        np.testing.assert_allclose(Y, expected, rtol=1e-5, atol=1e-6)
+
     @pytest.mark.parametrize(
         "np_dtype,tensor_dtype",
         [
