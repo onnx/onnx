@@ -20,6 +20,7 @@ an interpreter-level fault. All dimensions are small to bound the cost of a run.
 
 from __future__ import annotations
 
+import importlib
 import sys
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,11 @@ if TYPE_CHECKING:
 with atheris.instrument_imports():
     from onnx import defs, helper
     from onnx.reference import ReferenceEvaluator
+
+    # Load every kernel module while instrumentation is active: the evaluator
+    # otherwise imports them lazily, after the import hook has been removed.
+    for _module in ("onnx.reference.ops", "onnx.reference.ops.aionnxml"):
+        importlib.import_module(_module)
 
 _AUTO_PAD = ("NOTSET", "NOTSET", "SAME_UPPER", "SAME_LOWER", "VALID")
 
@@ -604,6 +610,7 @@ def TestOneInput(data: bytes) -> None:
 
 
 def main() -> None:
+    atheris.instrument_all()
     atheris.Setup(sys.argv, TestOneInput)
     atheris.Fuzz()
 
