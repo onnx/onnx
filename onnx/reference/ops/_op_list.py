@@ -631,7 +631,10 @@ def load_op(
                 )
             proto = FunctionProto()
             proto.ParseFromString(body)
-            del proto.output[len(node.output) :]
+            output_count = len(node.output)
+            while output_count and not node.output[output_count - 1]:
+                output_count -= 1
+            del proto.output[output_count:]
             assert evaluator_cls is not None, (
                 f"evaluator_cls must be specified to evaluate function {proto.name!r}"
             )

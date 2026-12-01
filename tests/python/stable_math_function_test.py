@@ -8,8 +8,16 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-import onnx
-from onnx import checker, defs, helper, inliner, shape_inference
+from onnx import (
+    AttributeProto,
+    FunctionProto,
+    TensorProto,
+    checker,
+    defs,
+    helper,
+    inliner,
+    shape_inference,
+)
 from onnx.reference import ReferenceEvaluator
 from onnx.reference.op_run import OpRunExpand
 
@@ -109,7 +117,7 @@ def _op_types(nodes):
     for node in nodes:
         yield node.op_type
         for attr in node.attribute:
-            if attr.type == onnx.AttributeProto.GRAPH:
+            if attr.type == AttributeProto.GRAPH:
                 yield from _op_types(attr.g.node)
 
 
@@ -131,10 +139,10 @@ def _assert_close(actual, expected):
 def test_stable_math_function_versions(op):
     schema = defs.get_schema(op, 29)
     legacy_version = max(v for v in schema.function_opset_versions if v < _OPSET)
-    old = onnx.FunctionProto.FromString(
+    old = FunctionProto.FromString(
         schema.get_function_with_opset_version(legacy_version)
     )
-    new = onnx.FunctionProto.FromString(schema.get_function_with_opset_version(29))
+    new = FunctionProto.FromString(schema.get_function_with_opset_version(29))
     checker.check_function(old)
     checker.check_function(new)
     assert next(o.version for o in old.opset_import if o.domain == "") < _OPSET
@@ -292,7 +300,7 @@ def test_unpromoted_context_function_avoids_round_trip_copies(op, dtype):
     )
     node = helper.make_node(op, [input_name], ["Y"])
     schema = defs.get_schema(op, _OPSET)
-    function = onnx.FunctionProto.FromString(
+    function = FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             _OPSET, node.SerializeToString(), [x_type.SerializeToString()]
         )
@@ -400,7 +408,7 @@ def test_reduce_log_sum_exp_function_scalar(keepdims, noop):
 
 def test_reduce_log_sum_exp_function_unknown_rank():
     schema = defs.get_schema("ReduceLogSumExp", 29)
-    function = onnx.FunctionProto.FromString(schema.get_function_with_opset_version(29))
+    function = FunctionProto.FromString(schema.get_function_with_opset_version(29))
     evaluator = ReferenceEvaluator(function)
     axes = np.array([-1], dtype=np.int64)
     for shape in ((3,), (2, 1, 3), (2, 0, 3), (1, 2, 3, 4)):
@@ -499,16 +507,56 @@ def test_activation_function_legacy_dependencies(op, inline):
     assert_array_equal(actual, np.zeros_like(x))
 
 
+@pytest.mark.parametrize("opset", [13, 29])
+@pytest.mark.parametrize("outputs", [["loss"], ["loss", ""], ["loss", "log_prob"]])
+def test_cross_entropy_function_optional_output(opset, outputs):
+    scores = np.array([[0, -1, -2]], dtype=np.float32)
+    labels = np.array([0], dtype=np.int64)
+    model = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(
+                    "SoftmaxCrossEntropyLoss",
+                    ["scores", "labels"],
+                    outputs,
+                    reduction="none",
+                )
+            ],
+            "cross_entropy_optional_output",
+            [
+                helper.make_tensor_value_info("scores", TensorProto.FLOAT, [1, 3]),
+                helper.make_tensor_value_info("labels", TensorProto.INT64, [1]),
+            ],
+            [
+                helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+                for name, shape in zip(outputs, [(1,), (1, 3)], strict=False)
+                if name
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", opset)],
+    )
+    checker.check_model(model)
+    evaluator = ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
+    actual = evaluator.run(None, {"scores": scores, "labels": labels})
+    log_prob = scores.astype(np.float64) - np.logaddexp.reduce(
+        scores.astype(np.float64), axis=1, keepdims=True
+    )
+    assert len(actual) == sum(bool(name) for name in outputs)
+    _assert_close(actual[0], -log_prob[:, 0].astype(np.float32))
+    if outputs[-1] == "log_prob":
+        _assert_close(actual[1], log_prob.astype(np.float32))
+
+
 def test_context_dependent_function_selects_latest_applicable_builder():
     schema = defs.get_schema("SoftmaxCrossEntropyLoss", 29)
     node = helper.make_node(
         "SoftmaxCrossEntropyLoss", ["X", "labels"], ["loss"], reduction="none"
     )
     types = [
-        helper.make_tensor_type_proto(onnx.TensorProto.FLOAT, [1, 3]),
-        helper.make_tensor_type_proto(onnx.TensorProto.INT64, [1]),
+        helper.make_tensor_type_proto(TensorProto.FLOAT, [1, 3]),
+        helper.make_tensor_type_proto(TensorProto.INT64, [1]),
     ]
-    function = onnx.FunctionProto.FromString(
+    function = FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             29, node.SerializeToString(), [t.SerializeToString() for t in types]
         )
