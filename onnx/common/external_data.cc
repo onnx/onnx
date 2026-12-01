@@ -9,6 +9,8 @@
 #include <cerrno>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -222,7 +224,16 @@ std::string sha1_file(int file_descriptor, const std::string& tensor_name) {
   return result;
 }
 
-std::uintmax_t external_data_file_size(int file_descriptor, const std::string& tensor_name) {
+// Size and modification time identify an unchanged file for the checksum cache.
+struct ExternalDataFileStamp {
+  std::uintmax_t size = 0;
+  int64_t modified = 0;
+  bool operator==(const ExternalDataFileStamp& other) const {
+    return size == other.size && modified == other.modified;
+  }
+};
+
+ExternalDataFileStamp external_data_file_stamp(int file_descriptor, const std::string& tensor_name) {
 #ifdef _WIN32
   struct _stat64 file_stat{};
   if (_fstat64(file_descriptor, &file_stat) != 0 || file_stat.st_size < 0) {
@@ -232,7 +243,7 @@ std::uintmax_t external_data_file_size(int file_descriptor, const std::string& t
 #endif
     fail_check("Cannot determine external data file size for tensor ", tensor_name, ".");
   }
-  return static_cast<std::uintmax_t>(file_stat.st_size);
+  return {static_cast<std::uintmax_t>(file_stat.st_size), static_cast<int64_t>(file_stat.st_mtime)};
 }
 
 } // namespace
@@ -245,31 +256,6 @@ void check_external_data_checksum(const std::string& checksum, const std::string
         "External data checksum of TensorProto (tensor name: ",
         tensor_name,
         ") must be a 40-character hexadecimal SHA1 digest.");
-  }
-}
-
-void verify_external_data_checksum(
-    int64_t file_descriptor,
-    const std::string& checksum,
-    const std::string& tensor_name) {
-  check_external_data_checksum(checksum, tensor_name);
-  const int fd = checked_file_descriptor(file_descriptor, tensor_name);
-  rewind_external_data(fd, tensor_name);
-  const std::string actual = sha1_file(fd, tensor_name);
-  rewind_external_data(fd, tensor_name);
-  const bool matches = std::equal(checksum.begin(), checksum.end(), actual.begin(), [](char expected, char found) {
-    return lowercase_hex(expected) == found;
-  });
-  if (!matches) {
-    fail_check_with_code(
-        error_code::kExternalDataChecksumMismatch,
-        "External data checksum mismatch for tensor ",
-        tensor_name,
-        ": expected ",
-        checksum,
-        ", computed ",
-        actual,
-        ".");
   }
 }
 
@@ -416,7 +402,15 @@ static std::vector<std::filesystem::path> external_data_path_components(
 }
 
 struct ExternalDataContext::Impl {
+  struct CachedDigest {
+    ExternalDataFileStamp stamp;
+    std::string digest;
+  };
   std::string base_dir;
+  // Whole-file SHA1 digests keyed by location. Guarded by checksum_mutex
+  // because Python callers release the GIL while hashing.
+  std::mutex checksum_mutex;
+  std::map<std::string, CachedDigest> checksum_cache;
 #ifdef _WIN32
   HANDLE base_handle = INVALID_HANDLE_VALUE;
 #else
@@ -806,8 +800,49 @@ std::uintmax_t ExternalDataContext::file_size_and_verify_checksum(
     const std::string& tensor_name,
     const std::string& checksum) const {
   ScopedFd data_fd(checked_file_descriptor(open(location, tensor_name, true), tensor_name));
-  verify_external_data_checksum(data_fd.get(), checksum, tensor_name);
-  return external_data_file_size(data_fd.get(), tensor_name);
+  verify_checksum(data_fd.get(), location, tensor_name, checksum);
+  return external_data_file_stamp(data_fd.get(), tensor_name).size;
+}
+
+void ExternalDataContext::verify_checksum(
+    int64_t file_descriptor,
+    const std::string& location,
+    const std::string& tensor_name,
+    const std::string& checksum) const {
+  check_external_data_checksum(checksum, tensor_name);
+  const int fd = checked_file_descriptor(file_descriptor, tensor_name);
+  const ExternalDataFileStamp stamp = external_data_file_stamp(fd, tensor_name);
+  std::string actual;
+  {
+    std::lock_guard<std::mutex> lock(impl_->checksum_mutex);
+    const auto cached = impl_->checksum_cache.find(location);
+    if (cached != impl_->checksum_cache.end() && cached->second.stamp == stamp) {
+      actual = cached->second.digest;
+    }
+  }
+  if (actual.empty()) {
+    // Hash without holding the lock; concurrent callers may hash the same
+    // file, and either result is stored.
+    rewind_external_data(fd, tensor_name);
+    actual = sha1_file(fd, tensor_name);
+    std::lock_guard<std::mutex> lock(impl_->checksum_mutex);
+    impl_->checksum_cache[location] = Impl::CachedDigest{stamp, actual};
+  }
+  rewind_external_data(fd, tensor_name);
+  const bool matches = std::equal(checksum.begin(), checksum.end(), actual.begin(), [](char expected, char found) {
+    return lowercase_hex(expected) == found;
+  });
+  if (!matches) {
+    fail_check_with_code(
+        error_code::kExternalDataChecksumMismatch,
+        "External data checksum mismatch for tensor ",
+        tensor_name,
+        ": expected ",
+        checksum,
+        ", computed ",
+        actual,
+        ".");
+  }
 }
 
 std::uintmax_t ExternalDataContext::file_size(const std::string& location, const std::string& tensor_name) const {

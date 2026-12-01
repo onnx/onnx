@@ -174,13 +174,15 @@ def _read_external_data_bytes(
         The raw bytes read from the external data file.
     """
     info = ExternalDataInfo(tensor)
+    if context is None:
+        context = _ExternalDataContext(base_dir)
     fd = _open_external_data_fd(
         base_dir, info.location, tensor.name, True, context=context
     )
     with os.fdopen(fd, "rb") as data_file:
         if info.checksum is not None:
-            c_checker._verify_external_data_checksum(
-                data_file.fileno(), info.checksum, tensor.name
+            context.verify_checksum(
+                data_file.fileno(), info.location, tensor.name, info.checksum
             )
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
 

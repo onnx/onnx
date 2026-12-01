@@ -1060,6 +1060,36 @@ class TestCheckExternalDataBounds:
                 operation(model_filename)
             assert excinfo.value.code == "external-data-checksum-mismatch"
 
+    def test_checksum_digest_is_cached_per_location(self) -> None:
+        data = self.value.tobytes()
+        data_path = os.path.join(self.temp_dir, "data.bin")
+        with open(data_path, "wb") as data_file:
+            data_file.write(data)
+        checksum = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        context = onnx.external_data_helper._ExternalDataContext(self.temp_dir)
+
+        def verify() -> None:
+            fd = context.open("data.bin", "weight", True)
+            try:
+                context.verify_checksum(fd, "data.bin", "weight", checksum)
+            finally:
+                os.close(fd)
+
+        verify()
+        # Same size and modification time: the cached digest is reused, so
+        # tensors sharing one file hash it once.
+        stat = os.stat(data_path)
+        with open(data_path, "r+b") as data_file:
+            data_file.write(b"\xff")
+        os.utime(data_path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        verify()
+        # A size change invalidates the cached digest.
+        with open(data_path, "ab") as data_file:
+            data_file.write(b"\0")
+        with pytest.raises(checker.ValidationError) as excinfo:
+            verify()
+        assert excinfo.value.code == "external-data-checksum-mismatch"
+
     def test_empty_file_checksum(self) -> None:
         data_path = os.path.join(self.temp_dir, "empty.bin")
         with open(data_path, "wb"):

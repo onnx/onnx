@@ -63,9 +63,12 @@ permissions on POSIX and delays truncation until after validation.
 ### Checksum Verification
 
 When a tensor declares `checksum`, it must be a 40-character hexadecimal SHA1
-digest. The native external-data verifier hashes the entire file named by
+digest. `ExternalDataContext::verify_checksum` hashes the entire file named by
 `location`, not only the tensor's `offset`/`length` range, and rewinds the same
-validated descriptor before the tensor bytes are read. The shared Python byte
+validated descriptor before the tensor bytes are read. Each context caches the
+digest per `location` while the file's size and modification time stay the
+same, so tensors that share one file cause one hash per model-level operation.
+Hashing runs without holding the Python GIL. The shared Python byte
 reader invokes this verifier, so model loading, `numpy_helper`, and
 `ModelContainer` use identical behavior. The C++ checker uses the same verifier
 when file checks are enabled. Metadata-only checking validates the digest's
