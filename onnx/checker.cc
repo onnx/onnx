@@ -415,6 +415,16 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
             check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
         check_external_data_location_in_model_dir(ctx.get_model_dir(), relative_path, tensor.name());
         data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
+        // Classify after joining the model directory: a file named '#weights.bin'
+        // beside a model on disk is still a file, not an in-memory tensor key.
+        const auto data_path_str = path_to_utf8(data_path);
+        file_size.reset();
+        if (ctx.check_external_data_files() && !data_path_str.empty() && data_path_str[0] != '#') {
+          if (!external_data_context) {
+            external_data_context = std::make_shared<ExternalDataContext>(ctx.get_model_dir());
+          }
+          file_size = external_data_context->file_size(entry.value(), tensor.name());
+        }
       } else if (entry.key() == "offset") {
         offset_entry = &entry;
       } else if (entry.key() == "length") {
@@ -447,15 +457,11 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     if (data_path_str.empty() || data_path_str[0] == '#') {
       return;
     }
-    // Classify after joining the model directory: a file named '#weights.bin'
-    // beside a model on disk is still a file, not an in-memory tensor key.
-    if (ctx.check_external_data_files()) {
-      if (!external_data_context) {
-        external_data_context = std::make_shared<ExternalDataContext>(ctx.get_model_dir());
-      }
-      file_size = checksum_entry == nullptr ? external_data_context->file_size(location_entry->value(), tensor.name())
-                                            : external_data_context->file_size_and_verify_checksum(
-                                                  location_entry->value(), tensor.name(), checksum_entry->value());
+    // The checksum describes the file named by the last location, which the
+    // loop above has already inspected.
+    if (checksum_entry != nullptr && external_data_context && ctx.check_external_data_files()) {
+      file_size = external_data_context->file_size_and_verify_checksum(
+          location_entry->value(), tensor.name(), checksum_entry->value());
     }
     check_external_data_size(tensor, nelem, file_size, offset, length);
     return;

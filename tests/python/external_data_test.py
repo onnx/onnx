@@ -1089,6 +1089,24 @@ class TestCheckExternalDataBounds:
             checker.check_model(model_filename, check_external_data_files=check_files)
         assert excinfo.value.code == "external-data-entry-invalid"
 
+    def test_check_model_inspects_every_location(self) -> None:
+        model_filename = self.create_test_model({}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        external_data = model.graph.initializer[0].external_data
+        # The last location describes the data, but earlier ones are still checked.
+        entries = [("location", "missing.bin")] + [
+            (entry.key, entry.value) for entry in external_data
+        ]
+        del external_data[:]
+        for key, value in entries:
+            external_data.add(key=key, value=value)
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename)
+        assert excinfo.value.code == "external-data-file-missing"
+
     def test_check_model_in_memory_does_not_resolve_against_cwd(self) -> None:
         model_filename = self.create_test_model({}, self.value.tobytes())
         model = onnx.load(model_filename, load_external_data=False)
