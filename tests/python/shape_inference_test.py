@@ -1393,6 +1393,22 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize("version", all_versions_for("RMSNormalization"))
+    def test_rms_normalization_output_has_scale_type(self, version) -> None:
+        graph = self._make_graph(
+            [
+                ("X", TensorProto.FLOAT, (2, 3)),
+                ("scale", TensorProto.BFLOAT16, (3,)),
+            ],
+            [make_node("RMSNormalization", ["X", "scale"], ["y"])],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.BFLOAT16, (2, 3))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
     @pytest.mark.parametrize("version", all_versions_for("Resize"))
     def test_resize_size_axes_2_3(self, version) -> None:
         self.skipIf(version < 18, "axes is from Version 18")
@@ -6439,6 +6455,21 @@ class TestShapeInference(TestShapeInferenceHelper):
             [
                 make_tensor_value_info("y", TensorProto.FLOAT, (4,)),
                 make_tensor_value_info("z", TensorProto.FLOAT, (4,)),
+            ],
+        )
+
+    def test_split_num_outputs_far_above_output_count(self) -> None:
+        # The attribute must not size an allocation, only the declared outputs do.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (5,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (1,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (1,)),
             ],
         )
 
