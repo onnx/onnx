@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class CommonGRU(OpRun):
@@ -13,12 +14,14 @@ class CommonGRU(OpRun):
         OpRun.__init__(self, onnx_node, run_params)
         self.n_outputs = len(onnx_node.output)
         self.number_of_gates = 3
-
-    def f(self, x):
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x):
-        return np.tanh(x)
+        num_directions = 2 if self.direction == "bidirectional" else 1
+        self._activations = get_rnn_activation_functions(
+            self.activations,
+            self.activation_alpha,
+            self.activation_beta,
+            2,
+            ["Sigmoid", "Tanh"] * num_directions,
+        )
 
     def _run_forward(
         self,
@@ -27,6 +30,8 @@ class CommonGRU(OpRun):
         B: np.ndarray,
         W: np.ndarray,
         H_0: np.ndarray,
+        f,
+        g,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run a single forward pass of the GRU.
 
@@ -47,15 +52,15 @@ class CommonGRU(OpRun):
         for x in X:
             gates = np.dot(x, gates_w) + np.dot(H_t, gates_r) + gates_b
             z, r = np.split(gates, 2, -1)
-            z = self.f(z)
-            r = self.f(r)
-            h_default = self.g(
+            z = f(z)
+            r = f(r)
+            h_default = g(
                 np.dot(x, np.transpose(w_h))
                 + np.dot(r * H_t, np.transpose(r_h))
                 + w_bh
                 + r_bh
             )
-            h_linear = self.g(
+            h_linear = g(
                 np.dot(x, np.transpose(w_h))
                 + r * (np.dot(H_t, np.transpose(r_h)) + r_bh)
                 + w_bh
@@ -88,40 +93,52 @@ class CommonGRU(OpRun):
             )
 
         if self.direction == "forward":
+            f, g = self._activations[0]
             Y, Y_h = self._run_forward(
                 X,
                 R[0],
                 B[0],
                 W[0],
                 H_0[0],
+                f,
+                g,
             )
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
         elif self.direction == "reverse":
+            f, g = self._activations[0]
             Y, Y_h = self._run_forward(
                 np.flip(X, axis=0),
                 R[0],
                 B[0],
                 W[0],
                 H_0[0],
+                f,
+                g,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
         else:
+            f, g = self._activations[0]
             Yf, Yf_h = self._run_forward(
                 X,
                 R[0],
                 B[0],
                 W[0],
                 H_0[0],
+                f,
+                g,
             )
+            f, g = self._activations[1]
             Yb, Yb_h = self._run_forward(
                 np.flip(X, axis=0),
                 R[1],
                 B[1],
                 W[1],
                 H_0[1],
+                f,
+                g,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -150,8 +167,14 @@ class CommonGRU(OpRun):
         layout=None,
         linear_before_reset=None,  # noqa: ARG002
     ):
-        # TODO: support overridden attributes.
+        # TODO: support clip and sequence_lens.
         num_directions = W.shape[0]
+
+        if len(self._activations) != num_directions:
+            raise RuntimeError(
+                f"direction={self.direction!r} requires {num_directions} set(s) "
+                f"of activation functions but got {len(self._activations)}."
+            )
 
         hidden_size = R.shape[-1]
 

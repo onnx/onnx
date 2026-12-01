@@ -10,6 +10,7 @@ import numpy as np
 import onnx
 from onnx.backend.test.case.base import Base
 from onnx.backend.test.case.node import expect
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class RNNHelper:
@@ -22,6 +23,9 @@ class RNNHelper:
         H_0 = "initial_h"
         DIRECTION = "direction"
         LAYOUT = "layout"
+        ACTIVATIONS = "activations"
+        ACTIVATION_ALPHA = "activation_alpha"
+        ACTIVATION_BETA = "activation_beta"
 
         required_inputs = [X, W, R]
         for i in required_inputs:
@@ -59,9 +63,19 @@ class RNNHelper:
         self.B = b
         self.H_0 = h_0
         self.LAYOUT = layout
-
-    def f(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
+        activations = params.get(ACTIVATIONS, ["Tanh"] * self.num_directions)
+        if len(activations) > self.num_directions:
+            activations = activations[: self.num_directions]
+        self._activations = get_rnn_activation_functions(
+            activations,
+            params.get(ACTIVATION_ALPHA),
+            params.get(ACTIVATION_BETA),
+            1,
+            ["Tanh"] * self.num_directions,
+        )
+        self.f1 = self._activations[0][0]
+        if self.num_directions > 1:
+            self.f2 = self._activations[1][0]
 
     def _run_forward(
         self,
@@ -70,6 +84,7 @@ class RNNHelper:
         B: np.ndarray,
         W: np.ndarray,
         H_0: np.ndarray,
+        f,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run a forward pass of the RNN.
 
@@ -80,7 +95,7 @@ class RNNHelper:
 
         H_t = H_0
         for x in X:
-            H = self.f(
+            H = f(
                 np.dot(x, np.transpose(W))
                 + np.dot(H_t, np.transpose(R))
                 + np.add(*np.split(B, 2))
@@ -100,6 +115,7 @@ class RNNHelper:
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                self.f1,
             )
             # Add num_directions axis to output
             Y = np.expand_dims(Y, 1)
@@ -111,6 +127,7 @@ class RNNHelper:
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                self.f1,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -123,6 +140,7 @@ class RNNHelper:
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                self.f1,
             )
             Yb, Yb_h = self._run_forward(
                 np.flip(self.X, axis=0),
@@ -130,6 +148,7 @@ class RNNHelper:
                 self.B[1],
                 self.W[1],
                 self.H_0[1],
+                self.f2,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -323,4 +342,32 @@ class RNN(Base):
             inputs=[input, W, R],
             outputs=[Y_h.astype(np.float32)],
             name="test_simple_rnn_bidirectional",
+        )
+
+    @staticmethod
+    def export_activations() -> None:
+        """Test case for the activations attribute."""
+        input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+        input_size = 2
+        hidden_size = 4
+
+        node = onnx.helper.make_node(
+            "RNN",
+            inputs=["X", "W", "R"],
+            outputs=["Y", "Y_h"],
+            hidden_size=hidden_size,
+            activations=["Relu"],
+        )
+
+        W = 0.1 * np.ones((1, hidden_size, input_size)).astype(np.float32)
+        R = 0.1 * np.ones((1, hidden_size, hidden_size)).astype(np.float32)
+
+        rnn = RNNHelper(X=input, W=W, R=R, activations=["Relu"])
+        Y, Y_h = rnn.step()
+        expect(
+            node,
+            inputs=[input, W, R],
+            outputs=[Y.astype(np.float32), Y_h.astype(np.float32)],
+            name="test_simple_rnn_activations",
         )

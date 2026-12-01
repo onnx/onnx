@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class CommonLSTM(OpRun):
@@ -13,15 +14,14 @@ class CommonLSTM(OpRun):
         OpRun.__init__(self, onnx_node, run_params)
         self.n_outputs = len(onnx_node.output)
         self.n_gates = 3
-
-    def f(self, x: np.ndarray) -> np.ndarray:
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
-
-    def h(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
+        num_directions = 2 if self.direction == "bidirectional" else 1
+        self._activations = get_rnn_activation_functions(
+            self.activations,
+            self.activation_alpha,
+            self.activation_beta,
+            3,
+            ["Sigmoid", "Tanh", "Tanh"] * num_directions,
+        )
 
     def _run_forward(
         self,
@@ -32,6 +32,9 @@ class CommonLSTM(OpRun):
         P: np.ndarray,
         H_0: np.ndarray,
         C_0: np.ndarray,
+        f_act,
+        g_act,
+        h_act,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run a forward pass of the LSTM.
 
@@ -50,12 +53,12 @@ class CommonLSTM(OpRun):
                 + np.add(*np.split(B, 2))
             )
             i, o, f, c = np.split(gates, 4, -1)
-            i = self.f(i + p_i * C_t)
-            f = self.f(f + p_f * C_t)
-            c = self.g(c)
+            i = f_act(i + p_i * C_t)
+            f = f_act(f + p_f * C_t)
+            c = g_act(c)
             C = f * C_t + i * c
-            o = self.f(o + p_o * C)
-            H = o * self.h(C)
+            o = f_act(o + p_o * C)
+            H = o * h_act(C)
             h_list.append(H)
             H_t = H
             C_t = C
@@ -86,6 +89,7 @@ class CommonLSTM(OpRun):
             )
 
         if self.direction == "forward":
+            f_act, g_act, h_act = self._activations[0]
             Y, Y_h, Y_c = self._run_forward(
                 X,
                 W[0],
@@ -94,12 +98,16 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
             # Add num_directions axis to outputs
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
             Y_c = np.expand_dims(Y_c, 0)
         elif self.direction == "reverse":
+            f_act, g_act, h_act = self._activations[0]
             Y, Y_h, Y_c = self._run_forward(
                 np.flip(X, axis=0),
                 W[0],
@@ -108,12 +116,16 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
             Y_c = np.expand_dims(Y_c, 0)
         else:
+            f_act, g_act, h_act = self._activations[0]
             Yf, Yf_h, Yf_c = self._run_forward(
                 X,
                 W[0],
@@ -122,7 +134,11 @@ class CommonLSTM(OpRun):
                 P[0],
                 H_0[0],
                 C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
+            f_act, g_act, h_act = self._activations[1]
             Yb, Yb_h, Yb_c = self._run_forward(
                 np.flip(X, axis=0),
                 W[1],
@@ -131,6 +147,9 @@ class CommonLSTM(OpRun):
                 P[1],
                 H_0[1],
                 C_0[1],
+                f_act,
+                g_act,
+                h_act,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -163,11 +182,17 @@ class CommonLSTM(OpRun):
         input_forget=None,  # noqa: ARG002
         layout=None,  # noqa: ARG002
     ):
-        # TODO: support overridden attributes.
+        # TODO: support clip, input_forget and sequence_lens.
         n_gates = 4
         number_of_peepholes = 3
 
         num_directions = W.shape[0]
+
+        if len(self._activations) != num_directions:
+            raise RuntimeError(
+                f"direction={self.direction!r} requires {num_directions} set(s) "
+                f"of activation functions but got {len(self._activations)}."
+            )
 
         hidden_size = R.shape[-1]
 

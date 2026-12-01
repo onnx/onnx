@@ -10,6 +10,7 @@ import numpy as np
 import onnx
 from onnx.backend.test.case.base import Base
 from onnx.backend.test.case.node import expect
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class GRUHelper:
@@ -23,6 +24,9 @@ class GRUHelper:
         DIRECTION = "direction"
         LBR = "linear_before_reset"
         LAYOUT = "layout"
+        ACTIVATIONS = "activations"
+        ACTIVATION_ALPHA = "activation_alpha"
+        ACTIVATION_BETA = "activation_beta"
         number_of_gates = 3
 
         required_inputs = [X, W, R]
@@ -64,14 +68,15 @@ class GRUHelper:
         self.H_0 = h_0
         self.LBR = lbr
         self.LAYOUT = layout
+        self._activations = get_rnn_activation_functions(
+            params.get(ACTIVATIONS),
+            params.get(ACTIVATION_ALPHA),
+            params.get(ACTIVATION_BETA),
+            2,
+            ["Sigmoid", "Tanh"] * self.num_directions,
+        )
 
-    def f(self, x: np.ndarray) -> np.ndarray:
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
-
-    def _run_forward(self, X, R, B, W, H_0):
+    def _run_forward(self, X, R, B, W, H_0, f, g):
         """Run a single forward pass of the GRU.
 
         Assumes that the num_directions axis has been squeezed out of the
@@ -91,15 +96,15 @@ class GRUHelper:
         for x in X:
             gates = np.dot(x, gates_w) + np.dot(H_t, gates_r) + gates_b
             z, r = np.split(gates, 2, -1)
-            z = self.f(z)
-            r = self.f(r)
-            h_default = self.g(
+            z = f(z)
+            r = f(r)
+            h_default = g(
                 np.dot(x, np.transpose(w_h))
                 + np.dot(r * H_t, np.transpose(r_h))
                 + w_bh
                 + r_bh
             )
-            h_linear = self.g(
+            h_linear = g(
                 np.dot(x, np.transpose(w_h))
                 + r * (np.dot(H_t, np.transpose(r_h)) + r_bh)
                 + w_bh
@@ -115,41 +120,53 @@ class GRUHelper:
 
     def step(self) -> tuple[np.ndarray, np.ndarray]:
         if self.direction == "forward":
+            f, g = self._activations[0]
             Y, Y_h = self._run_forward(
                 self.X,
                 self.R[0],
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                f,
+                g,
             )
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
         elif self.direction == "reverse":
+            f, g = self._activations[0]
             Y, Y_h = self._run_forward(
                 np.flip(self.X, axis=0),
                 self.R[0],
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                f,
+                g,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
         else:
             assert self.direction == "bidirectional"
+            f, g = self._activations[0]
             Yf, Yf_h = self._run_forward(
                 self.X,
                 self.R[0],
                 self.B[0],
                 self.W[0],
                 self.H_0[0],
+                f,
+                g,
             )
+            f, g = self._activations[1]
             Yb, Yb_h = self._run_forward(
                 np.flip(self.X, axis=0),
                 self.R[1],
                 self.B[1],
                 self.W[1],
                 self.H_0[1],
+                f,
+                g,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -380,4 +397,39 @@ class GRU(Base):
             inputs=[input, W, R],
             outputs=[Y.astype(np.float32), Y_h.astype(np.float32)],
             name="test_gru_bidirectional",
+        )
+
+    @staticmethod
+    def export_activations() -> None:
+        """Test case for the activations attribute."""
+        # seq_length=3, batch=1, input_size=2
+        input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+        input_size = 2
+        hidden_size = 5
+        weight_scale = 0.1
+        number_of_gates = 3
+
+        node = onnx.helper.make_node(
+            "GRU",
+            inputs=["X", "W", "R"],
+            outputs=["Y", "Y_h"],
+            hidden_size=hidden_size,
+            activations=["HardSigmoid", "Relu"],
+        )
+
+        W = weight_scale * np.ones(
+            (1, number_of_gates * hidden_size, input_size)
+        ).astype(np.float32)
+        R = weight_scale * np.ones(
+            (1, number_of_gates * hidden_size, hidden_size)
+        ).astype(np.float32)
+
+        gru = GRUHelper(X=input, W=W, R=R, activations=["HardSigmoid", "Relu"])
+        Y, Y_h = gru.step()
+        expect(
+            node,
+            inputs=[input, W, R],
+            outputs=[Y.astype(np.float32), Y_h.astype(np.float32)],
+            name="test_gru_activations",
         )
