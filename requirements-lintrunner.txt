@@ -2,7 +2,7 @@
 lintrunner>=0.10.7
 lintrunner-adapters>=0.14.1
 # RUFF
-ruff==0.17.2
+ruff==0.17.6
 # MYPY
 mypy==2.4.1
 types-protobuf==6.32.1.20260221
