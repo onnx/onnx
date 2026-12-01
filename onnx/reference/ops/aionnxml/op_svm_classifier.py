@@ -312,6 +312,8 @@ class SVMClassifier(OpRunAiOnnxMl):
             has_proba = False
 
         # finalization
+        # With string labels, compute class indices and map them to the strings below.
+        label_values = classlabels_ints or list(range(class_count_))
         final_scores = None
         labels = []
         for n in range(scores.shape[0]):
@@ -320,7 +322,7 @@ class SVMClassifier(OpRunAiOnnxMl):
                 scores[n],
                 weights_are_all_positive_,
                 has_proba,
-                classlabels_ints,
+                label_values,
             )
             if final_scores is None:
                 final_scores = np.empty((X.shape[0], new_scores.size), dtype=X.dtype)
