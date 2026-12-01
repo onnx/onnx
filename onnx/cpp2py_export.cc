@@ -140,7 +140,7 @@ static std::pair<std::vector<Ts>, std::unordered_map<std::string, T*>> ParseProt
     i++;
   }
   // C++ guarantees that the pointers remain valid after std::vector<Ts> is moved.
-  return std::make_pair(std::move(values), result);
+  return {std::move(values), std::move(result)};
 }
 
 static std::unordered_map<std::string, nb::bytes> CallNodeInferenceFunction(
@@ -611,9 +611,41 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
   nb::class_<checker::LexicalScopeContext> lexical_scope_context(checker, "LexicalScopeContext");
   lexical_scope_context.def(nb::init<>());
 
-  nb::exception<checker::ValidationError>( // NOLINT(bugprone-unused-raii,bugprone-throw-keyword-missing)
-      checker,
-      "ValidationError");
+  // Created by hand rather than with nb::exception, which would register a second
+  // translator for ValidationError that sets only the message: this way, the one
+  // below is the only one.
+  const std::string validation_error_name = nb::cast<std::string>(checker.attr("__name__")) + ".ValidationError";
+  nb::object validation_error = nb::steal(PyErr_NewException(validation_error_name.c_str(), PyExc_Exception, nullptr));
+  if (!validation_error.is_valid()) {
+    throw nb::python_error();
+  }
+  // Errors raised elsewhere, e.g. from Python, have no code.
+  validation_error.attr("code") = nb::none();
+  checker.attr("ValidationError") = validation_error;
+  nb::register_exception_translator(
+      [](const std::exception_ptr& p, void* payload) {
+        try {
+          std::rethrow_exception(p);
+        } catch (const checker::ValidationError& e) {
+          auto* type = static_cast<PyObject*>(payload);
+          PyObject* error = PyObject_CallFunction(type, "s", e.what());
+          if (error == nullptr) {
+            return; // The failed call has set a Python error.
+          }
+          if (!e.code().empty()) {
+            PyObject* code = PyUnicode_FromStringAndSize(e.code().data(), static_cast<Py_ssize_t>(e.code().size()));
+            const bool set = code != nullptr && PyObject_SetAttrString(error, "code", code) == 0;
+            Py_XDECREF(code);
+            if (!set) {
+              Py_DECREF(error);
+              return; // A Python error is set.
+            }
+          }
+          PyErr_SetObject(type, error);
+          Py_DECREF(error);
+        }
+      },
+      validation_error.ptr());
 
   checker.def("check_value_info", MakeChecker(checker::check_value_info));
   checker.def("check_tensor", MakeChecker(checker::check_tensor));
@@ -625,26 +657,35 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
 
   checker.def(
       "check_model",
-      [](const nb::bytes& bytes, bool full_check, bool skip_opset_compatibility_check, bool check_custom_domain)
-          -> void {
+      [](const nb::bytes& bytes,
+         bool full_check,
+         bool skip_opset_compatibility_check,
+         bool check_custom_domain,
+         bool check_external_data_files) -> void {
         ModelProto proto{};
         ParseProtoFromPyBytesOrThrow(&proto, bytes);
-        checker::check_model(proto, full_check, skip_opset_compatibility_check, check_custom_domain);
+        checker::check_model(
+            proto, full_check, skip_opset_compatibility_check, check_custom_domain, check_external_data_files);
       },
       nb::arg("bytes"),
       nb::arg("full_check") = false,
       nb::arg("skip_opset_compatibility_check") = false,
-      nb::arg("check_custom_domain") = false);
+      nb::arg("check_custom_domain") = false,
+      nb::arg("check_external_data_files") = true);
 
   checker.def(
       "check_model_path",
       static_cast<void (*)(
-          const std::string& path, bool full_check, bool skip_opset_compatibility_check, bool check_custom_domain)>(
-          &checker::check_model),
+          const std::string& path,
+          bool full_check,
+          bool skip_opset_compatibility_check,
+          bool check_custom_domain,
+          bool check_external_data_files)>(&checker::check_model),
       nb::arg("path"),
       nb::arg("full_check") = false,
       nb::arg("skip_opset_compatibility_check") = false,
-      nb::arg("check_custom_domain") = false);
+      nb::arg("check_custom_domain") = false,
+      nb::arg("check_external_data_files") = true);
 
   checker.def("_open_external_data", &checker::open_external_data);
 
