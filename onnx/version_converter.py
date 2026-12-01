@@ -17,6 +17,12 @@ from onnx import ModelProto
 def convert_version(model: ModelProto, target_version: int) -> ModelProto:
     """Convert opset version of the ModelProto.
 
+    Converting HammingWindow across opset 29 retains the node and switches to
+    the target opset's coefficients (0.54/0.46 for opset 29 and later,
+    25/46 and 21/46 for earlier opsets), emitting a warning to standard error.
+    Expand the source HammingWindow function before conversion if its original
+    behavior must be preserved.
+
     Arguments:
         model: Model.
         target_version: Target opset version.

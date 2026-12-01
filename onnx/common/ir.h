@@ -986,8 +986,7 @@ struct Graph final {
   // Reference counts every name currently displayed by this graph's own
   // values (node inputs/outputs, graph inputs -- including their default,
   // never-explicitly-set "_v_<n>" display names, registered at Value
-  // construction), initializers, and reserved enclosing-scope names, so
-  // isNameUnique() can answer with a
+  // construction) and initializers, so isNameUnique() can answer with a
   // single hash lookup instead of scanning every node's inputs/outputs by
   // string comparison. A count (not a plain set) because one name can have
   // more than one live holder at once -- e.g. an initializer's Tensor entry
@@ -1218,12 +1217,6 @@ struct Graph final {
 
   std::vector<OpSetID>& opset_versions_mutable() {
     return opset_versions_;
-  }
-
-  // Keep externally visible names unavailable to this graph's name allocator.
-  // A reservation lasts for the graph's lifetime, including across value renames.
-  void reserveName(const std::string& name) {
-    useName(name);
   }
 
   size_t getNextUnique() {

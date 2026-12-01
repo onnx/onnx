@@ -40,17 +40,9 @@ struct CapturedTensorScope {
 };
 
 // Runs before all version conversions, not only MVN: captured IR values may lack
-// the outer value's metadata even after model-level shape inference. Name
-// reservations also prevent adapters from shadowing unused ancestor bindings.
-void PrepareConversionScopes(const std::shared_ptr<Graph>& graph, const CapturedTensorScope* outer_scope) {
+// the outer value's metadata even after model-level shape inference.
+void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const CapturedTensorScope* outer_scope) {
   assertNonNull(graph);
-  // Subgraph-local allocators cannot see unused enclosing bindings. Reserve
-  // every visible ancestor name before any adapter inserts new values.
-  for (const auto* outer = outer_scope; outer != nullptr; outer = outer->parent) {
-    for (const auto& value : outer->values) {
-      graph->reserveName(value.first);
-    }
-  }
   CapturedTensorScope scope{outer_scope, {}};
   for (const auto& initializer : graph->initializers()) {
     scope.values[initializer.name()] = {
@@ -78,10 +70,10 @@ void PrepareConversionScopes(const std::shared_ptr<Graph>& graph, const Captured
   for (auto* node : graph->nodes()) {
     for (const auto& attr : node->attributeNames()) {
       if (node->kindOf(attr) == AttributeKind::g) {
-        PrepareConversionScopes(node->g(attr), &scope);
+        PropagateCapturedTensorTypes(node->g(attr), &scope);
       } else if (node->kindOf(attr) == AttributeKind::gs) {
         for (const auto& subgraph : node->gs(attr)) {
-          PrepareConversionScopes(subgraph, &scope);
+          PropagateCapturedTensorTypes(subgraph, &scope);
         }
       }
     }
@@ -236,7 +228,7 @@ ModelProto DefaultVersionConverter::convert_version(
   std::shared_ptr<Graph> g(ImportModelProto(mp_in));
 
   // Imported capture placeholders lack the types inferred in their enclosing scope.
-  PrepareConversionScopes(g, nullptr);
+  PropagateCapturedTensorTypes(g, nullptr);
   convert_graph(g, initial_version, target_version);
 
   // Export g as ModelProto

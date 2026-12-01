@@ -63,34 +63,54 @@ def test_hamming_coefficients_by_opset(opset, periodic, dtype, size, expand):
 @pytest.mark.parametrize(
     "dtype", [None, TensorProto.FLOAT, TensorProto.DOUBLE, TensorProto.INT32]
 )
-def test_hamming_conversion_keeps_source_coefficients(source, target, periodic, dtype):
+def test_hamming_conversion_uses_target_coefficients(
+    source, target, periodic, dtype, capfd
+):
     model = make_window_model(source, periodic, dtype)
     converted = version_converter.convert_version(model, target)
+    warning = capfd.readouterr().err
+    initial, final = (28, 29) if target >= 29 else (29, 28)
+    coefficients = (
+        "25/46, 21/46 to 0.54, 0.46" if target >= 29 else "0.54, 0.46 to 25/46, 21/46"
+    )
+    assert (
+        f"Warning: converting HammingWindow from opset {initial} to opset {final}"
+        in warning
+    )
+    assert f"changes its coefficients from {coefficients}" in warning
+    assert "Expand the source HammingWindow function before conversion" in warning
     onnx.checker.check_model(converted, full_check=True)
     assert converted.opset_import[0].version == target
-    assert all(node.op_type != "HammingWindow" for node in converted.graph.node)
-    before = ReferenceEvaluator(model, new_ops=[HammingWindow])
+    assert converted.graph.node == model.graph.node
+    model.opset_import[0].version = target
+    expected_runtime = ReferenceEvaluator(model)
     after = ReferenceEvaluator(converted)
     for size in (2, 7, 16):
         feeds = {"size": np.array(size, dtype=np.int64)}
-        expected = before.run(None, feeds)[0]
+        expected = expected_runtime.run(None, feeds)[0]
         actual = after.run(None, feeds)[0]
-        # Both use the source schema function, including FLOAT intermediates
-        # before the requested output cast. Converting must not round through
-        # the other version's window values.
         np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("source,target", [(17, 28), (28, 17), (29, 29)])
+def test_hamming_conversion_without_coefficient_change(source, target, capfd):
+    model = make_window_model(source, None, None)
+    converted = version_converter.convert_version(model, target)
+    assert "HammingWindow" not in capfd.readouterr().err
+    assert converted.opset_import[0].version == target
+    assert converted.graph.node == model.graph.node
+
+
 @pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
-@pytest.mark.parametrize("capture_output", [False, True])
-def test_hamming_conversion_in_subgraphs(source, target, capture_output):
+@pytest.mark.parametrize("placement", ["inside", "before", "both"])
+def test_hamming_conversion_in_subgraphs(source, target, placement):
     window = make_window_model(source, 0, TensorProto.FLOAT)
     inputs = [
         *window.graph.input,
         helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
     ]
-    if capture_output:
-        # A downstream If captures the output that the adapter replaces.
+    if placement == "before":
+        # A downstream If captures the retained window's output.
         branch = helper.make_graph(
             [helper.make_node("Identity", ["y"], ["branch_output"])],
             "capture",
@@ -103,7 +123,11 @@ def test_hamming_conversion_in_subgraphs(source, target, capture_output):
         branch = helper.make_graph(
             [*window.graph.node], "window", [], [*window.graph.output]
         )
-        nodes = []
+        nodes = (
+            [helper.make_node("HammingWindow", ["size"], ["outer_window"])]
+            if placement == "both"
+            else []
+        )
     nodes.append(
         helper.make_node(
             "If", ["condition"], ["result"], then_branch=branch, else_branch=branch
@@ -120,12 +144,14 @@ def test_hamming_conversion_in_subgraphs(source, target, capture_output):
     )
     converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
-    before = ReferenceEvaluator(model, new_ops=[HammingWindow])
+    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
+    model.opset_import[0].version = target
+    expected_runtime = ReferenceEvaluator(model)
     after = ReferenceEvaluator(converted)
     for condition in (False, True):
         feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(condition)}
         np.testing.assert_array_equal(
-            after.run(None, feeds)[0], before.run(None, feeds)[0]
+            after.run(None, feeds)[0], expected_runtime.run(None, feeds)[0]
         )
 
 
@@ -188,9 +214,11 @@ def test_hamming_conversion_avoids_unused_enclosing_names(
         opset_imports=[helper.make_opsetid("", source)],
     )
     onnx.checker.check_model(model, full_check=True)
-    expected = ReferenceEvaluator(model, new_ops=[HammingWindow]).run(None, feeds)[0]
     converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
+    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
+    model.opset_import[0].version = target
+    expected = ReferenceEvaluator(model).run(None, feeds)[0]
     np.testing.assert_array_equal(
         ReferenceEvaluator(converted).run(None, feeds)[0], expected
     )
@@ -256,9 +284,11 @@ def test_hamming_conversion_keeps_shadowed_descendant_capture(source, target):
     onnx.checker.check_model(model, full_check=True)
     converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
+    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
+    model.opset_import[0].version = target
     for condition in (False, True):
         feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(condition)}
-        expected = ReferenceEvaluator(model, new_ops=[HammingWindow]).run(None, feeds)
+        expected = ReferenceEvaluator(model).run(None, feeds)
         actual = ReferenceEvaluator(converted).run(None, feeds)
         for result, original in zip(actual, expected, strict=False):
             np.testing.assert_array_equal(result, original)
