@@ -26,6 +26,8 @@ small to bound the cost of each run.
 
 from __future__ import annotations
 
+import importlib
+import math
 import sys
 from typing import TYPE_CHECKING
 
@@ -42,6 +44,11 @@ with atheris.instrument_imports():
     import onnx
     from onnx import TensorProto, defs, helper
     from onnx.reference import ReferenceEvaluator
+
+    # Load every kernel module while instrumentation is active: the evaluator
+    # otherwise imports them lazily, after the import hook has been removed.
+    for _module in ("onnx.reference.ops", "onnx.reference.ops.aionnxml"):
+        importlib.import_module(_module)
 
 _DOMAINS = ("", "ai.onnx.ml")
 
@@ -209,11 +216,34 @@ def _build_node_model(fdp):
     return model, feeds
 
 
+_MAX_RANGE_LENGTH = 1024
+
+
+def _range_is_too_long(model, feeds) -> bool:
+    """Whether a Range node would allocate far more than a run can afford.
+
+    Range sizes its output from three scalar operands, so a few bytes of input
+    can request gigabytes. That is expected resource use, not a kernel defect.
+    """
+    node = model.graph.node[0]
+    if node.op_type != "Range" or node.domain != "":
+        return False
+    try:
+        start, limit, delta = (float(np.ravel(feeds[n])[0]) for n in node.input)
+        length = math.ceil((limit - start) / delta)
+    except Exception:
+        # Missing, empty or zero-step operands make the kernel itself raise.
+        return False
+    return length > _MAX_RANGE_LENGTH
+
+
 def _run_structured(data: bytes) -> None:
     fdp = atheris.FuzzedDataProvider(data)
     try:
         model, feeds = _build_node_model(fdp)
     except Exception:
+        return
+    if _range_is_too_long(model, feeds):
         return
     try:
         ReferenceEvaluator(model).run(None, feeds)
@@ -243,6 +273,7 @@ def TestOneInput(data: bytes) -> None:
 
 
 def main() -> None:
+    atheris.instrument_all()
     atheris.Setup(sys.argv, TestOneInput)
     atheris.Fuzz()
 
