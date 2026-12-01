@@ -181,10 +181,38 @@ def _read_external_data_bytes(
     )
     with os.fdopen(fd, "rb") as data_file:
         if info.checksum is not None:
-            context.verify_checksum(
-                data_file.fileno(), info.location, tensor.name, info.checksum
+            _verify_external_data_checksum(
+                data_file, info.location, info.checksum, tensor.name, context
             )
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
+
+
+_CHECKSUM_ERROR_CODES = frozenset(
+    {"external-data-entry-invalid", "external-data-checksum-mismatch"}
+)
+
+
+def _verify_external_data_checksum(
+    data_file: IO[bytes],
+    location: str,
+    checksum: str,
+    tensor_name: str,
+    context: _ExternalDataContext,
+) -> None:
+    """Warn when the declared checksum is malformed or does not match the file.
+
+    Loaders used to ignore the checksum key, so a bad checksum only warns here
+    and the data is still loaded. onnx.checker.check_model rejects it.
+    """
+    try:
+        context.verify_checksum(data_file.fileno(), location, tensor_name, checksum)
+    except c_checker.ValidationError as error:
+        if error.code not in _CHECKSUM_ERROR_CODES:
+            raise
+        warnings.warn(
+            f"Ignoring external data checksum: {error}",
+            stacklevel=2,
+        )
 
 
 def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:

@@ -68,11 +68,23 @@ digest. `ExternalDataContext::verify_checksum` hashes the entire file named by
 validated descriptor before the tensor bytes are read. Each context caches the
 digest per `location` while the file's size and modification time stay the
 same, so tensors that share one file cause one hash per model-level operation.
-Hashing runs without holding the Python GIL. The shared Python byte
-reader invokes this verifier, so model loading, `numpy_helper`, and
-`ModelContainer` use identical behavior. The C++ checker uses the same verifier
-when file checks are enabled. Metadata-only checking validates the digest's
-syntax without opening or hashing the sidecar.
+Hashing runs without holding the Python GIL.
+
+The C++ checker rejects a malformed checksum with `external-data-entry-invalid`
+and, when file checks are enabled, a mismatch with
+`external-data-checksum-mismatch`. Metadata-only checking validates the
+digest's syntax without opening or hashing the sidecar.
+
+Loading is backward compatible: earlier releases ignored `checksum`, so the
+shared Python byte reader used by model loading, `numpy_helper`, and
+`ModelContainer` emits a warning for a malformed or mismatched checksum and
+still returns the data. Run `onnx.checker.check_model` on the model path to
+reject such models.
+
+The checksum is a best-effort integrity check against corrupted or truncated
+files, not protection against tampering. An attacker who can change the
+sidecar can also change the checksum in the model, and the tensor bytes are
+read after hashing, so a concurrent writer can still change them in between.
 
 ## Protected Entry Points
 

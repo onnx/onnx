@@ -1048,17 +1048,21 @@ class TestCheckExternalDataBounds:
         loaded = onnx.load(model_filename)
         np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
 
-    def test_checksum_mismatch_rejected_by_checker_and_loader(self) -> None:
+    def test_checksum_mismatch_rejected_by_checker_warned_by_loader(self) -> None:
         model_filename = self.create_test_model(
             {"checksum": "0" * 40}, self.value.tobytes()
         )
 
         # Metadata-only checking must retain its no-file-access behavior.
         checker.check_model(model_filename, check_external_data_files=False)
-        for operation in (checker.check_model, onnx.load):
-            with pytest.raises(checker.ValidationError) as excinfo:
-                operation(model_filename)
-            assert excinfo.value.code == "external-data-checksum-mismatch"
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename)
+        assert excinfo.value.code == "external-data-checksum-mismatch"
+
+        # Loaders ignored checksums before, so a mismatch only warns.
+        with pytest.warns(UserWarning, match="checksum mismatch"):
+            loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
 
     def test_checksum_digest_is_cached_per_location(self) -> None:
         data = self.value.tobytes()
@@ -1118,6 +1122,15 @@ class TestCheckExternalDataBounds:
         with pytest.raises(checker.ValidationError) as excinfo:
             checker.check_model(model_filename, check_external_data_files=check_files)
         assert excinfo.value.code == "external-data-entry-invalid"
+
+    def test_malformed_checksum_warned_by_loader(self) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "sha1:not-a-digest"}, self.value.tobytes()
+        )
+
+        with pytest.warns(UserWarning, match="40-character hexadecimal SHA1"):
+            loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
 
     def test_check_model_inspects_every_location(self) -> None:
         model_filename = self.create_test_model({}, self.value.tobytes())

@@ -161,7 +161,7 @@ class TestLargeOnnx:
 
         assert read_tensors == ["A", "C"]
 
-    def test_load_rejects_external_data_checksum_mismatch(self) -> None:
+    def test_load_warns_on_external_data_checksum_mismatch(self) -> None:
         large_model = _large_linear_regression()
         with tempfile.TemporaryDirectory() as temp:
             filename = os.path.join(temp, "model.onnx")
@@ -175,9 +175,9 @@ class TestLargeOnnx:
                 model_file.write(proto.SerializeToString())
 
             copy = onnx.model_container.ModelContainer()
-            with pytest.raises(onnx.checker.ValidationError) as excinfo:
+            with pytest.warns(UserWarning, match="checksum mismatch"):
                 copy.load(filename)
-            assert excinfo.value.code == "external-data-checksum-mismatch"
+            assert copy.large_initializers
 
     def test_large_model_save_does_not_stage_data_in_proto(
         self, monkeypatch: pytest.MonkeyPatch
