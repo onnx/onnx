@@ -62,7 +62,9 @@ class TreeEnsemble:
         while self.atts.nodes_modes[index] != "LEAF":
             x = X[self.atts.nodes_featureids[index]]
             if np.isnan(x):
-                r = self.atts.nodes_missing_value_tracks_true[index] >= 1
+                # The attribute is optional and defaults to false for all nodes.
+                tracks_true = self.atts.nodes_missing_value_tracks_true
+                r = tracks_true is not None and tracks_true[index] >= 1
             else:
                 rule = self.atts.nodes_modes[index]
                 th = self.atts.nodes_values[index]
