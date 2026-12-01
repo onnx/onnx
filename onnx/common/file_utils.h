@@ -21,7 +21,7 @@ namespace ONNX_NAMESPACE {
 template <typename T>
 void LoadProtoFromFd(int fd, const std::string& proto_path, T& proto) {
   std::string data;
-  std::array<char, 64U * 1024U> buffer{};
+  std::array<char, static_cast<size_t>(64U * 1024U)> buffer{};
   while (true) {
 #ifdef _WIN32
     const int count = _read(fd, buffer.data(), static_cast<unsigned int>(buffer.size()));
