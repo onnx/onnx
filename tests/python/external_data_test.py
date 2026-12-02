@@ -1257,6 +1257,32 @@ class TestCheckExternalDataWithoutFiles:
         with pytest.raises(checker.ValidationError, match="NUL"):
             onnx.load(model_filename)
 
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_location_with_colon_fails(self, location: str, check_files: bool) -> None:
+        # On Windows, ':' selects an NTFS alternate data stream or a drive, so the
+        # file opened would not be the one the location appears to name. Locations
+        # are relative POSIX paths, so ':' is rejected on every platform.
+        model_filename = self.create_test_model({"location": location})
+        if os.name != "nt":
+            # On POSIX these are ordinary filenames; they are rejected even when
+            # the file exists.
+            path = os.path.join(self.temp_dir, *location.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as data_file:
+                data_file.write(self.value.tobytes())
+        with pytest.raises(
+            checker.ValidationError, match="must not contain ':'"
+        ) as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-location-invalid"
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            onnx.load(model_filename)
+
     def test_shape_too_large_without_length_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
         model = onnx.load(model_filename, load_external_data=False)
@@ -1294,7 +1320,7 @@ class TestCheckExternalDataWithoutFiles:
             ("C:/data.bin", "should be a relative path"),
             ("\\\\server\\share\\data.bin", "should be a relative path"),
             ("/data.bin", "resolves outside model directory"),
-            ("{other_drive}data.bin", "resolves outside model directory"),
+            ("{other_drive}data.bin", "must not contain ':'"),
         ],
         ids=["absolute", "unc", "root_relative", "other_drive"],
     )
@@ -1308,21 +1334,23 @@ class TestCheckExternalDataWithoutFiles:
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
     @pytest.mark.parametrize("check_files", [False, True])
-    def test_windows_same_drive_location_passes(self, check_files: bool) -> None:
-        # Joined to the model directory, "C:data.bin" names C:\<model dir>\data.bin.
+    def test_windows_same_drive_location_fails(self, check_files: bool) -> None:
+        # Joined to the model directory, "C:data.bin" would name
+        # C:\<model dir>\data.bin, but locations are relative POSIX paths.
         drive = os.path.splitdrive(self.temp_dir)[0]
         model_filename = self.create_test_model({"location": f"{drive}data.bin"})
         with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
             data_file.write(self.value.tobytes())
-        checker.check_model(model_filename, check_external_data_files=check_files)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            checker.check_model(model_filename, check_external_data_files=check_files)
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
     @pytest.mark.parametrize("check_files", [False, True])
     @pytest.mark.parametrize(
         ("location", "match"),
         [
-            ("..\\data.bin", "points outside the directory"),
-            ("...", "only of dots and spaces"),
+            ("..\\data.bin", "must not contain ':'"),
+            ("...", "must not contain ':'"),
         ],
     )
     def test_windows_drive_relative_directory_fails(
@@ -1338,7 +1366,7 @@ class TestCheckExternalDataWithoutFiles:
     @pytest.mark.parametrize(
         "model_path", ["model.onnx", "./model.onnx", "nested/model.onnx"]
     )
-    def test_windows_same_drive_location_with_relative_model_path_passes(
+    def test_windows_same_drive_location_with_relative_model_path_fails(
         self, monkeypatch: pytest.MonkeyPatch, check_files: bool, model_path: str
     ) -> None:
         monkeypatch.chdir(self.temp_dir)
@@ -1350,10 +1378,11 @@ class TestCheckExternalDataWithoutFiles:
         self.create_test_model({"location": f"{drive}data.bin"})
         with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
             data_file.write(self.value.tobytes())
-        checker.check_model(
-            model_path,
-            check_external_data_files=check_files,
-        )
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            checker.check_model(
+                model_path,
+                check_external_data_files=check_files,
+            )
 
     def test_inline_data_with_external_location_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
@@ -1561,6 +1590,46 @@ class TestSaveExternalDataLocation:
         with pytest.raises(checker.ValidationError, match=match):
             save_external_data(tensor, str(tmp_path))
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_location_with_colon_fails(self, tmp_path: Path, location: str) -> None:
+        # 'sub' exists, so only the ':' check stops a POSIX save from creating
+        # 'sub/a:b'.
+        (tmp_path / "sub").mkdir()
+        tensor = from_array(np.arange(6, dtype=np.float32), "weight")
+        set_external_data(tensor, location)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            save_external_data(tensor, str(tmp_path))
+        model, _ = _make_external_data_test_model()
+        set_external_data(model.graph.initializer[0], location)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            write_external_data_tensors(model, str(tmp_path))
+        assert [p.name for p in tmp_path.rglob("*")] == ["sub"]
+
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_save_model_location_with_colon_fails(
+        self, tmp_path: Path, location: str
+    ) -> None:
+        (tmp_path / "sub").mkdir()
+        model, _ = _make_external_data_test_model()
+        with pytest.raises(ValueError, match="must not contain ':'"):
+            convert_model_to_external_data(model, location=location)
+        with pytest.raises(ValueError, match="must not contain ':'"):
+            onnx.save_model(
+                model,
+                str(tmp_path / "model.onnx"),
+                save_as_external_data=True,
+                location=location,
+            )
+        assert [p.name for p in tmp_path.rglob("*")] == ["sub"]
 
 
 class TestCheckExternalStringTensor:
