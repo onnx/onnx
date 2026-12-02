@@ -461,19 +461,21 @@ def save_model(
             )
 
         if model_filepath is not None:
+            # Writing the sidecars leaves the model unchanged on failure; undo the
+            # conversion to external data as well.
+            if context_error is not None and any(
+                uses_external_data(tensor) and tensor.HasField("raw_data")
+                for tensor in _get_all_tensors(proto)
+            ):
+                if undo_conversion is not None:
+                    undo_conversion()
+                raise context_error
+            basepath = os.path.dirname(model_filepath)
             try:
-                if context_error is not None and any(
-                    uses_external_data(tensor) and tensor.HasField("raw_data")
-                    for tensor in _get_all_tensors(proto)
-                ):
-                    raise context_error
-                basepath = os.path.dirname(model_filepath)
                 proto = _write_external_data_tensors(
                     proto, basepath, _context=external_data_context
                 )
             except BaseException:
-                # Writing the sidecars leaves the model unchanged on failure; undo
-                # the conversion to external data as well.
                 if undo_conversion is not None:
                     undo_conversion()
                 raise

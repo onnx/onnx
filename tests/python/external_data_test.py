@@ -2807,9 +2807,7 @@ class TestSaveTruncatesSidecars:
         )
         _assert_model_data(tmp_path / "model.onnx", arrays)
 
-    def test_tensors_in_one_file_have_consecutive_offsets(
-        self, tmp_path: Path
-    ) -> None:
+    def test_tensors_in_one_file_have_consecutive_offsets(self, tmp_path: Path) -> None:
         (tmp_path / "w.bin").write_bytes(b"stale" * 100)
         model, arrays = _make_sidecar_test_model()
         model_path = tmp_path / "model.onnx"
@@ -3039,13 +3037,15 @@ class TestNoDescriptorLeak:
             raise OSError("fdopen failed")
 
         gc.collect()
+        run = partial(
+            save_external_data if operation == "save" else load_external_data_for_tensor,
+            tensor,
+            str(tmp_path),
+        )
         open_fds = len(os.listdir("/proc/self/fd"))
         monkeypatch.setattr(os, "fdopen", failing_fdopen)
         with pytest.raises(OSError, match="fdopen failed"):
-            if operation == "save":
-                save_external_data(tensor, str(tmp_path))
-            else:
-                load_external_data_for_tensor(tensor, str(tmp_path))
+            run()
         monkeypatch.undo()
         # The traceback keeps the one-shot directory context alive until collected.
         gc.collect()
