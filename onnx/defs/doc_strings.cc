@@ -2438,6 +2438,47 @@ outputs directly to `A` (gate) and `B` (value); for a fused/packed single
 projection, split it upstream into `A` and `B` with `Split` (contiguous layout)
 or `Slice`/`Gather` (interleaved layout).
 )DOC";
+const char kDoc_GeGLU_ver29[] = R"DOC(
+GeGLU is a gated activation that takes two inputs, a gate `A` and a linear (value)
+input `B`, and produces one output `Y`. It applies the Gelu activation to the gate
+and multiplies the result elementwise by the linear input:
+
+```
+Y = Gelu(A) * B
+```
+
+The gate activation is the `Gelu` operator with the same `approximate` attribute.
+With `approximate = "none"` (the default) it is the exact form
+
+```
+Gelu(a) = 0.5 * a * (1 + erf(a / sqrt(2)))
+```
+
+and with `approximate = "tanh"` it is the tanh approximation
+
+```
+Gelu(a) = 0.5 * a * (1 + tanh(sqrt(2 / pi) * (a + 0.044715 * a^3)))
+```
+
+Any other value of `approximate` is invalid. For float16 and bfloat16 inputs the
+function body computes `Gelu(A) * B` in float32 and casts the result back to the
+input type, because Gelu evaluated in float16 loses nearly all precision for
+negative gate values.
+
+Inputs `A` and `B` must have identical shapes; broadcasting is not applied and the
+output `Y` has the same shape as the inputs. A model whose `A` and `B` shapes
+differ at runtime is invalid, even though the `Mul` in the function body would
+broadcast them.
+
+Exporters typically produce `A` and `B` in one of two ways: for the common
+two-projection form wire the two projection outputs directly to `A` (gate) and `B`
+(value); for a fused/packed single projection, split it upstream into `A` and `B`
+with `Split` (contiguous layout) or `Slice`/`Gather` (interleaved layout).
+
+GeGLU was introduced in "GLU Variants Improve Transformer" (Shazeer, 2020,
+https://arxiv.org/abs/2002.05202) and is used as the feed-forward gate in models
+such as T5 v1.1 and Gemma.
+)DOC";
 const char kDoc_Swish_ver24[] = R"DOC(
 Swish function takes one input data (Tensor<T>) and produces one output data (Tensor<T>) of the same shape,
 where $Swish(x) = x * sigmoid(alpha * x)$.
@@ -2711,6 +2752,75 @@ const char kDoc_Mod_ver10[] = R"DOC(
     In case of dividend being zero, the results will be platform dependent.
 
   This operator supports **multidirectional (i.e., Numpy-style) broadcasting**; for more details please check [the doc](Broadcasting.md).
+)DOC";
+const char kDoc_LinearAttention_ver29[] = R"DOC(
+Unified recurrent linear attention for prefill and autoregressive decoding.
+
+Let B be the batch size, T the sequence length, d_k the key head width,
+and d_v the value head width. The required positive attributes q_num_heads
+and kv_num_heads specify the query head count H_q and key head count H_kv.
+Both d_k and d_v must be positive; T may be zero. All sequence inputs share
+the same B and T.
+
+Inputs query, key and value have shapes [B,T,H_q*d_k], [B,T,H_kv*d_k]
+and [B,T,H_v*d_v]. Heads are packed contiguously in the last dimension:
+element j of head h has packed index h*d+j, where d is that input's head width.
+
+With v_num_heads=0 (default), H_v=H_kv and H_q must be a multiple of H_kv.
+The output head count H_o is H_q. Query head h reads state head
+floor(h/(H_q/H_kv)), so adjacent query heads share each state head.
+State head h uses key head h.
+
+With v_num_heads>0, H_v=v_num_heads, H_q must equal H_kv, and H_v must be
+a multiple of H_kv. H_o is H_v. Value/state head h uses query and key head
+floor(h/(H_v/H_kv)). For H_kv=2 and H_v=6, this mapping is [0,0,0,1,1,1].
+Negative v_num_heads is invalid. State, decay and beta use H_v heads.
+
+The output tensor output has shape [B,T,H_o*d_v], with contiguous head packing.
+past_state and present_state have shape [B,H_v,d_k,d_v].
+The initial state is past_state when supplied, otherwise zeros.
+Input values and the initial state are converted to float32 for the recurrence
+and output computation. The output tensor output has query's element type.
+The state outputs have past_state's element type when supplied, otherwise
+query's element type. A float32 past_state therefore retains float32 state
+with float16 or bfloat16 activations.
+
+For each batch element and token, let S be a state head's preceding
+[d_k,d_v] matrix, k its mapped key vector, and v its value vector.
+The update_rule attribute is one of "linear", "gated", "delta", or
+"gated_delta" (default). Process tokens in increasing order t=0,...,T-1.
+For each token, apply these steps in order:
+1. For "gated" and "gated_delta", D = exp(decay) * S; otherwise D = S.
+   Decay is log-space [B,T,H_v] for per-head decay or [B,T,H_v*d_k]
+   for per-key-element decay, packed by head. It broadcasts over d_v.
+2. For "delta" and "gated_delta", u = beta * (v - D^T k); otherwise u = v.
+   Beta has shape [B,T,H_v] for per-head rates or [B,T,1] shared by all heads.
+3. S_new = D + k outer u, where (k outer u)[i,j] = k[i] * u[j].
+4. For each output head, o = scale * q^T S_new using its mapped query and
+   state heads. The resulting vectors form output, and S_new is the
+   preceding state for the next token.
+
+exp and scalar/vector multiplication are elementwise; transpose and
+matrix-vector products act on the displayed head matrix/vector dimensions.
+
+Decay must be supplied for "gated" and "gated_delta" and omitted otherwise.
+Beta must be supplied for "delta" and "gated_delta" and omitted otherwise.
+Q/K normalization is not performed by this operator. A zero scale attribute
+(default) uses 1/sqrt(d_k). chunk_size (default 64) is an implementation hint
+and does not change results.
+
+present_state is the final state. The optional states output has shape
+[B,T,H_v,d_k,d_v]; states[:,t,:,:,:] is the state after token t's complete
+decay and update, converted to present_state's element type. These conversions
+do not round the internal float32 recurrence between tokens. For T>0, the
+last snapshot equals present_state. For T=0, output has shape [B,0,H_o*d_v],
+states has shape [B,0,H_v,d_k,d_v], and present_state is the initial state.
+Omitting states does not change output or present_state and does not require
+intermediate-state storage. When requested, states contains B*T*H_v*d_k*d_v
+elements.
+
+The operator does not modify inputs or retain state between invocations.
+The caller supplies any state carried from a preceding invocation.
 )DOC";
 const char kDoc_LinearAttention_ver27[] = R"DOC(
 Unified linear attention operator for autoregressive decoding (T=1) and prefill (T>1).
@@ -2996,7 +3106,7 @@ const char kDoc_RMSNormalization_ver23[] = R"DOC(
       must happen in different floating-point precision.
       For example, if `stash_type` is 1, this operator casts
       all input variables to 32-bit float, perform the computation, and
-      finally cast `Normalized` back to the original type of `X`.
+      finally cast `Normalized` to the type of `scale`.
       The second stage then scales the outcome of the first stage using:
       ```
       Y= Mul(Normalized, Scale)
@@ -4489,6 +4599,96 @@ output = [
         [[2.3, 3.9]],
         [[4.5, 5.9]],
 ]
+```
+)DOC";
+const char kDoc_ScatterElements_ver29[] = R"DOC(
+ScatterElements takes three inputs `data`, `indices`, and `updates` of the same
+rank r >= 1. `indices` and `updates` must have the same shape; their sizes must
+not exceed the sizes of `data` in dimensions other than `axis`.
+`data` and `updates` must have the same element type.
+The output has the same shape and element type as `data`.
+
+For each entry in `updates`, the target coordinate is the entry's coordinate
+with the coordinate along `axis` replaced by the corresponding value in `indices`.
+For an axis of size s, index values must be in [-s, s-1].
+A negative index i identifies the same element as i + s.
+
+When `reduction` is "none", each update replaces its target element. Multiple
+updates must not address the same output element.
+For other reductions, group all updates that address the same output element.
+Also include the original `data` value exactly once in that group.
+Elements not addressed by any update retain their original `data` values.
+"add", "mul", "max", and "min" compute the sum, product, maximum,
+and minimum of each group, respectively.
+
+For "mean", consider an output element addressed by N >= 1 updates.
+Let x be its original `data` value and u_1, ..., u_N be those update values.
+Its output value is:
+```
+output = (x + u_1 + ... + u_N) / (N + 1)
+```
+The "mean" reduction supports integer and floating-point tensors, but not
+boolean, string, or complex tensors. Integer results are rounded toward
+negative infinity. Floating-point results are converted to the input element
+type after division.
+
+A floating-point mean is NaN if x, u_1, ..., u_N contain a NaN or infinities of
+both signs. Otherwise, if any of these values is infinite, the mean is that infinity.
+
+Example:
+```
+data = [1.0, 2.0, 3.0, 4.0]
+indices = [0, 1, 0, 1, 2, 1]
+updates = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+axis = 0
+reduction = "mean"
+output = [5.0 / 3.0, 3.5, 4.0, 4.0]
+```
+)DOC";
+const char kDoc_ScatterND_ver29[] = R"DOC(
+ScatterND takes `data` of rank r >= 1, `indices` of rank q >= 1, and `updates`
+of rank q + r - k - 1, where k = indices.shape[-1] and 0 <= k <= r.
+`data` and `updates` must have the same element type.
+The output has the same shape and element type as `data`.
+
+Each entry in `indices` is a k-tuple indexing the first k dimensions of `data`.
+For a dimension of size s, index values must be in [-s, s-1].
+A negative index i identifies the same position as i + s.
+Each tuple addresses a single element when k = r or a slice of the trailing
+r - k dimensions otherwise. When k = 0, each tuple addresses the entire tensor.
+The shape of `updates` must equal indices.shape[:-1] + data.shape[k:].
+For every coordinate `i` in indices.shape[:-1], updates[i] is scattered to
+output[tuple(indices[i])].
+
+When `reduction` is "none", updates replace the addressed elements or slices,
+and multiple tuples must not address the same location.
+For other reductions, group all updates addressing the same location and reduce
+elementwise over each group, including the original `data` value exactly once.
+Untouched elements retain their original `data` values.
+"add", "mul", "max", and "min" compute the sum, product, maximum, and minimum,
+respectively.
+
+For "mean", consider an output element addressed by N >= 1 updates.
+Let x be its original `data` value and u_1, ..., u_N be those update values.
+Its output value is:
+```
+output = (x + u_1 + ... + u_N) / (N + 1)
+```
+The "mean" reduction supports integer and floating-point tensors, but not
+boolean, string, or complex tensors. Integer results are rounded toward
+negative infinity. Floating-point results are converted to the input element
+type after division.
+
+A floating-point mean is NaN if x, u_1, ..., u_N contain a NaN or infinities of
+both signs. Otherwise, if any of these values is infinite, the mean is that infinity.
+
+Example:
+```
+data = [[1.0, 2.0], [3.0, 4.0]]
+indices = [[0], [0]]
+updates = [[3.0, 4.0], [5.0, 6.0]]
+reduction = "mean"
+output = [[3.0, 4.0], [3.0, 4.0]]
 ```
 )DOC";
 const char kDoc_ScatterElements_ver18[] = R"DOC(
@@ -6794,6 +6994,7 @@ const char kDoc_Gemm_ver29[] = "";
 const char kDoc_Clip_ver13[] = "";
 const char kDoc_GroupedMatMul_ver29[] = "";
 const char kDoc_SwiGLU_ver28[] = "";
+const char kDoc_GeGLU_ver29[] = "";
 const char kDoc_Swish_ver24[] = "";
 const char kDoc_gelu_ver20[] = "";
 const char kDoc_celu_ver28[] = "";
@@ -6821,6 +7022,7 @@ const char kDoc_Floor_ver6[] = "";
 const char kDoc_Abs_ver6[] = "";
 const char kDoc_Mod_ver10[] = "";
 const char kDoc_LinearAttention_ver27[] = "";
+const char kDoc_LinearAttention_ver29[] = "";
 const char kDoc_CausalConvWithState_ver27[] = "";
 const char kDoc_Attention_ver25[] = "";
 const char kDoc_RotaryEmbedding_ver23[] = "";
@@ -6886,7 +7088,9 @@ const char kDoc_Resize_ver19[] = "";
 const char kDoc_GatherElements_ver13[] = "";
 const char kDoc_Gather_ver13[] = "";
 const char kDoc_ScatterElements_ver18[] = "";
+const char kDoc_ScatterElements_ver29[] = "";
 const char kDoc_ScatterND_ver18[] = "";
+const char kDoc_ScatterND_ver29[] = "";
 const char kDoc_Scatter_ver11[] = "";
 const char kDoc_Slice_ver13[] = "";
 const char kDoc_Split_ver18[] = "";

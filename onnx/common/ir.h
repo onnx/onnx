@@ -111,8 +111,9 @@ struct AttributeValue {
   virtual ~AttributeValue() = default;
 };
 
-template <typename T, AttributeKind Kind>
+template <typename T, AttributeKind KindValue>
 struct ScalarAttributeValue final : public AttributeValue {
+  static constexpr AttributeKind Kind = KindValue;
   using ConstructorType = T;
   using ValueType = T;
   ScalarAttributeValue(Symbol name, ValueType value_) : AttributeValue(name), value_(std::move(value_)) {}
@@ -130,8 +131,9 @@ struct ScalarAttributeValue final : public AttributeValue {
   ValueType value_;
 };
 
-template <typename T, AttributeKind Kind>
+template <typename T, AttributeKind KindValue>
 struct VectorAttributeValue final : public AttributeValue {
+  static constexpr AttributeKind Kind = KindValue;
   using ConstructorType = const std::vector<T>&&;
   using ValueType = std::vector<T>;
   VectorAttributeValue(Symbol name, ValueType value_) : AttributeValue(name), value_(std::move(value_)) {}
@@ -263,8 +265,16 @@ struct Attributes {
   template <typename T>
   typename T::ValueType& get(Symbol name) const {
     auto it = find(name, true);
-    T* child = static_cast<T*>(it->get());
-    return child->value();
+    auto* attribute = it->get();
+    ONNX_ASSERTM(
+        attribute->kind() == T::Kind,
+        "attribute '",
+        name.toString(),
+        "' expected kind ",
+        toString(T::Kind),
+        " but found ",
+        toString(attribute->kind()))
+    return static_cast<T*>(attribute)->value();
   }
   using AVPtr = AttributeValue::Ptr;
   // NB: For determinism, we use a vector rather than a hash map.  This does
