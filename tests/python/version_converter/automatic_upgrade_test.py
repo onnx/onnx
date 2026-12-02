@@ -7,9 +7,12 @@ from typing import ClassVar
 
 import automatic_conversion_test_base
 import numpy as np
+import pytest
+from numpy.testing import assert_allclose
 
 import onnx
 from onnx import TensorProto, helper
+from onnx.reference import ReferenceEvaluator
 
 #####################################################################################
 # Every test calls _test_op_conversion to upgrade a model from an initial opset version
@@ -22,10 +25,44 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
 
     def _test_op_upgrade(self, op, *args, **kwargs):
         self.tested_ops.append(op)
-        self._test_op_conversion(op, *args, **kwargs, is_upgrade=True)
+        strict_check = kwargs.pop("strict_check", False)
+        mode = "strict_upgrade" if strict_check else "upgrade"
+        self._test_op_conversion(op, *args, **kwargs, mode=mode)
+
+    def test_DequantizePacked(self) -> None:
+        self._test_op_upgrade(
+            "DequantizePacked",
+            29,
+            [[18]],
+            [[32]],
+            input_types=[TensorProto.UINT8],
+            attrs={"format": "gguf:q4_0", "shape": [32]},
+        )
 
     def test_Abs(self) -> None:
         self._test_op_upgrade("Abs", 1, attrs={"consumed_inputs": [0]})
+
+    def test_Pack(self) -> None:
+        self._test_op_upgrade(
+            "Pack",
+            29,
+            [[2, 8]],
+            [[2, 3]],
+            [TensorProto.UINT8],
+            [TensorProto.UINT8],
+            attrs={"bits": 3},
+        )
+
+    def test_Unpack(self) -> None:
+        self._test_op_upgrade(
+            "Unpack",
+            29,
+            [[2, 3], []],
+            [[2, 8]],
+            [TensorProto.UINT8, TensorProto.INT64],
+            [TensorProto.UINT8],
+            attrs={"bits": 3},
+        )
 
     def test_Acosh(self) -> None:
         self._test_op_upgrade("Acosh", 9)
@@ -198,6 +235,17 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             [TensorProto.FLOAT, TensorProto.FLOAT, TensorProto.FLOAT],
             [TensorProto.FLOAT],
             attrs={"softcap": 2.0},
+        )
+
+    def test_Attention_9(self) -> None:
+        """Attention 24→25 upgrade (CompatibleAdapter)."""
+        self._test_op_upgrade(
+            "Attention",
+            24,
+            [[2, 3, 4, 8], [2, 3, 6, 8], [2, 3, 6, 8]],
+            [[2, 3, 4, 8]],
+            [TensorProto.FLOAT, TensorProto.FLOAT, TensorProto.FLOAT],
+            [TensorProto.FLOAT],
         )
 
     def test_AveragePool(self) -> None:
@@ -375,6 +423,11 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             [TensorProto.FLOAT, TensorProto.INT64],
         )
 
+    def test_LogCumSumExp(self) -> None:
+        self._test_op_upgrade(
+            "LogCumSumExp", 29, [[2, 3]], [[2, 3]], attrs={"axis": -1}
+        )
+
     def test_DepthToSpace(self) -> None:
         self._test_op_upgrade(
             "DepthToSpace", 1, [[1, 8, 3, 3]], [[1, 2, 6, 6]], attrs={"blocksize": 2}
@@ -484,7 +537,13 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
         )
 
     def test_GatherND(self) -> None:
-        self._test_op_upgrade("GatherND", 11, [[1, 2, 3], [1, 2, 3]], [[1, 2]])
+        self._test_op_upgrade(
+            "GatherND",
+            11,
+            [[1, 2, 3], [1, 2, 3]],
+            [[1, 2]],
+            [TensorProto.FLOAT, TensorProto.INT64],
+        )
 
     def test_Gelu_approximate_tanh(self) -> None:
         self._test_op_upgrade("Gelu", 20, attrs={"approximate": "tanh"})
@@ -494,6 +553,15 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
 
     def test_Gemm(self) -> None:
         self._test_op_upgrade("Gemm", 1, [[5, 4], [4, 3], [3]], [[5, 3]])
+
+    def test_Gemm_28_to_29(self) -> None:
+        self._test_op_upgrade(
+            "Gemm",
+            28,
+            [[4, 5], [3, 4], [3]],
+            [[5, 3]],
+            attrs={"transA": 1, "transB": 1},
+        )
 
     def test_GlobalAveragePool(self) -> None:
         self._test_op_upgrade("GlobalAveragePool", 1, [[1, 3, 10, 10]], [[1, 3, 1, 1]])
@@ -529,6 +597,22 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             input_types=[TensorProto.FLOAT, TensorProto.FLOAT],
             output_types=[TensorProto.FLOAT],
             attrs={"mode": "nearest", "padding_mode": "border", "align_corners": 1},
+        )
+
+    @pytest.mark.parametrize("transB", [0, 1])
+    def test_GroupedMatMul(self, transB) -> None:
+        self._test_op_upgrade(
+            "GroupedMatMul",
+            29,
+            [[4, 3], [2, 5, 3] if transB else [2, 3, 5], [4, 2], [2, 5]],
+            [[4, 2, 5]],
+            [
+                TensorProto.FLOAT,
+                TensorProto.FLOAT,
+                TensorProto.INT64,
+                TensorProto.FLOAT,
+            ],
+            attrs={"transB": transB},
         )
 
     def test_GRU_1(self) -> None:
@@ -659,8 +743,14 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             output_types=[TensorProto.BOOL],
         )
 
+    def test_Expm1(self) -> None:
+        self._test_op_upgrade("Expm1", 29)
+
     def test_Log(self) -> None:
         self._test_op_upgrade("Log", 1, attrs={"consumed_inputs": [0]})
+
+    def test_Log1p(self) -> None:
+        self._test_op_upgrade("Log1p", 29)
 
     def test_LogSoftmax(self) -> None:
         self._test_op_upgrade("LogSoftmax", 1)
@@ -908,6 +998,28 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
     def test_MeanVarianceNormalization(self) -> None:
         self._test_op_upgrade("MeanVarianceNormalization", 9, attrs={"axes": [1, 2]})
 
+    def test_MeanVarianceNormalization_opset28(self) -> None:
+        model = onnx.parser.parse_model(
+            """
+            <ir_version: 13, opset_import: [ "" : 28]>
+            mvn (float[3] X) => (float[3] Y)
+            {
+                Y = MeanVarianceNormalization <axes = [0]> (X)
+            }
+            """
+        )
+        x = np.array([1000.0, 1001.0, 1002.0], dtype=np.float32)
+        expected = ReferenceEvaluator(model).run(None, {"X": x})[0]
+
+        converted = onnx.version_converter.convert_version(model, 29)
+        onnx.checker.check_model(converted)
+        assert all(
+            node.op_type != "MeanVarianceNormalization" for node in converted.graph.node
+        )
+        got = ReferenceEvaluator(converted).run(None, {"X": x})[0]
+
+        assert_allclose(got, expected)
+
     def test_Min(self) -> None:
         self._test_op_upgrade(
             "Min",
@@ -1096,6 +1208,37 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
 
     def test_ReduceLogSumExp(self) -> None:
         self._test_op_upgrade("ReduceLogSumExp", 1, [[3, 4, 5]], [[1, 1, 1]])
+
+    @pytest.mark.parametrize("op", ["ReduceLogSum", "ReduceLogSumExp"])
+    def test_reduce_log_sum_ops_float_with_axes_input_upgrade(self, op: str) -> None:
+        # The axes input is int64 even though T is float only from opset 28.
+        # Upgrading a valid float model must not be blocked by it.
+        self._test_model_conversion(
+            to_opset=onnx.defs.onnx_opset_version(),
+            model=f"""
+            <ir_version: 9, opset_import: [ "" : 18]>
+            g (float[3, 4, 5] data) => (float[1, 1, 1] reduced)
+            {{
+                axes = Constant <value = int64[3] {{0, 1, 2}}>()
+                reduced = {op} (data, axes)
+            }}
+        """,
+        )
+
+    @pytest.mark.parametrize("op", ["ReduceLogSum", "ReduceLogSumExp"])
+    def test_reduce_log_sum_ops_int_upgrade_fails(self, op: str) -> None:
+        # Integer support was removed in opset 28; upgrading an int model must fail.
+        self._test_model_conversion_fails(
+            to_opset=onnx.defs.onnx_opset_version(),
+            model=f"""
+            <ir_version: 9, opset_import: [ "" : 18]>
+            g (int64[3, 4, 5] data) => (int64[1, 1, 1] reduced)
+            {{
+                axes = Constant <value = int64[3] {{0, 1, 2}}>()
+                reduced = {op} (data, axes)
+            }}
+        """,
+        )
 
     def test_ReduceMean(self) -> None:
         self._test_op_upgrade("ReduceMean", 1, [[3, 4, 5]], [[1, 1, 1]])
@@ -1335,6 +1478,20 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             attrs={"reduction": "mul"},
         )
 
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    @pytest.mark.parametrize("reduction", ["none", "add", "mul", "min", "max"])
+    def test_scatter_28_to_29(self, op, reduction) -> None:
+        self._test_op_upgrade(
+            op,
+            28,
+            [[2], [2] if op == "ScatterElements" else [2, 1], [2]],
+            [[2]],
+            [TensorProto.FLOAT, TensorProto.INT64, TensorProto.FLOAT],
+            [TensorProto.FLOAT],
+            attrs={"reduction": reduction},
+            strict_check=True,
+        )
+
     def test_Scan(self) -> None:
         sum_in = onnx.helper.make_tensor_value_info(
             "sum_in", onnx.TensorProto.FLOAT, [2]
@@ -1491,6 +1648,11 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
     def test_SwiGLU(self) -> None:
         self._test_op_upgrade(
             "SwiGLU", 28, [[2, 3], [2, 3]], [[2, 3]], attrs={"alpha": 0.5}
+        )
+
+    def test_GeGLU(self) -> None:
+        self._test_op_upgrade(
+            "GeGLU", 29, [[2, 3], [2, 3]], [[2, 3]], attrs={"approximate": "tanh"}
         )
 
     def test_Tanh(self) -> None:
@@ -1658,8 +1820,8 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
         signal = helper.make_tensor(
             "a",
             TensorProto.FLOAT,
-            dims=[2, 64],
-            vals=np.random.rand(2, 64).astype(np.float32),
+            dims=[2, 64, 1],
+            vals=np.random.rand(2, 64, 1).astype(np.float32),
         )
         frame_step = helper.make_tensor(
             "b", TensorProto.INT64, dims=[1], vals=np.array([8])
@@ -1670,8 +1832,8 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
         self._test_op_upgrade(
             operator_name,
             17,
-            [[2, 64], [1], [16]],
-            [[2, 7, 16, 2]],
+            [[2, 64, 1], [1], [16]],
+            [[2, 7, 9, 2]],
             [
                 TensorProto.FLOAT,
                 TensorProto.INT64,
@@ -1685,8 +1847,8 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
         signal = helper.make_tensor(
             "a",
             TensorProto.FLOAT,
-            dims=[2, 64],
-            vals=np.random.rand(2, 64).astype(np.float32),
+            dims=[2, 64, 1],
+            vals=np.random.rand(2, 64, 1).astype(np.float32),
         )
         frame_step = helper.make_tensor(
             "b", TensorProto.INT64, dims=[1], vals=np.array([8])
@@ -1697,7 +1859,7 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
         self._test_op_upgrade(
             operator_name,
             17,
-            [[2, 64], [1], [16]],
+            [[2, 64, 1], [1], [16]],
             [[2, 7, 9, 2]],
             [
                 TensorProto.FLOAT,
@@ -1733,10 +1895,11 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
                 TensorProto.FLOAT,
                 TensorProto.INT64,
             ],
+            attrs={"onesided": 0},
             initializer=[signal, frame_step, window],
         )
 
-        # Complex Onesided
+        # Complex with explicit frame length
         signal = helper.make_tensor(
             "a",
             TensorProto.FLOAT,
@@ -1750,20 +1913,20 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             "c", TensorProto.FLOAT, dims=[16], vals=np.ones(16).astype(np.float32)
         )
         frame_length = helper.make_tensor(
-            "e", TensorProto.INT64, dims=[1], vals=np.array([16])
+            "d", TensorProto.INT64, dims=[], vals=np.array([16])
         )
         self._test_op_upgrade(
             operator_name,
             17,
-            [[2, 64, 2], [1], [16]],
-            [[2, 7, 9, 2]],
+            [[2, 64, 2], [1], [16], []],
+            [[2, 7, 16, 2]],
             [
                 TensorProto.FLOAT,
                 TensorProto.INT64,
                 TensorProto.FLOAT,
                 TensorProto.INT64,
             ],
-            attrs={"onesided": 1},
+            attrs={"onesided": 0},
             initializer=[signal, frame_step, window, frame_length],
         )
 
@@ -1999,7 +2162,7 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
 
     def test_LinearAttention_basic_mha(self) -> None:
         # H_q == H_kv == 4, d_k == d_v == 16. update_rule="linear" with no
-        # optional inputs: baseline shape/dtype plumbing on the no-op upgrade.
+        # optional inputs: baseline shape/dtype plumbing on the compatible upgrade.
         self._test_op_upgrade(
             "LinearAttention",
             27,
@@ -2028,6 +2191,122 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             attrs={
                 "q_num_heads": 8,
                 "kv_num_heads": 2,
+                "update_rule": "linear",
+            },
+        )
+
+    @pytest.mark.parametrize("widths", [(0, 1), (1, 0), (0, 0), (1, 1)])
+    @pytest.mark.parametrize("state_only", [False, True])
+    def test_linear_attention_28_to_29_head_widths(self, widths, state_only) -> None:
+        dk, dv = widths
+        inputs = [
+            helper.make_tensor_value_info(
+                name, TensorProto.FLOAT, [1, 1, None if state_only else width]
+            )
+            for name, width in (("Q", dk), ("K", dk), ("V", dv))
+        ]
+        if state_only:
+            inputs.append(
+                helper.make_tensor_value_info("Past", TensorProto.FLOAT, [1, 1, dk, dv])
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "LinearAttention",
+                        [value.name for value in inputs],
+                        ["Y", "S"],
+                        q_num_heads=1,
+                        kv_num_heads=1,
+                        update_rule="linear",
+                        scale=1.0,
+                    )
+                ],
+                "linear_attention_upgrade",
+                inputs,
+                [
+                    helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, dv]),
+                    helper.make_tensor_value_info(
+                        "S", TensorProto.FLOAT, [1, 1, dk, dv]
+                    ),
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", 28)],
+        )
+        onnx.checker.check_model(model, full_check=True)
+        if dk == 0 or dv == 0:
+            with pytest.raises(RuntimeError, match="zero-width head dimension"):
+                onnx.version_converter.convert_version(model, 29)
+        else:
+            converted = onnx.version_converter.convert_version(model, 29)
+            onnx.checker.check_model(converted, full_check=True)
+        assert model.opset_import[0].version == 28
+
+    @pytest.mark.parametrize("value_heads", [4, 6, 16])
+    def test_linear_attention_28_to_29_zero_width_decay(self, value_heads) -> None:
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "LinearAttention",
+                        ["Q", "K", "V", "", "Decay", "Beta"],
+                        ["Y", "S"],
+                        q_num_heads=1,
+                        kv_num_heads=1,
+                        update_rule="gated_delta",
+                    )
+                ],
+                "zero_width_decay",
+                [
+                    helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+                    for name, shape in (
+                        ("Q", [1, 1, None]),
+                        ("K", [1, 1, None]),
+                        ("V", [1, 1, value_heads]),
+                        ("Decay", [1, 1, 0]),
+                        ("Beta", [1, 1, 1]),
+                    )
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "Y", TensorProto.FLOAT, [1, 1, value_heads]
+                    ),
+                    helper.make_tensor_value_info(
+                        "S", TensorProto.FLOAT, [1, 1, None, value_heads]
+                    ),
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", 28)],
+        )
+        onnx.checker.check_model(model, full_check=True)
+        with pytest.raises(RuntimeError, match="zero-width head dimension"):
+            onnx.version_converter.convert_version(model, 29)
+
+    @pytest.mark.parametrize("value_heads", [4, 6, 16])
+    def test_linear_attention_expanded_heads(self, value_heads) -> None:
+        self._test_op_upgrade(
+            "LinearAttention",
+            29,
+            [[1, 3, 8], [1, 3, 8], [1, 3, value_heads * 3]],
+            [[1, 3, value_heads * 3], [1, value_heads, 4, 3]],
+            attrs={
+                "q_num_heads": 2,
+                "kv_num_heads": 2,
+                "v_num_heads": value_heads,
+                "update_rule": "linear",
+            },
+        )
+
+    def test_linear_attention_state_trajectory(self) -> None:
+        self._test_op_upgrade(
+            "LinearAttention",
+            29,
+            [[1, 3, 8], [1, 3, 8], [1, 3, 18]],
+            [[1, 3, 18], [1, 6, 4, 3], [1, 3, 6, 4, 3]],
+            attrs={
+                "q_num_heads": 2,
+                "kv_num_heads": 2,
+                "v_num_heads": 6,
                 "update_rule": "linear",
             },
         )
@@ -2088,6 +2367,141 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             },
         )
 
+    def test_Optional_1(self) -> None:
+        # no input, optional(tensor(float))
+        self._test_op_upgrade(
+            "Optional",
+            15,
+            input_shapes=(),
+            output_shapes=((3, 4, 5),),
+            output_types=[TensorProto.FLOAT],
+            attrs={"type": helper.make_tensor_type_proto(TensorProto.FLOAT, (3, 4, 5))},
+            optional_outputs=(0,),
+            strict_check=True,
+        )
+
+    def test_Optional_2(self) -> None:
+        # no input, seq(tensor(float))
+        self._test_op_upgrade(
+            "Optional",
+            15,
+            input_shapes=(),
+            output_shapes=((3, 4, 5),),
+            output_types=[TensorProto.FLOAT],
+            attrs={
+                "type": helper.make_sequence_type_proto(
+                    helper.make_tensor_type_proto(TensorProto.FLOAT, (3, 4, 5))
+                )
+            },
+            seq_outputs=(0,),
+            optional_outputs=(0,),
+            strict_check=True,
+        )
+
+    def test_Optional_3(self) -> None:
+        # tensor(float)
+        self._test_op_upgrade(
+            "Optional",
+            15,
+            optional_outputs=(0,),
+            strict_check=True,
+        )
+
+    def test_Optional_4(self) -> None:
+        # seq(tensor(float))
+        self._test_op_upgrade(
+            "Optional",
+            15,
+            seq_inputs=(0,),
+            seq_outputs=(0,),
+            optional_outputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalHasElement_1(self) -> None:
+        # optional(tensor(float))
+        self._test_op_upgrade(
+            "OptionalHasElement",
+            15,
+            output_shapes=[[]],
+            output_types=[TensorProto.BOOL],
+            optional_inputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalHasElement_2(self) -> None:
+        # optional(seq(tensor(float)))
+        self._test_op_upgrade(
+            "OptionalHasElement",
+            15,
+            output_shapes=[[]],
+            output_types=[TensorProto.BOOL],
+            seq_inputs=(0,),
+            optional_inputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalHasElement_3(self) -> None:
+        # tensor(float)
+        # non-optional input support added in Opset 18
+        self._test_op_upgrade(
+            "OptionalHasElement",
+            18,
+            output_shapes=[[]],
+            output_types=[TensorProto.BOOL],
+            strict_check=True,
+        )
+
+    def test_OptionalHasElement_4(self) -> None:
+        # seq(tensor(float))
+        # non-optional input support added in Opset 18
+        self._test_op_upgrade(
+            "OptionalHasElement",
+            18,
+            output_shapes=[[]],
+            output_types=[TensorProto.BOOL],
+            seq_inputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalGetElement_1(self) -> None:
+        # optional(tensor(float))
+        self._test_op_upgrade(
+            "OptionalGetElement",
+            15,
+            optional_inputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalGetElement_2(self) -> None:
+        # optional(seq(tensor(float)))
+        self._test_op_upgrade(
+            "OptionalGetElement",
+            15,
+            seq_inputs=(0,),
+            seq_outputs=(0,),
+            optional_inputs=(0,),
+            strict_check=True,
+        )
+
+    def test_OptionalGetElement_3(self) -> None:
+        # tensor(float)
+        self._test_op_upgrade(
+            "OptionalGetElement",
+            18,
+            strict_check=True,
+        )
+
+    def test_OptionalGetElement_4(self) -> None:
+        # seq(tensor(float))
+        self._test_op_upgrade(
+            "OptionalGetElement",
+            18,
+            seq_inputs=(0,),
+            seq_outputs=(0,),
+            strict_check=True,
+        )
+
     def test_ops_tested(self) -> None:
         # NOTE: This test is order dependent and needs to run last in this class
         all_schemas = onnx.defs.get_all_schemas()
@@ -2104,9 +2518,6 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             "SequenceLength",
             "SequenceMap",
             "SplitToSequence",
-            "Optional",
-            "OptionalGetElement",
-            "OptionalHasElement",
             "StringSplit",
         }
         expected_tested_ops = all_op_names - excluded_ops

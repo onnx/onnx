@@ -11,6 +11,21 @@
 
 namespace ONNX_NAMESPACE::defs::nn::utils {
 
+OpSchema LinearAttentionSchema(bool expanded_value_heads = false);
+OpSchema CausalConvWithStateSchema(bool dilated);
+
+extern const std::vector<int64_t> kMeanVarianceNormalizationDefaultAxes;
+
+bool BuildMeanVarianceNormalizationFunctionBody_opset13(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
+bool BuildMeanVarianceNormalizationFunctionBody_opset18(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
 /**
  * Reads and validates the 'strides' attribute for Conv/Pool shape inference.
  * Returns the attribute value or a default value if the attribute is not present.
@@ -21,6 +36,10 @@ std::vector<int64_t> getConvPoolStrides(InferenceContext& ctx, size_t n_input_di
 void AttentionPropagateElemTypeFromInputToOutput(InferenceContext& ctx);
 
 /** Implements CausalMask for Attention. */
-bool AttentionAppendFunctionCausalMask(const FunctionBodyBuildContext& ctx, FunctionBuilder& builder, bool padding);
+bool AttentionAppendFunctionCausalMask(
+    const FunctionBodyBuildContext& ctx,
+    FunctionBuilder& builder,
+    bool padding,
+    bool cast_mask_to_bias = false);
 
 } // namespace ONNX_NAMESPACE::defs::nn::utils

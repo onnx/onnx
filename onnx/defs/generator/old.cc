@@ -63,9 +63,8 @@ ONNX_OPERATOR_SET_SCHEMA(
                 return false;
               }
               auto input_type = ctx.getInputType(0)->tensor_type().elem_type();
-              auto dtype = ctx.getAttribute("dtype") != nullptr
-                  ? static_cast<TensorProto_DataType>(ctx.getAttribute("dtype")->i())
-                  : input_type;
+              auto dtype = ctx.getAttribute("dtype") != nullptr ? ctx.getAttribute("dtype")->i()
+                                                                : static_cast<int64_t>(input_type);
               FunctionBuilder builder(functionProto);
               builder
                   .Add(
@@ -109,11 +108,13 @@ ONNX_OPERATOR_SET_SCHEMA(
           auto dtype = ctx.getAttribute("dtype");
           auto dataType = TensorProto_DataType::TensorProto_DataType_INT32;
           if (dtype != nullptr) {
-            dataType = static_cast<TensorProto_DataType>(dtype->i());
-            if (dataType != TensorProto_DataType::TensorProto_DataType_INT32 &&
-                dataType != TensorProto_DataType::TensorProto_DataType_INT64) {
+            // Compare the int64 value, so a large value cannot wrap to INT32 or INT64.
+            const int64_t dtype_value = dtype->i();
+            if (dtype_value != TensorProto_DataType::TensorProto_DataType_INT32 &&
+                dtype_value != TensorProto_DataType::TensorProto_DataType_INT64) {
               fail_type_inference("Output type must be int32 or int64");
             }
+            dataType = static_cast<TensorProto_DataType>(dtype_value);
           }
           updateOutputElemType(ctx, 0, dataType);
 
@@ -591,13 +592,11 @@ ONNX_OPERATOR_SET_SCHEMA(
         .TypeConstraint("T", OpSchema::all_tensor_types(), "Constrain input and output types to all tensor types.")
         .TypeAndShapeInferenceFunction(ConstantOpInference));
 
-static constexpr const char* Constant_ver1_doc = R"DOC(A constant tensor.)DOC";
-
 ONNX_OPERATOR_SET_SCHEMA(
     Constant,
     1,
     OpSchema()
-        .SetDoc(Constant_ver1_doc)
+        .SetDoc(kDoc_Constant_ver1)
         .Attr("value", "The value for the elements of the output tensor.", AttributeProto::TENSOR)
         .Output(0, "output", "Output tensor containing the same value of the provided tensor.", "T")
         .TypeConstraint(
@@ -615,13 +614,11 @@ ONNX_OPERATOR_SET_SCHEMA(
           updateOutputShape(ctx, 0, tensor_proto);
         }));
 
-static const char* const Constant_ver9_doc = Constant_ver1_doc;
-
 ONNX_OPERATOR_SET_SCHEMA(
     Constant,
     9,
     OpSchema()
-        .SetDoc(Constant_ver9_doc)
+        .SetDoc(kDoc_Constant_ver1)
         .Attr("value", "The value for the elements of the output tensor.", AttributeProto::TENSOR)
         .Output(0, "output", "Output tensor containing the same value of the provided tensor.", "T")
         .TypeConstraint("T", OpSchema::all_tensor_types(), "Constrain input and output types to all tensor types.")
@@ -634,16 +631,11 @@ ONNX_OPERATOR_SET_SCHEMA(
           updateOutputShape(ctx, 0, tensor_proto);
         }));
 
-static constexpr const char* Constant_ver11_doc = R"DOC(
-A constant tensor. Exactly one of the two attributes, either value or sparse_value,
-must be specified.
-)DOC";
-
 ONNX_OPERATOR_SET_SCHEMA(
     Constant,
     11,
     OpSchema()
-        .SetDoc(Constant_ver11_doc)
+        .SetDoc(kDoc_Constant_ver11)
         .Attr("value", "The value for the elements of the output tensor.", AttributeProto::TENSOR, false)
         .Attr(
             "sparse_value",

@@ -207,6 +207,8 @@ onnx.checker.check_model("path/to/the/model.onnx")
 # onnx.checker.check_model(loaded_onnx_model) will fail if given >2GB model
 ```
 
+For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).
+
 ## Running Shape Inference on an ONNX Model
 
 ```{eval-rst}
@@ -431,7 +433,7 @@ onnx.compose.expand_out_dims(model1, dim_idx=0, inplace=True)
 
 Function `update_inputs_outputs_dims` updates the dimension of the inputs and outputs of the model,
 to the provided values in the parameter. You could provide both static and dynamic dimension size,
-by using dim_param. For more information on static and dynamic dimension size, checkout [Tensor Shapes](IR.md#tensor-shapes).
+by using dim_param. For more information on static and dynamic dimension size, checkout [Tensor Shapes](IR.md#static-tensor-shapes).
 
 The function runs model checker after the input/output sizes are updated.
 
@@ -499,5 +501,5 @@ import onnx.inliner
 
 model = onnx.load("path/to/the/model.onnx")
 inlined = onnx.inliner.inline_local_functions(model)
-onnx.save("path/to/the/inlinedmodel.onnx")
+onnx.save(inlined, "path/to/the/inlinedmodel.onnx")
 ```

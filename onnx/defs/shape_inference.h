@@ -6,17 +6,22 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "onnx/common/common.h"
+#include "onnx/common/safe_math.h"
 #include "onnx/proto_utils.h"
 #include "onnx/string_utils.h"
 
 namespace ONNX_NAMESPACE {
 
 using Dim = TensorShapeProto_Dimension;
+
+// Bound optional rank-only inference to prevent unbounded protobuf materialization.
+constexpr int64_t kMaxMaterializedRank = 1024;
 
 struct ShapeInferenceOptions {
   // Checks the type-equality for input and output
@@ -88,6 +93,15 @@ struct InferenceContext {
   virtual const AttributeProto* getAttribute(const std::string& name) const = 0;
   virtual size_t getNumInputs() const = 0;
   virtual const TypeProto* getInputType(size_t index) const = 0;
+  // Returns the type of input index, failing inference if it is unknown. Prefer this
+  // to dereferencing getInputType(index), which is null for inputs of unknown type.
+  const TypeProto& getInputTypeOrFail(size_t index) const {
+    const auto* input_type = getInputType(index);
+    if (input_type == nullptr) {
+      fail_type_inference("Input ", index, " expected to have type but instead is null");
+    }
+    return *input_type;
+  }
   virtual bool hasInput(size_t index) const {
     // The default implementation below is used for backward-compatibility
     // for implementations of InferenceContext that don't provide an explicit
@@ -139,6 +153,15 @@ struct DataPropagationContext {
   virtual const AttributeProto* getAttribute(const std::string& name) const = 0;
   virtual size_t getNumInputs() const = 0;
   virtual const TypeProto* getInputType(size_t index) const = 0;
+  // Returns the type of input index, failing inference if it is unknown. Prefer this
+  // to dereferencing getInputType(index), which is null for inputs of unknown type.
+  const TypeProto& getInputTypeOrFail(size_t index) const {
+    const auto* input_type = getInputType(index);
+    if (input_type == nullptr) {
+      fail_type_inference("Input ", index, " expected to have type but instead is null");
+    }
+    return *input_type;
+  }
   virtual size_t getNumOutputs() const = 0;
   virtual const TypeProto* getOutputType(size_t index) const = 0;
   virtual ~DataPropagationContext() = default;
@@ -208,12 +231,46 @@ getAttribute(const InferenceContext& ctx, const std::string& attributeName, cons
     return defaultValue;
 }
 
+inline int64_t checkedMultiply(int64_t lhs, int64_t rhs) {
+  int64_t result = 0;
+  if (checked_mul_overflow(lhs, rhs, &result)) {
+    fail_shape_inference("Integer overflow while multiplying dimension values ", lhs, " and ", rhs);
+  }
+  return result;
+}
+
+inline int64_t checkedAdd(int64_t lhs, int64_t rhs) {
+  int64_t result = 0;
+  if (checked_add_overflow(lhs, rhs, &result)) {
+    fail_shape_inference("Integer overflow while adding dimension values ", lhs, " and ", rhs);
+  }
+  return result;
+}
+
+inline int64_t checkedSubtract(int64_t lhs, int64_t rhs) {
+  int64_t result = 0;
+  if (checked_sub_overflow(lhs, rhs, &result)) {
+    fail_shape_inference("Integer overflow while subtracting dimension values ", rhs, " from ", lhs);
+  }
+  return result;
+}
+
+inline int64_t checkedDivide(int64_t dividend, int64_t divisor) {
+  if (divisor == 0) {
+    fail_shape_inference("Division by zero while inferring a dimension");
+  }
+  if (dividend == std::numeric_limits<int64_t>::min() && divisor == -1) {
+    fail_shape_inference("Integer overflow while dividing dimension values ", dividend, " and ", divisor);
+  }
+  return dividend / divisor;
+}
+
 inline TensorShapeProto::Dimension operator*(
     const TensorShapeProto::Dimension& dim1,
     const TensorShapeProto::Dimension& dim2) {
   TensorShapeProto::Dimension result;
   if (dim1.has_dim_value() && dim2.has_dim_value()) {
-    result.set_dim_value(dim1.dim_value() * dim2.dim_value());
+    result.set_dim_value(checkedMultiply(dim1.dim_value(), dim2.dim_value()));
   } else if (dim1.has_dim_value() && (dim1.dim_value() == 1)) {
     return dim2;
   } else if (dim2.has_dim_value() && (dim2.dim_value() == 1)) {
@@ -234,7 +291,7 @@ std::pair<int, int> getAttributeElementTypeAndLength(
 inline TensorShapeProto::Dimension operator*(const TensorShapeProto::Dimension& dim1, int64_t dim2) {
   TensorShapeProto::Dimension result;
   if (dim1.has_dim_value()) {
-    result.set_dim_value(dim1.dim_value() * dim2);
+    result.set_dim_value(checkedMultiply(dim1.dim_value(), dim2));
   } else if (dim2 == 1) {
     return dim1;
   }
@@ -244,7 +301,7 @@ inline TensorShapeProto::Dimension operator*(const TensorShapeProto::Dimension& 
 inline TensorShapeProto::Dimension operator/(const TensorShapeProto::Dimension& dim1, int64_t dim2) {
   TensorShapeProto::Dimension result;
   if (dim1.has_dim_value()) {
-    result.set_dim_value(dim1.dim_value() / dim2);
+    result.set_dim_value(checkedDivide(dim1.dim_value(), dim2));
   } else if (dim2 == 1) {
     return dim1;
   }
@@ -254,7 +311,7 @@ inline TensorShapeProto::Dimension operator/(const TensorShapeProto::Dimension& 
 inline TensorShapeProto::Dimension operator+(const TensorShapeProto::Dimension& dim1, int64_t dim2) {
   TensorShapeProto::Dimension result;
   if (dim1.has_dim_value()) {
-    result.set_dim_value(dim1.dim_value() + dim2);
+    result.set_dim_value(checkedAdd(dim1.dim_value(), dim2));
   } else if (dim2 == 0) {
     return dim1;
   }
@@ -264,7 +321,7 @@ inline TensorShapeProto::Dimension operator+(const TensorShapeProto::Dimension& 
 inline TensorShapeProto::Dimension operator-(const TensorShapeProto::Dimension& dim1, int64_t dim2) {
   TensorShapeProto::Dimension result;
   if (dim1.has_dim_value()) {
-    result.set_dim_value(dim1.dim_value() - dim2);
+    result.set_dim_value(checkedSubtract(dim1.dim_value(), dim2));
   } else if (dim2 == 0) {
     return dim1;
   }
@@ -498,6 +555,10 @@ inline void propagateShape(const TypeProto* from_type, TypeProto* to_type) {
 inline void propagateShapeFromInputToOutput(InferenceContext& ctx, size_t inputIndex, size_t outputIndex) {
   auto* output_type = ctx.getOutputType(outputIndex);
   const auto* input_type = ctx.getInputType(inputIndex);
+  // An input of unknown type has an unknown shape: leave the output shape unset.
+  if (input_type == nullptr) {
+    return;
+  }
 
   propagateShape(input_type, output_type);
 }
@@ -556,10 +617,13 @@ inline void propagateElemTypeFromAttributeToOutput(
         "Attribute ", attributeName, " should be of integer type and specify a type in ", ctx.getDisplayName(), ".");
   }
   auto attr_value = attr_proto->i();
-  auto elem_type = static_cast<TensorProto_DataType>(attr_value);
-  if (!TensorProto_DataType_IsValid(elem_type)) {
+  // Check the range before narrowing, so a large value cannot wrap around to a
+  // different, valid data type.
+  if (attr_value < std::numeric_limits<int32_t>::min() || attr_value > std::numeric_limits<int32_t>::max() ||
+      !TensorProto_DataType_IsValid(static_cast<int32_t>(attr_value))) {
     fail_type_inference("Attribute ", attributeName, " does not specify a valid type in ", ctx.getDisplayName(), ".");
   }
+  auto elem_type = static_cast<TensorProto_DataType>(attr_value);
   updateOutputElemType(ctx, outputIndex, elem_type, expected_type);
 }
 

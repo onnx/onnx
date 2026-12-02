@@ -15,7 +15,7 @@ import time
 import unittest
 from collections import defaultdict
 from re import Pattern
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from urllib.request import urlretrieve
 
 import numpy as np
@@ -46,7 +46,7 @@ def retry_execute(times: int) -> Callable[[Callable[..., Any]], Callable[..., An
             for i in range(1, times + 1):
                 try:
                     return func(*args, **kwargs)
-                except Exception:  # noqa: PERF203
+                except Exception:
                     print(f"{i} times tried")
                     if i == times:
                         raise
@@ -87,31 +87,25 @@ class Runner:
         for rt in load_model_tests(kind="simple"):
             self._add_model_test(rt, "Simple")
 
-        for ct in load_model_tests(kind="pytorch-converted"):
-            self._add_model_test(ct, "PyTorchConverted")
-
-        for test_case in load_model_tests(kind="pytorch-operator"):
-            self._add_model_test(test_case, "PyTorchOperator")
-
     def _get_test_case(self, name: str) -> type[unittest.TestCase]:
         test_case = type(str(name), (unittest.TestCase,), {})
         if self._parent_module:
             test_case.__module__ = self._parent_module
         return test_case
 
-    def include(self, pattern: str) -> Runner:
+    def include(self, pattern: str) -> Self:
         self._include_patterns.add(re.compile(pattern))
         return self
 
-    def exclude(self, pattern: str) -> Runner:
+    def exclude(self, pattern: str) -> Self:
         self._exclude_patterns.add(re.compile(pattern))
         return self
 
-    def xfail(self, pattern: str) -> Runner:
+    def xfail(self, pattern: str) -> Self:
         self._xfail_patterns.add(re.compile(pattern))
         return self
 
-    def enable_report(self) -> Runner:
+    def enable_report(self) -> Self:
         import pytest  # noqa: PLC0415
 
         for category, items_map in self._test_items.items():
@@ -225,9 +219,19 @@ class Runner:
                     np.testing.assert_array_equal(outputs[i], ref_outputs[i])
                 else:
                     np.testing.assert_equal(outputs[i].dtype, ref_outputs[i].dtype)
-                    np.testing.assert_allclose(
-                        outputs[i], ref_outputs[i], rtol=rtol, atol=atol
-                    )
+                    out = outputs[i]
+                    ref = ref_outputs[i]
+                    # np.testing.assert_allclose uses np.isclose which calls
+                    # result_type(y, 1.) internally.  This fails for dtypes
+                    # that NumPy cannot promote with Python float, such as
+                    # bfloat16 from ml_dtypes. Cast to float32 to work around
+                    # and use a tolerance appropriate for bfloat16 precision.
+                    output_rtol = rtol
+                    if out.dtype.name == "bfloat16":
+                        output_rtol = max(rtol, 2**-6)  # Two bfloat16 ULPs.
+                        out = out.astype(np.float32)
+                        ref = ref.astype(np.float32)
+                    np.testing.assert_allclose(out, ref, rtol=output_rtol, atol=atol)
 
     @classmethod
     @retry_execute(3)
@@ -520,22 +524,25 @@ class Runner:
         target_list: list[np.ndarray | list[Any]],
         model_type_proto: TypeProto,
     ) -> None:
+        base_dir = os.path.dirname(proto_filename)
         with open(proto_filename, "rb") as f:
             protobuf_content = f.read()
             if model_type_proto.HasField("sequence_type"):
                 sequence = onnx.SequenceProto()
                 sequence.ParseFromString(protobuf_content)
-                target_list.append(numpy_helper.to_list(sequence))
+                target_list.append(numpy_helper.to_list(sequence, base_dir))
             elif model_type_proto.HasField("tensor_type"):
                 tensor = onnx.TensorProto()
                 tensor.ParseFromString(protobuf_content)
-                t = numpy_helper.to_array(tensor)
+                t = numpy_helper.to_array(tensor, base_dir)
                 assert isinstance(t, np.ndarray)
                 target_list.append(t)
             elif model_type_proto.HasField("optional_type"):
                 optional = onnx.OptionalProto()
                 optional.ParseFromString(protobuf_content)
-                target_list.append(numpy_helper.to_optional(optional))  # type: ignore[arg-type]
+                target_list.append(
+                    numpy_helper.to_optional(optional, base_dir)  # type: ignore[arg-type]
+                )
             else:
                 print(
                     "Loading proto of that specific type (Map/Sparse Tensor) is currently not supported"

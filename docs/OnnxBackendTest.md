@@ -74,6 +74,13 @@ under [`onnx/backend/test/case/node`](/onnx/backend/test/case/node); for example
 [`add.py`](/onnx/backend/test/case/node/add.py) contains the tests for
 [`Add`](/docs/Operators.md#Add). Each `expect(...)` call defines a test case.
 
+The Python exporters and their `expect(...)` calls are the source of truth for
+node tests. During test discovery, `BackendTest` imports the node test modules
+and builds their models, inputs, and expected outputs in memory, so node tests
+need no on-disk fixtures: do not commit generated `.onnx` or `.pb` files under
+`onnx/backend/test/data/node/`. This policy is specific to node tests; existing
+model fixtures in other backend test data directories remain tracked.
+
 The source of exported test functions is also embedded as example code in the
 generated [Operators documentation](/docs/Operators.md). After changing node
 tests, regenerate the operator coverage and documentation as described in the

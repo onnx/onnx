@@ -18,4 +18,7 @@ float8
 int4
 float4
 int2
+float6
+kv_cache
+linear_attention_prefix_state
 ```

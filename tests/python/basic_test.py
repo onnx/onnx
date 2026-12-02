@@ -188,12 +188,11 @@ class TestSaveAndLoadFileExtensions:
 
 
 class TestBasicFunctions:
-    def test_protos_exist(self) -> None:
-        # The proto classes should exist
-        _ = onnx.AttributeProto
-        _ = onnx.NodeProto
-        _ = onnx.GraphProto
-        _ = onnx.ModelProto
+    def test_load_and_save_aliases_are_public(self) -> None:
+        assert "load" in onnx.__all__
+        assert "save" in onnx.__all__
+        assert onnx.load is onnx.load_model
+        assert onnx.save is onnx.save_model
 
     def test_version_exists(self) -> None:
         model = onnx.ModelProto()
@@ -214,7 +213,7 @@ class TestBasicFunctions:
         model_repr = repr(model)
         assert (
             model_repr
-            == "ModelProto(ir_version=13, producer_name='onnx-test', graph=GraphProto('test'))"
+            == "ModelProto(ir_version=14, producer_name='onnx-test', graph=GraphProto('test'))"
         )
 
         text_model = """
