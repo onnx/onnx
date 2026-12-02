@@ -700,7 +700,16 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
           &checker::ExternalDataContext::open,
           nb::arg("location"),
           nb::arg("tensor_name"),
-          nb::arg("read_only"));
+          nb::arg("read_only"))
+      // Hashing reads the whole file, so other Python threads keep running.
+      .def(
+          "verify_checksum",
+          &checker::ExternalDataContext::verify_checksum,
+          nb::arg("file_descriptor"),
+          nb::arg("location"),
+          nb::arg("tensor_name"),
+          nb::arg("checksum"),
+          nb::call_guard<nb::gil_scoped_release>());
 
   checker.def("_open_external_data", &checker::open_external_data);
 
