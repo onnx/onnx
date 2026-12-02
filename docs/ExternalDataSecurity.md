@@ -156,6 +156,30 @@ one of them is a file it would write. Load the external data first (for example
 with `load_external_data_for_model`) or save to a different location.
 `save_external_data`, the single-tensor primitive, never truncates; it appends.
 
+Because sidecars are replaced through the directory context, `save_model` no
+longer refuses a `location` that already exists. The `FileExistsError` that ONNX
+1.18 to 1.23 raised there checked `os.path.exists(location)` relative to the
+current working directory, not the model's directory, so it did not protect the
+files a save writes.
+
+### Sidecar Is the Model File
+
+A sidecar location that is the model file itself (`location="model.onnx"`,
+`"./model.onnx"`, or any other spelling of the model's name) would make the
+sidecar writes and the model write overwrite each other. Before writing
+anything, `save_model` compares the model destination with the location of every
+tensor that stores its data externally, including tensors whose data is not
+loaded (as after `write_external_data_tensors` followed by a separate
+`save_model`), and fails with a `ValidationError` on a match. An existing model
+file, including a named file object, is compared by `fstat()` identity with each
+location that can be opened through the directory context. A model file that
+does not exist yet is compared by name: the location is lexically normalized
+and compared with the model filename ignoring case and Unicode normalization
+form, as Windows and common macOS file systems do; on a case-sensitive file
+system this also rejects a location that differs from the model filename only in
+case. A hard link to the model is rejected when the sidecars are opened, like
+any hard-linked sidecar.
+
 ### Metadata-Only Checking
 
 `check_model(path, check_external_data_files=False)` still opens and parses the

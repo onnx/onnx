@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 import uuid
 import warnings
 from itertools import chain
@@ -331,6 +332,8 @@ def convert_model_to_external_data(
         location: specify the external file relative to the model that all tensors to save to.
             Path is relative to the model path.
             If not specified, will use the model name.
+            A file that already exists at this location is replaced when the
+            model is saved.
         size_threshold: Threshold for size of data. Only when tensor's data is >= the size_threshold
             it will be converted to external data. To convert every tensor with raw data to external data set size_threshold=0.
         convert_attribute (bool): If true, convert all tensors to external data
@@ -338,7 +341,6 @@ def convert_model_to_external_data(
 
     Raise:
         ValueError: If location is not a relative path or contains ':'.
-        FileExistsError: If a file already exists in location.
     """
     tensors = _get_initializer_tensors(model)
     if convert_attribute:
@@ -355,8 +357,6 @@ def convert_model_to_external_data(
                 # Same rule as the native location check: on Windows, ':' names a
                 # drive or an NTFS alternate data stream.
                 raise ValueError(f"location must not contain ':', got {location!r}.")
-            if os.path.exists(location):
-                raise FileExistsError(f"External data file exists in {location}.")
             file_name = location
         for tensor in tensors:
             if tensor.HasField("raw_data") and len(tensor.raw_data) >= size_threshold:
@@ -476,6 +476,11 @@ class _ModelFileWriter:
     @staticmethod
     def _open_stream(fd: int) -> IO[bytes]:
         return _fdopen(fd, "wb")
+
+    @property
+    def identity(self) -> tuple[int, int] | None:
+        """The identity of the existing output, or None if it does not exist yet."""
+        return None if self._file is None else _file_identity(self._file)
 
     def write(self, serialized: bytes) -> None:
         if self._file is None:
@@ -614,6 +619,66 @@ def _check_sidecar_not_referenced(
             "save would overwrite. Load the external data first, for example with "
             "onnx.load_external_data_for_model(), or save to a different location."
         )
+
+
+def _names_model_file(location: str, model_filename: str) -> bool:
+    """Whether a location names a model file in the same directory by name.
+
+    Used when the model file does not exist yet, so there is no file identity
+    to compare. Case and Unicode normalization form are ignored, as Windows and
+    common macOS file systems ignore them; on a case-sensitive file system this
+    also rejects a location that differs from the model file only in case.
+    """
+
+    def key(name: str) -> str:
+        return unicodedata.normalize("NFC", name).casefold()
+
+    return key(os.path.normpath(location)) == key(model_filename)
+
+
+def _check_external_data_not_in_model_file(
+    model: ModelProto,
+    context: _ExternalDataContext,
+    model_filename: str,
+    model_identity: tuple[int, int] | None,
+) -> None:
+    """Fail if a tensor's external data location is the model file itself.
+
+    Writing that tensor and writing the model would overwrite each other, and a
+    tensor whose data is not loaded would lose it when the model is written. An
+    existing model file is compared by identity with each location that can be
+    opened, which covers every spelling of its name. A model file that does not
+    exist yet is compared by name. Hard links are rejected when the sidecars
+    are opened.
+    """
+    locations: set[str] = set()
+    for tensor in _get_all_tensors(model):
+        if not uses_external_data(tensor):
+            continue
+        location = next(
+            (entry.value for entry in tensor.external_data if entry.key == "location"),
+            "",
+        )
+        if location in locations:
+            continue
+        locations.add(location)
+        if model_identity is None:
+            same_file = _names_model_file(location, model_filename)
+        else:
+            try:
+                fd = context.open(location, tensor.name, True)
+            except c_checker.ValidationError:
+                # A missing or invalid location is not the existing model file.
+                continue
+            with _fdopen(fd, "rb") as data_file:
+                same_file = _file_identity(data_file) == model_identity
+        if same_file:
+            raise onnx_checker.ValidationError(
+                f"Cannot save the model to {model_filename!r}: the external data "
+                f"of tensor {tensor.name!r} is stored at {location!r}, which is "
+                "the model file itself, so writing one would overwrite the other. "
+                "Use a different location for the external data."
+            )
 
 
 def _get_all_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
