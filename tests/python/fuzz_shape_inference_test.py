@@ -186,6 +186,41 @@ def test_omitted_optional_input(harness, monkeypatch) -> None:
     assert list(node.input) == ["X0", ""]
 
 
+@pytest.mark.parametrize("scalar", [False, True])
+@pytest.mark.parametrize("value", [-(2**63), 2**63 - 1])
+def test_extreme_initializer_shape(harness, scalar, value) -> None:
+    index = harness["_INT_EDGES"].index(value)
+    tensor = harness["_make_initializer"](
+        _ScriptedFDP(ints=[1, 1, index], bools=[True, scalar]), "start"
+    )
+    assert list(tensor.dims) == ([] if scalar else [1])
+    assert onnx.numpy_helper.to_array(tensor).reshape(-1).tolist() == [value]
+
+
+def test_range_with_extreme_scalar_initializers(harness) -> None:
+    initializers = []
+    for name, value in [("start", 2**63 - 1), ("limit", 2**63 - 1), ("delta", 1)]:
+        index = harness["_INT_EDGES"].index(value)
+        initializers.append(
+            harness["_make_initializer"](
+                _ScriptedFDP(ints=[1, 1, index], bools=[True, True]), name
+            )
+        )
+    model = helper.make_model(
+        helper.make_graph(
+            [helper.make_node("Range", ["start", "limit", "delta"], ["Y"])],
+            "range",
+            [],
+            [helper.make_tensor_value_info("Y", onnx.TensorProto.INT64, [None])],
+            initializer=initializers,
+        ),
+        opset_imports=[helper.make_opsetid("", 11)],
+    )
+    onnx.checker.check_model(model)
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    assert inferred.graph.output[0].type.tensor_type.shape.dim[0].dim_value == 0
+
+
 def _relu_model(output_type=None, version=16):
     output = (
         helper.make_empty_tensor_value_info("Y")
@@ -332,14 +367,174 @@ def test_subgraph_unchanged_invalid_output_annotation(harness) -> None:
     harness["_check_output_types"](inferred, model)
 
 
+@pytest.mark.parametrize("graph_list", [False, True])
+def test_untyped_local_output_shadows_outer_type(harness, graph_list) -> None:
+    branch = helper.make_graph(
+        [helper.make_node("Relu", ["X"], ["Y"])],
+        "branch",
+        [],
+        [helper.make_empty_tensor_value_info("Y")],
+    )
+    attrs = {"branches": [branch]} if graph_list else {"body": branch}
+    model = helper.make_model(
+        helper.make_graph(
+            [helper.make_node("Custom", [], [], domain="fuzz.custom", **attrs)],
+            "outer",
+            [
+                helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [1]),
+                helper.make_tensor_value_info("Y", onnx.TensorProto.INT64, [1]),
+            ],
+            [],
+        ),
+        opset_imports=[
+            helper.make_opsetid("", 16),
+            helper.make_opsetid("fuzz.custom", 1),
+        ],
+    )
+    inferred = onnx.shape_inference.infer_shapes(model)
+    harness["_check_output_types"](inferred, model)
+    _, _, local_types = list(harness["_graph_types"](inferred.graph))[1]
+    assert "Y" not in local_types
+    assert local_types["X"].tensor_type.elem_type == onnx.TensorProto.FLOAT
+
+
 def test_graph_list_snapshots_have_distinct_paths(harness) -> None:
     branches = [_relu_model(onnx.TensorProto.FLOAT).graph for _ in range(2)]
     graph = helper.make_graph(
         [helper.make_node("Custom", [], [], branches=branches)], "graphs", [], []
     )
     before = harness["_value_types"](graph)
-    assert len(before) == 2
+    assert len(before) == 4
     output = graph.node[0].attribute[0].graphs[1].output[0]
     output.type.tensor_type.elem_type = onnx.TensorProto.INT64
     after = harness["_value_types"](graph)
     assert sum(before[key] != after[key] for key in before) == 1
+
+
+@pytest.mark.parametrize("op", ["Loop", "Scan"])
+def test_generated_control_flow_reaches_body_inference(harness, op) -> None:
+    graph = harness["_build_branch"](
+        _ScriptedFDP(ints=[harness["_SUBGRAPH_OPS"].index(op), 0], bools=[True, False]),
+        depth=0,
+        max_depth=1,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)])
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    onnx.checker.check_model(inferred)
+    node = next(node for node in inferred.graph.node if node.op_type == op)
+    body = next(attr.g for attr in node.attribute if attr.name == "body")
+    assert len(body.input) == (2 if op == "Loop" else 1)
+    assert len(body.output) == (2 if op == "Loop" else 1)
+    # These shapes are absent before inference and can only come from visiting
+    # the body's Constant and Identity nodes.
+    output = body.output[-1].type.tensor_type
+    assert output.elem_type == onnx.TensorProto.FLOAT
+    assert [dim.dim_value for dim in output.shape.dim] == [1]
+    harness["_check_inferred"](model, inferred, {"strict_mode": True})
+
+
+@pytest.mark.parametrize("op", ["Loop", "Scan"])
+def test_schema_body_matches_owner_arity(harness, op) -> None:
+    schema = defs.get_schema(op, 16)
+    # One carried state plus one scan output; two scan inputs for Scan.
+    n_inputs = 3
+    schema_inputs = [
+        helper.make_empty_tensor_value_info(f"X{i}") for i in range(n_inputs)
+    ]
+    # Use typed inputs so successful inference must visit the body.
+    input_types = (
+        [
+            (onnx.TensorProto.INT64, []),
+            (onnx.TensorProto.BOOL, []),
+            (onnx.TensorProto.FLOAT, [2]),
+        ]
+        if op == "Loop"
+        else [
+            (onnx.TensorProto.FLOAT, [2]),
+            (onnx.TensorProto.FLOAT, [3, 2]),
+            (onnx.TensorProto.FLOAT, [3, 2]),
+        ]
+    )
+    for value, (dtype, shape) in zip(schema_inputs, input_types, strict=True):
+        value.type.CopyFrom(helper.make_tensor_type_proto(dtype, shape))
+    body = harness["_make_graph_attribute"](_ScriptedFDP(bools=[True]), "body")
+    outputs = ["state", "scan"]
+    attrs = {"body": body}
+    if op == "Scan":
+        attrs["num_scan_inputs"] = 2
+    node = helper.make_node(
+        op, [value.name for value in schema_inputs], outputs, **attrs
+    )
+    body = next(attr.g for attr in node.attribute if attr.name == "body")
+    harness["_match_body_signature"](body, node, schema.since_version)
+    model = helper.make_model(
+        helper.make_graph(
+            [node],
+            "control_flow",
+            schema_inputs,
+            [
+                helper.make_tensor_value_info(
+                    name,
+                    onnx.TensorProto.FLOAT,
+                    [None] if name == "state" else [None, None],
+                )
+                for name in outputs
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 16)],
+    )
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    onnx.checker.check_model(inferred)
+    assert inferred.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT
+    if op == "Scan":
+        assert inferred.graph.output[0].type.tensor_type.shape.dim[0].dim_value == 2
+    assert [
+        dim.dim_value for dim in inferred.graph.output[1].type.tensor_type.shape.dim
+    ][1:] == [1]
+
+
+@pytest.mark.parametrize("op", ["Loop", "Scan"])
+def test_schema_generator_reaches_body_inference(harness, monkeypatch, op) -> None:
+    schema = defs.get_schema(op, 16)
+    namespace = harness["_build_schema_model"].__globals__
+    monkeypatch.setitem(namespace, "_SCHEMAS", (schema,))
+
+    def typed_input(_fdp, _schema, index, name, _produced, graph_inputs, _initializers):
+        dtype, shape = (
+            (onnx.TensorProto.FLOAT, [3, 2])
+            if op == "Scan"
+            else (onnx.TensorProto.INT64 if index == 0 else onnx.TensorProto.BOOL, [])
+        )
+        graph_inputs.append(helper.make_tensor_value_info(name, dtype, shape))
+        return name
+
+    monkeypatch.setitem(namespace, "_schema_input", typed_input)
+    model = harness["_build_schema_model"](
+        _ScriptedFDP(
+            ints=[0, 2, 0] if op == "Loop" else [0, 1, 0, 0, 1],
+            bools=[False, True, False],
+        )
+    )
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    body = next(
+        attr.g for attr in inferred.graph.node[0].attribute if attr.name == "body"
+    )
+    assert len(body.input) == (2 if op == "Loop" else 1)
+    assert body.output[-1].type.tensor_type.shape.dim[0].dim_value == 1
+
+
+def test_reinference_change_to_unused_body_input_is_a_finding(
+    harness, monkeypatch
+) -> None:
+    graph = harness["_build_branch"](
+        _ScriptedFDP(ints=[1, 0], bools=[True, False]), depth=0, max_depth=1
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)])
+    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    again = onnx.ModelProto.FromString(inferred.SerializeToString())
+    loop = next(node for node in again.graph.node if node.op_type == "Loop")
+    body = next(attr.g for attr in loop.attribute if attr.name == "body")
+    body.input[0].type.tensor_type.elem_type = onnx.TensorProto.FLOAT
+    monkeypatch.setattr(onnx.shape_inference, "infer_shapes", Mock(return_value=again))
+    with pytest.raises(AssertionError, match="changed an inferred type"):
+        harness["_check_inferred"](model, inferred, {"strict_mode": True})

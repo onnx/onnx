@@ -228,7 +228,8 @@ def _make_initializer(fdp, name):
             ]
         else:
             values = []
-        return helper.make_tensor(name, TensorProto.INT64, [len(values)], values)
+        dims = [] if len(values) == 1 and fdp.ConsumeBool() else [len(values)]
+        return helper.make_tensor(name, TensorProto.INT64, dims, values)
     return _make_tensor(fdp, name)
 
 
@@ -409,6 +410,10 @@ def _build_schema_model(fdp):
             ]
         node = helper.make_node(schema.name, inputs, outputs, domain=schema.domain)
         node.attribute.extend(_schema_attributes(fdp, schema))
+        if schema.domain == "" and schema.name in ("Loop", "Scan"):
+            for attr in node.attribute:
+                if attr.name == "body" and attr.g.node and not fdp.ConsumeBool():
+                    _match_body_signature(attr.g, node, schema.since_version)
         nodes.append(node)
         produced.extend(outputs)
         if not fdp.ConsumeBool():
@@ -427,6 +432,52 @@ def _const_bool(name, value=True):
     return helper.make_node("Constant", [], [name], value=tensor)
 
 
+def _match_body_signature(body, node, opset):
+    """Give a generated body the owning Loop/Scan's input and output arity."""
+    if node.op_type == "Scan" and opset < 9:
+        # Scan-8 has a separate sequence_lens input and batched body semantics.
+        # Retain this as a malformed-input case.
+        return
+    if node.op_type == "Loop":
+        n_state = len(node.input) - 2
+        inputs = [
+            helper.make_tensor_value_info("body_iteration", TensorProto.INT64, []),
+            helper.make_tensor_value_info("body_condition", TensorProto.BOOL, []),
+        ]
+        body.node.append(
+            helper.make_node("Identity", ["body_condition"], ["body_condition_out"])
+        )
+        outputs = [helper.make_empty_tensor_value_info("body_condition_out")]
+        n_scan_inputs = 0
+    else:
+        n_scan_inputs = next(
+            (attr.i for attr in node.attribute if attr.name == "num_scan_inputs"), 1
+        )
+        if not 1 <= n_scan_inputs <= len(node.input):
+            return
+        n_state = len(node.input) - n_scan_inputs
+        inputs = []
+        outputs = []
+    if n_state < 0 or len(node.output) < n_state:
+        return
+    for i in range(n_state):
+        name = f"body_state_{i}"
+        inputs.append(helper.make_empty_tensor_value_info(name))
+        body.node.append(helper.make_node("Identity", [name], [f"{name}_out"]))
+        outputs.append(helper.make_empty_tensor_value_info(f"{name}_out"))
+    for i in range(n_scan_inputs):
+        inputs.append(helper.make_empty_tensor_value_info(f"body_scan_{i}"))
+    source = body.output[0].name
+    for i in range(len(node.output) - n_state):
+        name = f"body_scan_out_{i}"
+        body.node.append(helper.make_node("Identity", [source], [name]))
+        outputs.append(helper.make_empty_tensor_value_info(name))
+    del body.input[:]
+    body.input.extend(inputs)
+    del body.output[:]
+    body.output.extend(outputs)
+
+
 def _build_branch(fdp, depth, max_depth):
     """Build a self-contained subgraph.
 
@@ -434,9 +485,8 @@ def _build_branch(fdp, depth, max_depth):
     a Constant node, so the branch does not depend on outer-scope captures
     we did not declare. With probability the branch nests one of
     If/Loop/Scan, which is what drives the recursion inside shape_inference.
-    Loop and Scan body subgraphs are deliberately not signature-conformant;
-    the recursive visitor descends before signature checks run, so the
-    recursion path is still exercised even when inference ultimately fails.
+    Loop and Scan bodies normally match their owning node's signature;
+    a separate fuzz choice retains malformed bodies to exercise rejection.
     """
     nodes = []
     start = f"s_{depth}"
@@ -484,6 +534,9 @@ def _build_branch(fdp, depth, max_depth):
                     num_scan_inputs=1,
                 )
             )
+        if sub_op in ("Loop", "Scan") and not fdp.ConsumeBool():
+            owner = nodes[-1]
+            _match_body_signature(owner.attribute[0].g, owner, 9)
         last = out
     else:
         last = start
@@ -535,6 +588,9 @@ def _graph_types(graph, path=(), outer_types=None):
     types = dict(outer_types or {})
     for value in graph.input:
         types.pop(value.name, None)
+    for node in graph.node:
+        for name in node.output:
+            types.pop(name, None)
     types.update(_known_types(graph))
     yield path, graph, types
     for node_index, node in enumerate(graph.node):
@@ -652,7 +708,7 @@ def _value_types(graph):
             onnx.TypeProto.FromString(value.type.SerializeToString())
         ).SerializeToString(deterministic=True)
         for path, nested, _ in _graph_types(graph)
-        for value in (*nested.value_info, *nested.output)
+        for value in (*nested.input, *nested.value_info, *nested.output)
         if value.HasField("type")
     }
 
