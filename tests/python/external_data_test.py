@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import shutil
@@ -23,6 +24,7 @@ from onnx import (
     parser,
     shape_inference,
 )
+from onnx.bin import checker as checker_cli
 from onnx.external_data_helper import (
     _ALLOWED_EXTERNAL_DATA_KEYS,
     _MAX_EXTERNAL_DATA_PADDING,
@@ -33,6 +35,7 @@ from onnx.external_data_helper import (
     load_external_data_for_tensor,
     save_external_data,
     set_external_data,
+    write_external_data_tensors,
 )
 from onnx.numpy_helper import from_array, to_array
 
@@ -656,6 +659,42 @@ class TestExternalDataToArray:
         loaded_large_data = to_array(model.graph.initializer[0], self.temp_dir)
         np.testing.assert_allclose(loaded_large_data, self.large_data)
 
+    def test_to_array_does_not_mutate_external_tensor(self) -> None:
+        # to_array() must not leave the tensor in a state that mixes stale
+        # external_data metadata with a populated raw_data field, otherwise
+        # a subsequent save tries to rewrite (rather than append to) the
+        # existing external data file.
+        onnx.save_model(
+            self.model,
+            self.model_file_path,
+            self.serialization_format,
+            save_as_external_data=True,
+            all_tensors_to_one_file=False,
+            size_threshold=0,
+        )
+        model = onnx.load(
+            self.model_file_path, self.serialization_format, load_external_data=False
+        )
+        initializer_tensor = model.graph.initializer[0]
+        assert initializer_tensor.data_location == TensorProto.EXTERNAL
+        assert not initializer_tensor.HasField("raw_data")
+
+        to_array(initializer_tensor, self.temp_dir)
+
+        assert initializer_tensor.data_location == TensorProto.EXTERNAL
+        assert not initializer_tensor.HasField("raw_data")
+
+        # Saving the model again, in the same directory as the original
+        # external data file, must not fail.
+        resaved_model_path = os.path.join(self.temp_dir, "resaved.onnx")
+        onnx.save_model(model, resaved_model_path, self.serialization_format)
+
+        reloaded_model = onnx.load(resaved_model_path, self.serialization_format)
+        np.testing.assert_allclose(
+            to_array(reloaded_model.graph.initializer[0], self.temp_dir),
+            self.large_data,
+        )
+
     def test_save_model_with_external_data_multiple_times(self) -> None:
         # Test onnx.save should respectively handle typical tensor and external tensor properly
         # 1st save: save two tensors which have raw_data
@@ -774,6 +813,716 @@ class TestNotAllowToLoadExternalDataOutsideModelDirectoryOnWindows(
         self.model_filename = self.create_test_model("C:/file.bin")
         with pytest.raises(onnx.checker.ValidationError):
             checker.check_model(self.model_filename)
+
+
+class TestCheckExternalDataBounds:
+    """check_model validates offset and length against the external data file the
+    same way onnx.load does, and that the data fits the tensor's shape and type.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path: Path) -> None:
+        self.temp_dir = str(tmp_path)
+        self.value = np.arange(6, dtype=np.float32)  # 24 bytes
+
+    def create_test_model(self, external_data: dict[str, str], data: bytes) -> str:
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(data)
+        tensor = from_array(self.value, "weight")
+        tensor.ClearField("raw_data")
+        tensor.data_location = TensorProto.EXTERNAL
+        for key, value in {"location": "data.bin", **external_data}.items():
+            entry = tensor.external_data.add()
+            entry.key = key
+            entry.value = value
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["weight"], ["y"])],
+            "test_graph",
+            inputs=[],
+            outputs=[
+                helper.make_tensor_value_info("y", TensorProto.FLOAT, self.value.shape)
+            ],
+            initializer=[tensor],
+        )
+        model_filename = os.path.join(self.temp_dir, "model.onnx")
+        with open(model_filename, "wb") as model_file:
+            model_file.write(helper.make_model(graph).SerializeToString())
+        return model_filename
+
+    @pytest.mark.parametrize("offset", [0, 8])
+    @pytest.mark.parametrize("payload_size", [15, 16])
+    def test_check_model_segment(self, offset: int, payload_size: int) -> None:
+        model_filename = self.create_test_model(
+            {"offset": str(offset)}, bytes(offset + payload_size)
+        )
+        model = onnx.load(model_filename, load_external_data=False)
+        model.graph.initializer[0].segment.begin = 1
+        model.graph.initializer[0].segment.end = 5
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+
+        if payload_size == 16:
+            checker.check_model(model_filename)
+        else:
+            with pytest.raises(checker.ValidationError, match="too small"):
+                checker.check_model(model_filename)
+
+    def test_check_model_empty_segment(self) -> None:
+        model_filename = self.create_test_model({}, b"")
+        model = onnx.load(model_filename, load_external_data=False)
+        segment = model.graph.initializer[0].segment
+        segment.begin = segment.end = self.value.size
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+        checker.check_model(model_filename)
+
+    @pytest.mark.parametrize(
+        ("external_data", "prefix", "suffix"),
+        [
+            ({}, b"", b""),
+            ({"offset": "8", "length": "24"}, b"\x00" * 8, b"\x00" * 8),
+            ({"offset": "8"}, b"\x00" * 8, b""),
+            # Data beyond what the shape needs is allowed, as for raw_data.
+            ({}, b"", b"\x00" * 8),
+        ],
+        ids=["whole_file", "offset_and_length", "offset_to_end", "trailing_data"],
+    )
+    def test_check_model_valid(
+        self, external_data: dict[str, str], prefix: bytes, suffix: bytes
+    ) -> None:
+        model_filename = self.create_test_model(
+            external_data, prefix + self.value.tobytes() + suffix
+        )
+        checker.check_model(model_filename)
+        onnx.load(model_filename)
+
+    def test_check_model_in_memory_does_not_resolve_against_cwd(self) -> None:
+        model_filename = self.create_test_model({}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        with pytest.raises(
+            checker.ValidationError, match="not checked from a file path"
+        ):
+            checker.check_model(model)
+
+    def test_check_model_in_memory_hash_dotdot_location_still_rejected(self) -> None:
+        # '#unused/../data.bin' normalizes to 'data.bin', so it refers to a
+        # file even though the raw location starts with '#'.
+        model_filename = self.create_test_model(
+            {"location": "#unused/../data.bin"}, self.value.tobytes()
+        )
+        model = onnx.load(model_filename, load_external_data=False)
+        with pytest.raises(
+            checker.ValidationError, match="not checked from a file path"
+        ):
+            checker.check_model(model)
+
+    def test_check_model_bare_filename_still_resolves_against_cwd(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        model_filename = self.create_test_model({}, self.value.tobytes())
+        monkeypatch.chdir(self.temp_dir)
+        checker.check_model(os.path.basename(model_filename))
+
+    @pytest.mark.parametrize(
+        ("external_data", "data_size", "match"),
+        [
+            ({"offset": "abc"}, 24, "must be a non-negative integer"),
+            ({"offset": "-1"}, 24, "must be a non-negative integer"),
+            ({"offset": ""}, 24, "must be a non-negative integer"),
+            ({"length": "1.5"}, 24, "must be a non-negative integer"),
+            ({"length": "99999999999999999999"}, 24, "must be a non-negative integer"),
+            ({"offset": "100"}, 24, "exceeds file size"),
+            ({"offset": "8", "length": "24"}, 24, "exceeds available data"),
+            ({}, 12, "too small for the declared shape"),
+            ({"length": "12"}, 24, "too small for the declared shape"),
+            ({"offset": "16"}, 24, "too small for the declared shape"),
+        ],
+        ids=[
+            "offset_not_a_number",
+            "offset_negative",
+            "offset_empty",
+            "length_not_an_integer",
+            "length_overflows_int64",
+            "offset_past_end",
+            "length_past_end",
+            "file_too_small",
+            "length_too_small",
+            "offset_leaves_too_little",
+        ],
+    )
+    def test_check_model_invalid(
+        self, external_data: dict[str, str], data_size: int, match: str
+    ) -> None:
+        model_filename = self.create_test_model(
+            external_data, self.value.tobytes()[:data_size]
+        )
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_filename)
+
+    def test_check_model_uses_last_value_of_each_key(self) -> None:
+        # onnx.load uses the last "length"; it must be the one that is checked.
+        model_filename = self.create_test_model({"length": "24"}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        entry = model.graph.initializer[0].external_data.add()
+        entry.key, entry.value = "length", "12"
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+        with pytest.raises(checker.ValidationError, match="too small"):
+            checker.check_model(model_filename)
+
+    @pytest.mark.parametrize("key", ["offset", "length"])
+    def test_check_model_ignores_invalid_superseded_value(self, key: str) -> None:
+        model_filename = self.create_test_model({key: "invalid"}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        entry = model.graph.initializer[0].external_data.add()
+        entry.key, entry.value = key, "0" if key == "offset" else "24"
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+
+        checker.check_model(model_filename)
+        onnx.load(model_filename)
+
+    @pytest.mark.parametrize("key", ["offset", "length"])
+    def test_check_model_rejects_omitted_value(self, key: str) -> None:
+        model_filename = self.create_test_model({}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        entry = model.graph.initializer[0].external_data.add()
+        entry.key = key
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+
+        with pytest.raises(checker.ValidationError, match="non-negative integer"):
+            checker.check_model(model_filename)
+
+
+class TestCheckExternalDataWithoutFiles:
+    """With check_external_data_files=False, check_model validates external data
+    references from the model alone and never accesses the files.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path: Path) -> None:
+        self.temp_dir = str(tmp_path)
+        self.value = np.arange(6, dtype=np.float32)  # 24 bytes
+
+    def create_test_model(self, external_data: dict[str, str]) -> str:
+        """Saves a model whose initializer refers to external data, without the file."""
+        tensor = from_array(self.value, "weight")
+        tensor.ClearField("raw_data")
+        tensor.data_location = TensorProto.EXTERNAL
+        for key, value in external_data.items():
+            entry = tensor.external_data.add()
+            entry.key = key
+            entry.value = value
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["weight"], ["y"])],
+            "test_graph",
+            inputs=[],
+            outputs=[
+                helper.make_tensor_value_info("y", TensorProto.FLOAT, self.value.shape)
+            ],
+            initializer=[tensor],
+        )
+        model_filename = os.path.join(self.temp_dir, "model.onnx")
+        with open(model_filename, "wb") as model_file:
+            model_file.write(helper.make_model(graph).SerializeToString())
+        return model_filename
+
+    @pytest.mark.parametrize(
+        "external_data",
+        [
+            {"location": "data.bin"},
+            {"location": "data.bin", "offset": "4096", "length": "24"},
+            # Data beyond what the shape needs is allowed, as for raw_data.
+            {"location": "nested/data.bin", "length": "32"},
+            # The 24 bytes the shape needs end exactly at the largest file size.
+            {"location": "data.bin", "offset": str(2**63 - 1 - 24)},
+        ],
+        ids=[
+            "location_only",
+            "offset_and_length",
+            "nested_location",
+            "offset_at_largest_file_size",
+        ],
+    )
+    def test_missing_file_passes(self, external_data: dict[str, str]) -> None:
+        model_filename = self.create_test_model(external_data)
+        with pytest.raises(checker.ValidationError):
+            checker.check_model(model_filename)
+        checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_in_memory_model_fails(
+        self, monkeypatch: pytest.MonkeyPatch, check_files: bool
+    ) -> None:
+        model_filename = self.create_test_model({"location": "data.bin"})
+        model = onnx.load(model_filename, load_external_data=False)
+        # Locations are relative to the model directory, which an in-memory model
+        # does not have; a file of the same name in the working directory does not
+        # count.
+        monkeypatch.chdir(self.temp_dir)
+        with open("data.bin", "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        with pytest.raises(
+            checker.ValidationError, match="not checked from a file path"
+        ):
+            checker.check_model(model, check_external_data_files=check_files)
+
+    def test_file_contents_are_not_checked(self) -> None:
+        model_filename = self.create_test_model({"location": "data.bin"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(b"\x00")
+        with pytest.raises(checker.ValidationError, match="too small"):
+            checker.check_model(model_filename)
+        checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.parametrize(
+        ("external_data", "match"),
+        [
+            ({}, "doesn't have a location"),
+            ({"location": ""}, "should not be empty"),
+            ({"location": "../data.bin"}, "points outside the directory"),
+            ({"location": "nested/../../data.bin"}, "points outside the directory"),
+            ({"location": "."}, "should name a file"),
+            ({"location": "nested/.."}, "should name a file"),
+            ({"location": "nested/"}, "should name a file"),
+            ({"location": "nested\\"}, "should name a file"),
+            ({"location": "data.bin", "offset": "-1"}, "non-negative integer"),
+            ({"location": "data.bin", "length": "abc"}, "non-negative integer"),
+            ({"location": "data.bin", "length": "12"}, "too small"),
+            (
+                {
+                    "location": "data.bin",
+                    "offset": str(2**63 - 1),
+                    "length": "24",
+                },
+                "largest possible file size",
+            ),
+            # Without a length, the data the shape needs must fit after offset.
+            (
+                {"location": "data.bin", "offset": str(2**63 - 1 - 23)},
+                "largest possible file size",
+            ),
+        ],
+        ids=[
+            "no_location",
+            "empty_location",
+            "parent_directory",
+            "nested_parent_directory",
+            "current_directory",
+            "directory_after_normalization",
+            "trailing_separator",
+            "trailing_backslash",
+            "negative_offset",
+            "length_not_an_integer",
+            "length_too_small",
+            "offset_plus_length_overflows",
+            "offset_plus_shape_overflows",
+        ],
+    )
+    def test_invalid_metadata_fails(
+        self, external_data: dict[str, str], match: str
+    ) -> None:
+        model_filename = self.create_test_model(external_data)
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        ("location", "match"),
+        [
+            ("..\\data.bin", "points outside the directory"),
+            ("nested\\..\\..\\data.bin", "points outside the directory"),
+            ("...", "only of dots and spaces"),
+            ("nested/...", "only of dots and spaces"),
+            ("nested/.. ", "only of dots and spaces"),
+            (" ", "only of dots and spaces"),
+        ],
+        ids=[
+            "backslash_parent_directory",
+            "backslash_nested_parent_directory",
+            "three_dots",
+            "nested_three_dots",
+            "dots_and_trailing_space",
+            "space",
+        ],
+    )
+    def test_location_windows_reads_as_directory_fails(
+        self, location: str, match: str, check_files: bool
+    ) -> None:
+        # Windows separates components at '\\' and trims trailing dots and spaces
+        # from each of them, so it reads these locations as a directory or as a
+        # path outside the model directory. They are rejected on every platform.
+        model_filename = self.create_test_model({"location": location})
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_filename, check_external_data_files=check_files)
+
+    def test_shape_too_large_without_length_fails(self) -> None:
+        model_filename = self.create_test_model({"location": "data.bin"})
+        model = onnx.load(model_filename, load_external_data=False)
+        # 2**62 FLOAT elements need 2**64 bytes, which overflows int64.
+        model.graph.initializer[0].dims[:] = [2**62]
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+        with pytest.raises(checker.ValidationError, match="too large"):
+            checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.skipif(
+        os.name == "nt", reason="'/data.bin' is not absolute on Windows"
+    )
+    def test_absolute_location_fails(self) -> None:
+        model_filename = self.create_test_model({"location": "/data.bin"})
+        with pytest.raises(checker.ValidationError, match="should be a relative path"):
+            checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        "location", ["model..weights.bin", "..weights.bin", ".weights.bin"]
+    )
+    def test_double_dot_in_filename_passes(
+        self, location: str, check_files: bool
+    ) -> None:
+        model_filename = self.create_test_model({"location": location})
+        with open(os.path.join(self.temp_dir, location), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        checker.check_model(model_filename, check_external_data_files=check_files)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+    @pytest.mark.parametrize(
+        ("location", "match"),
+        [
+            ("C:/data.bin", "should be a relative path"),
+            ("\\\\server\\share\\data.bin", "should be a relative path"),
+            ("/data.bin", "resolves outside model directory"),
+            ("{other_drive}data.bin", "resolves outside model directory"),
+        ],
+        ids=["absolute", "unc", "root_relative", "other_drive"],
+    )
+    def test_windows_rooted_location_fails(self, location: str, match: str) -> None:
+        drive = os.path.splitdrive(self.temp_dir)[0]
+        other_drive = "Y:" if drive.upper() == "Z:" else "Z:"
+        location = location.format(other_drive=other_drive)
+        model_filename = self.create_test_model({"location": location})
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_windows_same_drive_location_passes(self, check_files: bool) -> None:
+        # Joined to the model directory, "C:data.bin" names C:\<model dir>\data.bin.
+        drive = os.path.splitdrive(self.temp_dir)[0]
+        model_filename = self.create_test_model({"location": f"{drive}data.bin"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        checker.check_model(model_filename, check_external_data_files=check_files)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        ("location", "match"),
+        [
+            ("..\\data.bin", "points outside the directory"),
+            ("...", "only of dots and spaces"),
+        ],
+    )
+    def test_windows_drive_relative_directory_fails(
+        self, location: str, match: str, check_files: bool
+    ) -> None:
+        drive = os.path.splitdrive(self.temp_dir)[0]
+        model_filename = self.create_test_model({"location": drive + location})
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_filename, check_external_data_files=check_files)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        "model_path", ["model.onnx", "./model.onnx", "nested/model.onnx"]
+    )
+    def test_windows_same_drive_location_with_relative_model_path_passes(
+        self, monkeypatch: pytest.MonkeyPatch, check_files: bool, model_path: str
+    ) -> None:
+        monkeypatch.chdir(self.temp_dir)
+        self.temp_dir = str(
+            pathlib.Path(self.temp_dir) / pathlib.Path(model_path).parent
+        )
+        pathlib.Path(self.temp_dir).mkdir(exist_ok=True)
+        drive = os.path.splitdrive(self.temp_dir)[0]
+        self.create_test_model({"location": f"{drive}data.bin"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        checker.check_model(
+            model_path,
+            check_external_data_files=check_files,
+        )
+
+    def test_inline_data_with_external_location_fails(self) -> None:
+        model_filename = self.create_test_model({"location": "data.bin"})
+        model = onnx.load(model_filename, load_external_data=False)
+        model.graph.initializer[0].raw_data = self.value.tobytes()
+        with pytest.raises(checker.ValidationError, match="should not have data field"):
+            checker.check_model(model, check_external_data_files=False)
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_hash_filename_length_is_checked(self, check_files: bool) -> None:
+        model_filename = self.create_test_model(
+            {"location": "#weights.bin", "length": "12"}
+        )
+        # With a model directory, this is a filename, not an in-memory sentinel.
+        with open(os.path.join(self.temp_dir, "#weights.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        with pytest.raises(checker.ValidationError, match="too small"):
+            checker.check_model(model_filename, check_external_data_files=check_files)
+
+    def test_missing_hash_filename_length_is_checked(self) -> None:
+        model_filename = self.create_test_model(
+            {"location": "#weights.bin", "length": "12"}
+        )
+        with pytest.raises(checker.ValidationError, match="too small"):
+            checker.check_model(model_filename, check_external_data_files=False)
+        model_filename = self.create_test_model(
+            {"location": "#weights.bin", "length": "24"}
+        )
+        checker.check_model(model_filename, check_external_data_files=False)
+
+    @pytest.mark.parametrize(
+        ("location", "valid"), [("data.bin", True), ("../data.bin", False)]
+    )
+    def test_command_line(
+        self, monkeypatch: pytest.MonkeyPatch, location: str, valid: bool
+    ) -> None:
+        model_filename = self.create_test_model({"location": location})
+        monkeypatch.setattr(
+            "sys.argv",
+            ["check-model", "--no-check-external-data-files", model_filename],
+        )
+        if valid:
+            checker_cli.check_model()
+        else:
+            with pytest.raises(checker.ValidationError, match="outside the directory"):
+                checker_cli.check_model()
+
+    def test_command_line_stdin_fails(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Locations are relative to the model directory, which standard input
+        # does not have.
+        stdin = io.TextIOWrapper(io.BytesIO())
+        monkeypatch.setattr("sys.stdin", stdin)
+        monkeypatch.setattr(
+            "sys.argv", ["check-model", "--no-check-external-data-files", "-"]
+        )
+        with pytest.raises(SystemExit):
+            checker_cli.check_model()
+        assert "not standard input" in capsys.readouterr().err
+        assert not stdin.buffer.closed
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_in_memory_sentinel_preserved(self, check_files: bool) -> None:
+        model_filename = self.create_test_model(
+            {"location": "#weights.bin", "length": "12"}
+        )
+        model = onnx.load(model_filename, load_external_data=False)
+        checker.check_model(model, check_external_data_files=check_files)
+
+
+class TestCheckExternalSparseIndicesWithoutFiles:
+    @staticmethod
+    def make_model(indices: np.ndarray, *, external_indices: bool = True) -> ModelProto:
+        index_tensor = from_array(indices, "indices")
+        if external_indices:
+            set_external_data(index_tensor, "indices.bin", length=indices.nbytes)
+            index_tensor.ClearField("raw_data")
+        sparse = helper.make_sparse_tensor(
+            from_array(np.array([1, 2], dtype=np.float32), "weight"),
+            index_tensor,
+            [2, 3],
+        )
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["weight"], ["y"])],
+            "sparse_graph",
+            inputs=[],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 3])],
+            sparse_initializer=[sparse],
+        )
+        return helper.make_model(graph)
+
+    @pytest.mark.parametrize("indices", [[0, 5], [[0, 0], [1, 2]]])
+    @pytest.mark.parametrize("external_values", [False, True])
+    def test_missing_indices_pass(
+        self, tmp_path: Path, indices: list, external_values: bool
+    ) -> None:
+        model = self.make_model(np.array(indices, dtype=np.int64))
+        if external_values:
+            values = model.graph.sparse_initializer[0].values
+            set_external_data(values, "values.bin", length=len(values.raw_data))
+            values.ClearField("raw_data")
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(model.SerializeToString())
+        with pytest.raises(checker.ValidationError):
+            checker.check_model(model_path)
+        checker.check_model(model_path, check_external_data_files=False)
+
+    @pytest.mark.parametrize("indices", [[0, 5], [[0, 0], [1, 2]]])
+    def test_present_indices_fail_by_default(
+        self, tmp_path: Path, indices: list
+    ) -> None:
+        index_array = np.array(indices, dtype=np.int64)
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(self.make_model(index_array).SerializeToString())
+        (tmp_path / "indices.bin").write_bytes(index_array.tobytes())
+        # The checker does not read external data, so it cannot check the order and
+        # range of the index values and rejects them instead of passing them.
+        with pytest.raises(
+            checker.ValidationError, match="cannot check their order and range"
+        ):
+            checker.check_model(model_path)
+        checker.check_model(model_path, check_external_data_files=False)
+
+    @pytest.mark.parametrize(
+        ("index_shape", "dtype", "dense_shape", "length", "match"),
+        [
+            ([3], np.int64, [2, 3], 48, "NNZ"),
+            ([3, 2], np.int64, [2, 3], 48, "NNZ"),
+            ([2, 1], np.int64, [2, 3], 48, "second dimension"),
+            ([2, 1, 1], np.int64, [2, 3], 48, "rank 1 or 2"),
+            ([2], np.float32, [2, 3], 48, "INT64"),
+            ([2], np.int64, [0, 3], 48, "not positive"),
+            ([2], np.int64, [2, 3], 8, "too small"),
+            ([2, 2], np.int64, [2, 3], 16, "too small"),
+            # Two distinct indices cannot both be in range of a 1-element tensor.
+            ([2], np.int64, [1], 16, "more than the number of elements"),
+            ([2, 1], np.int64, [1], 16, "more than the number of elements"),
+        ],
+    )
+    def test_invalid_metadata_fails(
+        self,
+        tmp_path: Path,
+        index_shape: list[int],
+        dtype: Any,
+        dense_shape: list[int],
+        length: int,
+        match: str,
+    ) -> None:
+        model = self.make_model(np.zeros(index_shape, dtype=dtype))
+        sparse = model.graph.sparse_initializer[0]
+        sparse.dims[:] = dense_shape
+        for entry in sparse.indices.external_data:
+            if entry.key == "length":
+                entry.value = str(length)
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(model.SerializeToString())
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model_path, check_external_data_files=False)
+
+    @pytest.mark.parametrize(
+        ("indices", "match"),
+        [
+            ([5, 0], "sorted order"),
+            ([0, 6], "out of range"),
+            ([[1, 2], [0, 0]], "sorted order"),
+            ([[0, 0], [2, 0]], "out of range"),
+        ],
+    )
+    def test_inline_indices_are_still_checked(self, indices: list, match: str) -> None:
+        model = self.make_model(
+            np.array(indices, dtype=np.int64), external_indices=False
+        )
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_model(model, check_external_data_files=False)
+
+
+class TestSaveExternalDataLocation:
+    """Saving applies the same location checks as checking and loading, so it
+    never writes external data that cannot be loaded on another platform.
+    """
+
+    @pytest.mark.parametrize(
+        ("location", "match"),
+        [
+            ("..\\data.bin", "points outside the directory"),
+            ("data/", "should name a file"),
+            ("data\\", "should name a file"),
+            ("...", "only of dots and spaces"),
+            ("nested/.. ", "only of dots and spaces"),
+        ],
+        ids=[
+            "backslash_parent_directory",
+            "trailing_separator",
+            "trailing_backslash",
+            "three_dots",
+            "dots_and_trailing_space",
+        ],
+    )
+    def test_invalid_location_fails(
+        self, tmp_path: Path, location: str, match: str
+    ) -> None:
+        tensor = from_array(np.arange(6, dtype=np.float32), "weight")
+        set_external_data(tensor, location)
+        with pytest.raises(checker.ValidationError, match=match):
+            save_external_data(tensor, str(tmp_path))
+        assert list(tmp_path.iterdir()) == []
+
+
+class TestCheckExternalStringTensor:
+    """STRING tensors cannot be stored externally: onnx.load would put their bytes
+    into raw_data, which cannot hold strings.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path: Path) -> None:
+        self.temp_dir = str(tmp_path)
+
+    @staticmethod
+    def make_external_string_tensor(name: str) -> TensorProto:
+        tensor = TensorProto(name=name, data_type=TensorProto.STRING, dims=[2])
+        tensor.data_location = TensorProto.EXTERNAL
+        tensor.external_data.add(key="location", value="strings.bin")
+        return tensor
+
+    def save(self, model: ModelProto, *, with_data_file: bool) -> str:
+        if with_data_file:
+            with open(os.path.join(self.temp_dir, "strings.bin"), "wb") as data_file:
+                data_file.write(b"catdog")
+        model_filename = os.path.join(self.temp_dir, "model.onnx")
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+        return model_filename
+
+    @staticmethod
+    def make_model(where: str, tensor: TensorProto) -> ModelProto:
+        output = helper.make_tensor_value_info("y", TensorProto.STRING, [2])
+        if where == "initializer":
+            nodes = [helper.make_node("Identity", [tensor.name], ["y"])]
+            return helper.make_model(
+                helper.make_graph(nodes, "g", [], [output], [tensor])
+            )
+        constant = helper.make_node("Constant", [], ["y"], value=tensor)
+        if where == "attribute":
+            return helper.make_model(helper.make_graph([constant], "g", [], [output]))
+        # where == "subgraph"
+        branch = helper.make_graph([constant], "branch", [], [output])
+        if_node = helper.make_node(
+            "If", ["cond"], ["y"], then_branch=branch, else_branch=branch
+        )
+        cond = helper.make_tensor_value_info("cond", TensorProto.BOOL, [])
+        return helper.make_model(helper.make_graph([if_node], "g", [cond], [output]))
+
+    @pytest.mark.parametrize("with_data_file", [True, False])
+    @pytest.mark.parametrize("where", ["initializer", "attribute", "subgraph"])
+    def test_check_model_rejects(self, where: str, with_data_file: bool) -> None:
+        model = self.make_model(where, self.make_external_string_tensor("labels"))
+        model_filename = self.save(model, with_data_file=with_data_file)
+        with pytest.raises(
+            checker.ValidationError,
+            match=r"STRING data .* should not be stored externally",
+        ):
+            checker.check_model(model_filename)
+
+    def test_check_tensor_rejects(self) -> None:
+        with pytest.raises(
+            checker.ValidationError, match="should not be stored externally"
+        ):
+            checker.check_tensor(self.make_external_string_tensor("labels"))
 
 
 class TestSaveAllTensorsAsExternalDataWithPath(TestSaveAllTensorsAsExternalData):
@@ -1024,6 +1773,40 @@ class TestLoadExternalDataSymlinkProtection(TestLoadExternalDataBase):
         with pytest.raises(checker.ValidationError):
             load_external_data_for_model(loaded_model, model_dir)
 
+    def test_empty_base_dir_rejects_parent_directory_symlink(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An empty base directory must mean the current directory for containment."""
+        sensitive_dir = os.path.join(self.temp_dir, "sensitive")
+        os.makedirs(sensitive_dir)
+        with open(os.path.join(sensitive_dir, "secret.bin"), "wb") as f:
+            f.write(b"SENSITIVE DATA" * 100)
+
+        model_dir = os.path.join(self.temp_dir, "model_dir")
+        os.makedirs(model_dir)
+        subdir_path = os.path.join(model_dir, "subdir")
+        os.makedirs(subdir_path)
+
+        model, _ = _make_external_data_test_model()
+        model_path = os.path.join(model_dir, "model.onnx")
+        onnx.save_model(
+            model,
+            model_path,
+            save_as_external_data=True,
+            all_tensors_to_one_file=True,
+            location="subdir/secret.bin",
+            size_threshold=1024,
+        )
+        shutil.rmtree(subdir_path)
+        os.symlink(sensitive_dir, subdir_path)
+
+        monkeypatch.chdir(model_dir)
+        loaded_model = onnx.load("model.onnx", load_external_data=False)
+        with pytest.raises(checker.ValidationError):
+            load_external_data_for_model(loaded_model, "")
+        with pytest.raises(checker.ValidationError):
+            checker.check_model("model.onnx")
+
 
 @pytest.mark.skipif(os.name == "nt", reason="Hardlinks behave differently on Windows")
 class TestLoadExternalDataHardlinkProtection(TestLoadExternalDataBase):
@@ -1119,6 +1902,44 @@ class TestSaveExternalDataOffsetBounds:
         assert (tmp_path / location).read_bytes() == existing_data
 
 
+class TestWriteExternalDataTensorsOffsetOrder:
+    """write_external_data_tensors() must write tensors in offset order.
+
+    save_external_data() validates that a tensor's pre-assigned offset lands at the
+    current end of its external file. If tensors are processed in graph order while
+    their pre-assigned offsets describe a different file layout, that validation
+    depends on graph order and rejects an otherwise valid layout.
+    """
+
+    def test_write_order_follows_offset_not_graph_order(self, tmp_path: Path) -> None:
+        """Two initializers with a layout ('second' then 'first') opposite of graph order."""
+        location = "data.bin"
+        first = from_array(np.zeros((4,), dtype=np.float32), name="first")
+        second = from_array(np.ones((4,), dtype=np.float32), name="second")
+        first_bytes = first.raw_data
+        second_bytes = second.raw_data
+
+        # 'first' precedes 'second' in the graph's initializer list, but the
+        # pre-assigned offsets place 'second' first in the external file.
+        set_external_data(second, location, offset=0, length=len(second_bytes))
+        set_external_data(
+            first, location, offset=len(second_bytes), length=len(first_bytes)
+        )
+
+        graph = helper.make_graph(
+            nodes=[],
+            name="test",
+            inputs=[],
+            outputs=[],
+            initializer=[first, second],
+        )
+        model = helper.make_model(graph)
+
+        write_external_data_tensors(model, str(tmp_path))
+
+        assert (tmp_path / location).read_bytes() == second_bytes + first_bytes
+
+
 class TestExternalDataInfoSecurity:
     """Tests for ExternalDataInfo hardening against attribute injection and bounds.
 
@@ -1167,8 +1988,7 @@ class TestExternalDataInfoSecurity:
         tensor = self._make_tensor_with_external_data(
             {"location": "weights.bin", "malicious_attr": "evil_value"}
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with warnings.catch_warnings(record=True, action="always") as caught:
             info = ExternalDataInfo(tensor)
         # Unknown attribute must NOT be set on the object
         assert not hasattr(info, "malicious_attr"), (
@@ -1194,8 +2014,7 @@ class TestExternalDataInfoSecurity:
         dunder_entry.value = "builtins.dict"
 
         original_class = ExternalDataInfo
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with warnings.catch_warnings(record=True, action="always") as caught:
             info = ExternalDataInfo(tensor)
         # Object type must not have been corrupted
         assert isinstance(info, original_class)
@@ -1243,8 +2062,7 @@ class TestExternalDataInfoSecurity:
                 "__dict__": "c",
             }
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with warnings.catch_warnings(record=True, action="always") as caught:
             info = ExternalDataInfo(tensor)
         assert not hasattr(info, "evil_one")
         assert not hasattr(info, "evil_two")

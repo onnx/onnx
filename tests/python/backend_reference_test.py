@@ -8,7 +8,7 @@ import platform
 import sys
 from typing import Any
 
-import numpy
+import numpy as np
 import version_utils
 
 import onnx.backend.base
@@ -26,7 +26,7 @@ class ReferenceEvaluatorBackendRep(onnx.backend.base.BackendRep):
         self._session = session
 
     def run(self, inputs, **kwargs):  # noqa: ARG002
-        if isinstance(inputs, numpy.ndarray):
+        if isinstance(inputs, np.ndarray):
             inputs = [inputs]
         if isinstance(inputs, list):
             if len(inputs) == len(self._session.input_names):
@@ -119,6 +119,22 @@ backend_test.exclude(
     "|test_scan_sum)"
 )
 
+# LogSoftmax's opset-13/18 function bodies use Exp -> ReduceSum -> Log. Their
+# exponential sum rounds to one for these inputs, losing the small result.
+# The node cases also generate these legacy expansions automatically. Keep them
+# as expected failures to document the limitation and detect a future fix via
+# an unexpected success, while retaining strict checks for the native nodes.
+for function_opset in (13, 18):
+    # Only the selected schema's since_version gets an unsuffixed expansion.
+    suffix = (
+        ""
+        if function_opset == onnx.defs.get_schema("LogSoftmax").since_version
+        else f"_ver{function_opset}"
+    )
+    backend_test.xfail(
+        rf"test_logsoftmax_small_log_probability_.*_expanded{suffix}(?:_cpu|_cuda)?$"
+    )
+
 # The following tests are about deprecated operators.
 backend_test.exclude("(test_scatter_with_axis|test_scatter_without)")
 
@@ -173,17 +189,6 @@ if version_utils.numpy_older_than("2.0"):
         r"test_(compress_bfloat16|onehot_with_bfloat16_values|"
         r"reversesequence_bfloat16|unique_bfloat16_sorted_without_axis)_cpu"
     )
-
-# The documentation does not explicitly say that is_causal=1 and attn_mask is not None
-# is not allowed. The expansion (based on the function definition in ONNX)
-# assumes this case never happens and behaves likes is_causal=0 even if it is 1.
-# The reference implementation and the backend tests have a different behavior in that case.
-backend_test.exclude(
-    "(test_attention_4d_with_past_and_present_qk_matmul_bias_4d_mask_causal_expanded"
-    "|test_attention_4d_with_past_and_present_qk_matmul_bias_3d_mask_causal_expanded"
-    "|test_attention_4d_attn_mask_4d_causal_expanded"
-    "|test_attention_4d_attn_mask_3d_causal_expanded)"
-)
 
 # import all test cases at global scope to make them visible to python.unittest
 globals().update(backend_test.test_cases)

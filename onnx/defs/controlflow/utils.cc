@@ -15,12 +15,12 @@ void ClearShape(TypeProto& input_type) {
   } else if (input_type.has_sequence_type()) {
     auto& seq_type = *input_type.mutable_sequence_type();
     if (seq_type.has_elem_type()) {
-      ClearShape(*(seq_type.mutable_elem_type()));
+      ClearShape(*seq_type.mutable_elem_type());
     }
   } else if (input_type.has_optional_type()) {
     auto& opt_type = *input_type.mutable_optional_type();
     if (opt_type.has_elem_type()) {
-      ClearShape(*(opt_type.mutable_elem_type()));
+      ClearShape(*opt_type.mutable_elem_type());
     }
   }
 }
@@ -97,11 +97,15 @@ void LoopInferenceFunction(InferenceContext& ctx) {
   // across iterations so don't propagate it to the outputs and don't pass it
   // into the subgraph inferencing
   for (size_t i = 2; i < num_inputs; ++i) {
+    if (ctx.getInputType(i) == nullptr) {
+      subgraph_input_types.push_back(nullptr);
+      continue;
+    }
     propagateElemTypeFromInputToOutput(ctx, i, i - 2);
 
     // copy so we can remove the shape before passing to the subgraph
     // inferencing
-    temporary_type_protos.push_back(*ctx.getInputType(i));
+    temporary_type_protos.push_back(ctx.getInputTypeOrFail(i));
     auto& input_type = temporary_type_protos.back();
 
     ClearShape(input_type);
@@ -191,7 +195,7 @@ void LoopInferenceFunction(InferenceContext& ctx) {
   }
 }
 
-int handle_negative_axis_validate(const std::string& attrib, int axis, int rank) {
+int handle_negative_axis_validate(std::string_view attrib, int axis, int rank) {
   if (-rank > axis || axis >= rank) {
     fail_shape_inference(attrib, " axis value ", axis, " is invalid for a tensor of rank ", rank);
   }
@@ -361,10 +365,10 @@ void ScanInferenceFunction(InferenceContext& ctx) {
           output_axis = handle_negative_axis_validate("scan_output_axes", output_axis, output_rank);
 
           for (int j = 0; j < output_axis; ++j)
-            *(inferred_shape.add_dim()) = subgraph_output_shape.dim(j);
-          *(inferred_shape.add_dim()) = sequence_len_dim;
+            *inferred_shape.add_dim() = subgraph_output_shape.dim(j);
+          *inferred_shape.add_dim() = sequence_len_dim;
           for (int j = output_axis; j < subgraph_output_rank; ++j)
-            *(inferred_shape.add_dim()) = subgraph_output_shape.dim(j);
+            *inferred_shape.add_dim() = subgraph_output_shape.dim(j);
 
           // Merge inferred shape with existing shape information
           mergeInShapeInfo(inferred_shape, *mutable_scan_output_tensor_type);
