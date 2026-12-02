@@ -297,6 +297,8 @@ def convert_model_to_external_data(
         location: specify the external file relative to the model that all tensors to save to.
             Path is relative to the model path.
             If not specified, will use the model name.
+            A file that already exists at this location is replaced when the
+            model is saved.
         size_threshold: Threshold for size of data. Only when tensor's data is >= the size_threshold
             it will be converted to external data. To convert every tensor with raw data to external data set size_threshold=0.
         convert_attribute (bool): If true, convert all tensors to external data
@@ -304,7 +306,6 @@ def convert_model_to_external_data(
 
     Raise:
         ValueError: If location is not a relative path or contains ':'.
-        FileExistsError: If a file already exists in location.
     """
     tensors = _get_initializer_tensors(model)
     if convert_attribute:
@@ -321,8 +322,6 @@ def convert_model_to_external_data(
                 # Same rule as the native location check: on Windows, ':' names a
                 # drive or an NTFS alternate data stream.
                 raise ValueError(f"location must not contain ':', got {location!r}.")
-            if os.path.exists(location):
-                raise FileExistsError(f"External data file exists in {location}.")
             file_name = location
         for tensor in tensors:
             if tensor.HasField("raw_data") and len(tensor.raw_data) >= size_threshold:

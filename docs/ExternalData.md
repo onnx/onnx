@@ -59,6 +59,13 @@ data is in a file the save would write, the save fails before changing any file;
 load the external data first with `load_external_data_for_model`, or save to a
 different location.
 
+A file that already exists at `location` is replaced. ONNX 1.18 to 1.23 raised
+`FileExistsError` in `convert_model_to_external_data` (and so in `save_model`)
+when a file named `location` existed, but checked that name against the current
+working directory instead of the model's directory, so re-saving a model failed
+or succeeded depending on where it was run from. Since ONNX 1.24, that error is
+no longer raised.
+
 ## onnx.checker for Models with External Data
 
 For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).

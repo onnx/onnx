@@ -3058,3 +3058,69 @@ class TestNoDescriptorLeak:
         # The traceback keeps the one-shot directory context alive until collected.
         gc.collect()
         assert len(os.listdir("/proc/self/fd")) == open_fds
+
+
+class TestResaveIgnoresWorkingDirectory:
+    """An existing sidecar is replaced wherever the save runs from.
+
+    ONNX 1.18 to 1.23 raised FileExistsError when the location existed relative
+    to the current working directory rather than the model's directory.
+    """
+
+    def test_resave_from_model_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        model, arrays = _make_sidecar_test_model()
+        size = sum(array.nbytes for array in arrays.values())
+        onnx.save_model(
+            model, "model.onnx", save_as_external_data=True, location="w.bin"
+        )
+        for _ in range(2):
+            onnx.save_model(
+                onnx.load("model.onnx"),
+                "model.onnx",
+                save_as_external_data=True,
+                location="w.bin",
+            )
+            assert (tmp_path / "w.bin").stat().st_size == size
+            _assert_model_data(tmp_path / "model.onnx", arrays)
+        assert sorted(os.listdir(tmp_path)) == ["model.onnx", "w.bin"]
+
+    def test_convert_then_save_from_model_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        model, arrays = _make_sidecar_test_model()
+        onnx.save_model(
+            model,
+            str(tmp_path / "model.onnx"),
+            save_as_external_data=True,
+            location="w.bin",
+        )
+        monkeypatch.chdir(tmp_path)
+        model = onnx.load("model.onnx")
+        convert_model_to_external_data(model, location="w.bin")
+        onnx.save_model(model, "model.onnx")
+        assert (tmp_path / "w.bin").stat().st_size == sum(
+            array.nbytes for array in arrays.values()
+        )
+        _assert_model_data(tmp_path / "model.onnx", arrays)
+
+    def test_file_in_working_directory_is_irrelevant(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "w.bin").write_bytes(b"unrelated")
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        monkeypatch.chdir(cwd)
+        model, arrays = _make_sidecar_test_model()
+        onnx.save_model(
+            model,
+            str(model_dir / "model.onnx"),
+            save_as_external_data=True,
+            location="w.bin",
+        )
+        assert (cwd / "w.bin").read_bytes() == b"unrelated"
+        _assert_model_data(model_dir / "model.onnx", arrays)
