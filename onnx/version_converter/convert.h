@@ -508,6 +508,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
     const std::vector<std::string> bfloat16_new_in_opset_13 = {
         "Abs",
+        "Add",
         "ArgMax",
         "ArgMin",
         "Cast",
@@ -515,6 +516,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "Clip",
         "Concat",
         "DepthToSpace",
+        "Div",
         "Dropout",
         "Equal",
         "Exp",
@@ -526,6 +528,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "GatherND",
         "Gemm",
         "Greater",
+        "Identity",
         "IsNaN",
         "LRN",
         "Less",
@@ -533,16 +536,28 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "MatMul",
         "Max",
         "Mean",
+        "MeanVarianceNormalization",
         "Min",
         "Mod",
+        "Mul",
         "Neg",
         "NonZero",
+        "Pow",
         "Reciprocal",
+        "ReduceL1",
+        "ReduceL2",
+        "ReduceLogSum",
+        "ReduceLogSumExp",
         "ReduceMax",
+        "ReduceMean",
         "ReduceMin",
         "ReduceProd",
+        "ReduceSumSquare",
+        "Relu",
+        "Reshape",
         "ScatterElements",
         "ScatterND",
+        "Shape",
         "Sigmoid",
         "Sign",
         "Size",
@@ -550,6 +565,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "SoftmaxCrossEntropyLoss",
         "SpaceToDepth",
         "Sqrt",
+        "Sub",
         "Sum",
         "Tanh",
         "Tile",
@@ -587,6 +603,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("GRU", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("LSTM", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("RNN", 14, 13, RemoveAttribute(klayout, 0));
+    registerAdapter("Reshape", 14, 13, RemoveAttribute(Symbol("allowzero"), 0));
 
     /******** 14 -> 15 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(14), OpSetID(15)));
