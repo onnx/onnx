@@ -85,6 +85,33 @@ BFLOAT16_ONLY_13_GRAPHS = {
     "Transpose": "({T}[2, 3] x) => ({T}[3, 2] y) {{ y = Transpose(x) }}",
 }
 
+# Downgrades from opset `from_opset` to `from_opset - 1` whose only schema change
+# was a wider type constraint. Each entry maps (op, from_opset) to a single-node
+# graph template, element types allowed at both opsets, and the element types
+# new in `from_opset`, which the downgrade must reject.
+_NEW_IN_ARITHMETIC_14 = ["uint8", "int8", "uint16", "int16"]
+TYPE_WIDENING_DOWNGRADES = {
+    ("Add", 14): (_BINARY_13, ["float", "int32"], _NEW_IN_ARITHMETIC_14),
+    ("Sub", 14): (_BINARY_13, ["float", "int64"], _NEW_IN_ARITHMETIC_14),
+    ("Div", 14): (_BINARY_13, ["double", "uint32"], _NEW_IN_ARITHMETIC_14),
+    ("Relu", 14): (
+        _UNARY_13,
+        ["float", "bfloat16"],
+        ["int8", "int16", "int32", "int64"],
+    ),
+    ("CumSum", 14): (
+        "({T}[2, 3] x, int64 axis) => ({T}[2, 3] y) {{ y = CumSum(x, axis) }}",
+        ["float", "int32"],
+        ["float16", "bfloat16"],
+    ),
+    ("Erf", 13): (_UNARY_13, ["float", "float16"], ["bfloat16"]),
+    ("GlobalMaxPool", 22): (
+        "({T}[1, 3, 4, 4] x) => ({T}[1, 3, 1, 1] y) {{ y = GlobalMaxPool(x) }}",
+        ["float", "double"],
+        ["bfloat16"],
+    ),
+}
+
 
 class TestVersionConverter:
     @pytest.mark.parametrize("initial_version,target_version", [(28, 29), (29, 28)])
@@ -702,6 +729,74 @@ class TestVersionConverter:
         # Assert equality of graph and converted_model
         assert converted_model.graph.node[0].op_type == "Mul"
         assert converted_model.opset_import[0].version == 8
+
+    @staticmethod
+    def _type_widening_model(
+        op_name: str, from_opset: int, elem_type: str
+    ) -> ModelProto:
+        graph = TYPE_WIDENING_DOWNGRADES[op_name, from_opset][0].format(
+            T=elem_type, op=op_name
+        )
+        return onnx.parser.parse_model(
+            f'<ir_version: 10, opset_import: ["" : {from_opset}]>\ng {graph}'
+        )
+
+    @pytest.mark.parametrize(
+        ("op_name", "from_opset", "elem_type"),
+        [
+            (*key, elem_type)
+            for key, entry in TYPE_WIDENING_DOWNGRADES.items()
+            for elem_type in entry[1]
+        ],
+    )
+    def test_type_widening_downgrade_success(
+        self, op_name: str, from_opset: int, elem_type: str
+    ) -> None:
+        model = self._type_widening_model(op_name, from_opset, elem_type)
+        converted = onnx.version_converter.convert_version(model, from_opset - 1)
+        assert converted.opset_import[0].version == from_opset - 1
+        assert [n.op_type for n in converted.graph.node] == [op_name]
+        checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize(
+        ("op_name", "from_opset", "elem_type"),
+        [
+            (*key, elem_type)
+            for key, entry in TYPE_WIDENING_DOWNGRADES.items()
+            for elem_type in entry[2]
+        ],
+    )
+    def test_type_widening_downgrade_new_type_fails(
+        self, op_name: str, from_opset: int, elem_type: str
+    ) -> None:
+        model = self._type_widening_model(op_name, from_opset, elem_type)
+        checker.check_model(model, full_check=True)
+        with pytest.raises(
+            RuntimeError,
+            match=rf"operator '{op_name}' is unallowed for Opset Version {from_opset - 1}",
+        ):
+            onnx.version_converter.convert_version(model, from_opset - 1)
+
+    # NegativeLogLikelihoodLoss 13 -> 12: the schemas differ only in documentation
+    # formatting and in how the function body is expressed.
+    @pytest.mark.parametrize("reduction", ["none", "sum", "mean"])
+    def test_negative_log_likelihood_loss_13_12(self, reduction: str) -> None:
+        output = "float[2, 4]" if reduction == "none" else "float"
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 7, opset_import: ["" : 13]>
+            g (float[2, 3, 4] x, int64[2, 4] t, float[3] w) => ({output} y) {{
+                y = NegativeLogLikelihoodLoss<reduction = "{reduction}", ignore_index = 1>(x, t, w)
+            }}
+        """)
+        converted = onnx.version_converter.convert_version(model, 12)
+        assert converted.opset_import[0].version == 12
+        node = converted.graph.node[0]
+        assert node.op_type == "NegativeLogLikelihoodLoss"
+        assert {a.name: helper.get_attribute_value(a) for a in node.attribute} == {
+            "reduction": reduction.encode(),
+            "ignore_index": 1,
+        }
+        checker.check_model(converted, full_check=True)
 
     def test_mul_14_13_float(self) -> None:
         nodes = [helper.make_node("Mul", ["X1", "X2"], ["Y"])]

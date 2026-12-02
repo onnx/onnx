@@ -349,6 +349,37 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             """,
         )
 
+    # Downgrades across a version whose only schema change widened the type
+    # constraint; the element type used here is allowed at both versions.
+    @pytest.mark.parametrize(
+        ("op", "to_opset"),
+        [("Add", 13), ("Sub", 13), ("Div", 13), ("Relu", 13), ("Erf", 12)],
+    )
+    def test_type_widening_downgrade(self, op: str, to_opset: int) -> None:
+        n_inputs = 1 if op in {"Relu", "Erf"} else 2
+        self._test_op_downgrade(op, to_opset, [[3, 4, 5]] * n_inputs, [[3, 4, 5]])
+
+    def test_CumSum(self) -> None:
+        self._test_op_downgrade(
+            "CumSum",
+            13,
+            [[3, 4, 5], []],
+            [[3, 4, 5]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
+    def test_GlobalMaxPool(self) -> None:
+        self._test_op_downgrade("GlobalMaxPool", 21, [[1, 3, 4, 4]], [[1, 3, 1, 1]])
+
+    def test_NegativeLogLikelihoodLoss(self) -> None:
+        self._test_op_downgrade(
+            "NegativeLogLikelihoodLoss",
+            12,
+            [[2, 3, 4], [2, 4]],
+            [[]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
     def test_dft20_no_axis(self) -> None:
         self._test_model_conversion(
             to_opset=19,
