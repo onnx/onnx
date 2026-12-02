@@ -110,6 +110,17 @@ std::filesystem::path check_external_data_location_syntax(
         ") should be a relative path, but it is an absolute path: ",
         location);
   }
+  // Locations are relative POSIX paths. On Windows, ':' selects an NTFS alternate
+  // data stream ("data.bin:stream") or makes a path drive-relative ("C:data.bin"),
+  // so the file opened would not be the one the location appears to name.
+  if (location.find(':') != std::string::npos) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") must not contain ':', which Windows reads as a drive or an alternate data stream: ",
+        location);
+  }
   auto relative_path = file_path.lexically_normal().make_preferred();
   if (has_parent_directory_component(relative_path)) {
     fail_check_with_code(
@@ -146,9 +157,10 @@ std::filesystem::path check_external_data_location_syntax(
 
 // Without the file system, the containment check of resolve_external_data_location
 // cannot run. What can be decided from the path alone: on Windows, a location with
-// a root directory ("\data.bin") or with a drive other than the model directory's
-// ("D:data.bin") resolves outside the model directory. A location on the model
-// directory's drive ("C:data.bin" next to "C:\models\") resolves inside it.
+// a root directory ("\data.bin") resolves outside the model directory. Drive
+// prefixes ("D:data.bin") are already rejected by the ':' check in
+// check_external_data_location_syntax; the root-name comparison remains as a
+// second line of defense.
 void check_external_data_location_in_model_dir(
     const std::string& base_dir,
     const std::filesystem::path& relative_path,
