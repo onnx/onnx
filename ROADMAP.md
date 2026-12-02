@@ -40,27 +40,35 @@ SPDX-License-Identifier: Apache-2.0
 
 **Lead(s):** Andreas Fehlner (TRUMPF Laser), Christian Bourjau (QuantCo)
 
-**Last updated:** 2026-10-29
+**Last updated:** 2026-12-02
 
-#### Q4 2026
-- Automate and improve SBOM generation and publication
-- Begin C++ hardening (compiler flags, static analysis integration)
-- Integrate fuzz testing into CI
-- Define a stable C-API
-- Immutable releases (tamper-evident, verifiable artifacts)
+#### Q4 2026 — delivered or substantially delivered
+- Deliver CI-validated CycloneDX SBOMs embedded in ONNX wheels
+- Establish the C++ hardening baseline with compiler hardening, CodeQL, and clang-tidy
+- Integrate fuzz harnesses into CI and continuous OSS-Fuzz coverage
+- Publish the security and incident-response process
+- Provide signed provenance meeting SLSA Build Level 2
 
 #### Q1 2027
-- Clarify need of test file corpus
-- Move to C++20
-- Achieve SLSA Build Level 3 compliance
+- Complete immutable GitHub releases with verifiable artifacts ([#8829](https://github.com/onnx/onnx/pull/8829))
+- Complete the OpenSSF Best Practices Gold and OSPS Baseline Level 3 gap analysis and criterion tracker
+- Move to C++20 ([#7904](https://github.com/onnx/onnx/issues/7904))
+- Decide the normative status, versioning, and distribution model for the conformance corpus ([#8287](https://github.com/onnx/onnx/issues/8287), [#8288](https://github.com/onnx/onnx/issues/8288), [#8290](https://github.com/onnx/onnx/issues/8290))
+- Define the scope, compatibility contract, and ownership of a stable C API
+- Assess the remaining gaps from SLSA Build Level 2 to Level 3
 
 #### Q2 2027
-- OpenSSF Gold Badge
-- Improved conformance test suite (parameterized, filterable, usable from non-Python runtimes)
-- Continued C++ hardening improvements
+- Implement prioritized OpenSSF Gold and OSPS Baseline controls, including release-signing and SBOM evidence
+- Deliver a versioned conformance-test export and a parameterized, filterable runner usable by non-Python runtimes
+- Implement the first stable C API slice, subject to the Q1 design decision
+- Continue C++ hardening, static-analysis remediation, and fuzz-coverage expansion
+- Implement the agreed SLSA Build Level 3 plan
 
 #### Q3 2027
--
+- Complete the OpenSSF Gold badge evidence and publish measured OSPS progress and remaining gaps
+- Verify the SLSA Build Level 3 target or document any external build-platform dependency
+- Stabilize the C API and conformance interfaces using downstream feedback
+- Audit residual hardening gaps and prepare the next 12-month roadmap
 
 ---
 
