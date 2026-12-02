@@ -2931,9 +2931,7 @@ class TestSaveTruncatesSidecars:
         )
         _assert_model_data(tmp_path / "model.onnx", arrays)
 
-    def test_tensors_in_one_file_have_consecutive_offsets(
-        self, tmp_path: Path
-    ) -> None:
+    def test_tensors_in_one_file_have_consecutive_offsets(self, tmp_path: Path) -> None:
         (tmp_path / "w.bin").write_bytes(b"stale" * 100)
         model, arrays = _make_sidecar_test_model()
         model_path = tmp_path / "model.onnx"
@@ -3074,8 +3072,14 @@ class TestSaveWithUnloadedExternalData:
         assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
         # The failed save does not leave the model half converted.
         assert model.SerializeToString() == model_before
+        converted = ModelProto()
+        converted.CopyFrom(model)
+        set_external_data(converted.graph.initializer[-1], "w.bin")
+        converted_before = converted.SerializeToString()
         with pytest.raises(checker.ValidationError, match="is not loaded"):
-            write_external_data_tensors(model, str(tmp_path))
+            write_external_data_tensors(converted, str(tmp_path))
+        assert converted.SerializeToString() == converted_before
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
         _assert_model_data(model_path, arrays)
 
         # Loading the data first makes the same save succeed.
@@ -3163,13 +3167,17 @@ class TestNoDescriptorLeak:
             raise OSError("fdopen failed")
 
         gc.collect()
+        run = partial(
+            save_external_data
+            if operation == "save"
+            else load_external_data_for_tensor,
+            tensor,
+            str(tmp_path),
+        )
         open_fds = len(os.listdir("/proc/self/fd"))
         monkeypatch.setattr(os, "fdopen", failing_fdopen)
         with pytest.raises(OSError, match="fdopen failed"):
-            if operation == "save":
-                save_external_data(tensor, str(tmp_path))
-            else:
-                load_external_data_for_tensor(tensor, str(tmp_path))
+            run()
         monkeypatch.undo()
         # The traceback keeps the one-shot directory context alive until collected.
         gc.collect()
