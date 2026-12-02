@@ -1124,6 +1124,40 @@ class FunctionAttributesScope final {
 
 } // namespace
 
+// A default replaces a reference as it is. Unlike a scalar, whose unset value
+// field means an implicit zero, an unset message field has no value at all, so a
+// singular message-valued default must carry its value. Empty repeated defaults
+// remain valid.
+static void check_function_default_has_value(const FunctionProto& function, const AttributeProto& attr) {
+  bool has_value = true;
+  switch (attr.type()) {
+    case AttributeProto::TENSOR:
+      has_value = attr.has_t();
+      break;
+    case AttributeProto::GRAPH:
+      has_value = attr.has_g();
+      break;
+    case AttributeProto::SPARSE_TENSOR:
+      has_value = attr.has_sparse_tensor();
+      break;
+    case AttributeProto::TYPE_PROTO:
+      has_value = attr.has_tp();
+      break;
+    default:
+      break;
+  }
+  if (!has_value) {
+    fail_check(
+        "function (",
+        function.name(),
+        ") default attribute '",
+        attr.name(),
+        "' of type ",
+        AttributeProto_AttributeType_Name(attr.type()),
+        " has no value.");
+  }
+}
+
 // Resolves a reference to an attribute of the enclosing function and checks the
 // default value it would be substituted with.
 static void check_function_attribute_reference(
@@ -1784,6 +1818,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
     if (!attr.ref_attr_name().empty()) {
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
+    check_function_default_has_value(function, attr);
     if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }

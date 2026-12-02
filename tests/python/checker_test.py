@@ -481,6 +481,42 @@ class TestChecker:
             )
             checker.check_function(function)
 
+    @pytest.mark.parametrize(
+        "attr_type",
+        [
+            onnx.AttributeProto.TENSOR,
+            onnx.AttributeProto.GRAPH,
+            onnx.AttributeProto.SPARSE_TENSOR,
+            onnx.AttributeProto.TYPE_PROTO,
+        ],
+    )
+    def test_check_function_message_default_requires_value(
+        self, attr_type: int
+    ) -> None:
+        default = onnx.AttributeProto(name="value", type=attr_type)
+        function = self._make_function_with_defaults([default])
+        with pytest.raises(checker.ValidationError, match="has no value"):
+            checker.check_function(function)
+
+    @pytest.mark.parametrize(
+        "attr_type",
+        [
+            onnx.AttributeProto.FLOAT,
+            onnx.AttributeProto.INT,
+            onnx.AttributeProto.STRING,
+            onnx.AttributeProto.FLOATS,
+            onnx.AttributeProto.INTS,
+            onnx.AttributeProto.TENSORS,
+            onnx.AttributeProto.GRAPHS,
+        ],
+    )
+    def test_check_function_default_implicit_value_is_valid(
+        self, attr_type: int
+    ) -> None:
+        """Implicit scalar zeros and empty repeated defaults remain valid."""
+        default = onnx.AttributeProto(name="value", type=attr_type)
+        checker.check_function(self._make_function_with_defaults([default]))
+
     def test_check_graph_ir_version_3(self) -> None:
         ctx = checker.C.CheckerContext()
         ctx.ir_version = 3
