@@ -1287,6 +1287,18 @@ class TestCheckExternalDataWithoutFiles:
         with pytest.raises(checker.ValidationError, match=match):
             checker.check_model(model_filename, check_external_data_files=check_files)
 
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_location_with_nul_fails(self, check_files: bool) -> None:
+        model_filename = self.create_test_model({"location": "data.bin\0ignored"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        with pytest.raises(checker.ValidationError, match="NUL") as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-location-invalid"
+        # The loader must not open the prefix 'data.bin' instead.
+        with pytest.raises(checker.ValidationError, match="NUL"):
+            onnx.load(model_filename)
+
     def test_shape_too_large_without_length_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
         model = onnx.load(model_filename, load_external_data=False)
@@ -2292,6 +2304,13 @@ class TestLoadExternalDataFileSizeValidation(TestLoadExternalDataBase):
 
 
 class TestModelFileAccess:
+    def test_model_filename_with_nul_is_rejected(self, tmp_path: Path) -> None:
+        (tmp_path / "model.onnx").write_bytes(b"model")
+        context = external_data_helper._ExternalDataContext(str(tmp_path))
+        # A native open would stop at the NUL and open 'model.onnx' instead.
+        with pytest.raises(checker.ValidationError, match="NUL"):
+            context.open_model_file("model.onnx\0ignored")
+
     @pytest.mark.skipif(os.name != "nt", reason="Windows drive-relative paths")
     @pytest.mark.parametrize(
         "path_kind", ["relative", "drive_relative", "rooted", "absolute"]
