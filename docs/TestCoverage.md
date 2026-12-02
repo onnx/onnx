@@ -12133,7 +12133,46 @@ expect(node, inputs=[x], outputs=[y], name="test_floor")
 
 
 ### GRU
-There are 6 test cases, listed as following:
+There are 7 test cases, listed as following:
+<details>
+<summary>activations</summary>
+
+```python
+"""Test case for the activations attribute."""
+# seq_length=3, batch=1, input_size=2
+input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+input_size = 2
+hidden_size = 5
+weight_scale = 0.1
+number_of_gates = 3
+
+node = onnx.helper.make_node(
+    "GRU",
+    inputs=["X", "W", "R"],
+    outputs=["Y", "Y_h"],
+    hidden_size=hidden_size,
+    activations=["HardSigmoid", "Relu"],
+)
+
+W = weight_scale * np.ones(
+    (1, number_of_gates * hidden_size, input_size)
+).astype(np.float32)
+R = weight_scale * np.ones(
+    (1, number_of_gates * hidden_size, hidden_size)
+).astype(np.float32)
+
+gru = GRUHelper(X=input, W=W, R=R, activations=["HardSigmoid", "Relu"])
+Y, Y_h = gru.step()
+expect(
+    node,
+    inputs=[input, W, R],
+    outputs=[Y.astype(np.float32), Y_h.astype(np.float32)],
+    name="test_gru_activations",
+)
+```
+
+</details>
 <details>
 <summary>batchwise</summary>
 
@@ -15604,7 +15643,50 @@ expect(node, inputs=[x], outputs=[y], name="test_lrn")
 
 
 ### LSTM
-There are 6 test cases, listed as following:
+There are 7 test cases, listed as following:
+<details>
+<summary>activations</summary>
+
+```python
+"""Test case for the activations attribute."""
+# seq_length = 3, batch_size=1, input_size=2
+input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+input_size = 2
+hidden_size = 3
+weight_scale = 0.1
+number_of_gates = 4
+
+node = onnx.helper.make_node(
+    "LSTM",
+    inputs=["X", "W", "R"],
+    outputs=["Y", "Y_h", "Y_c"],
+    hidden_size=hidden_size,
+    activations=["Sigmoid", "Relu", "Tanh"],
+)
+
+W = weight_scale * np.ones(
+    (1, number_of_gates * hidden_size, input_size)
+).astype(np.float32)
+R = weight_scale * np.ones(
+    (1, number_of_gates * hidden_size, hidden_size)
+).astype(np.float32)
+
+lstm = LSTMHelper(X=input, W=W, R=R, activations=["Sigmoid", "Relu", "Tanh"])
+Y, Y_h, Y_c = lstm.step()
+expect(
+    node,
+    inputs=[input, W, R],
+    outputs=[
+        Y.astype(np.float32),
+        Y_h.astype(np.float32),
+        Y_c.astype(np.float32),
+    ],
+    name="test_lstm_activations",
+)
+```
+
+</details>
 <details>
 <summary>batchwise</summary>
 
@@ -22976,7 +23058,39 @@ for i in range(len(X.shape)):
 
 
 ### RNN
-There are 6 test cases, listed as following:
+There are 7 test cases, listed as following:
+<details>
+<summary>activations</summary>
+
+```python
+"""Test case for the activations attribute."""
+input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+input_size = 2
+hidden_size = 4
+
+node = onnx.helper.make_node(
+    "RNN",
+    inputs=["X", "W", "R"],
+    outputs=["Y", "Y_h"],
+    hidden_size=hidden_size,
+    activations=["Relu"],
+)
+
+W = 0.1 * np.ones((1, hidden_size, input_size)).astype(np.float32)
+R = 0.1 * np.ones((1, hidden_size, hidden_size)).astype(np.float32)
+
+rnn = RNNHelper(X=input, W=W, R=R, activations=["Relu"])
+Y, Y_h = rnn.step()
+expect(
+    node,
+    inputs=[input, W, R],
+    outputs=[Y.astype(np.float32), Y_h.astype(np.float32)],
+    name="test_simple_rnn_activations",
+)
+```
+
+</details>
 <details>
 <summary>batchwise</summary>
 
