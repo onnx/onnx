@@ -313,3 +313,147 @@ def test_referenced_graph_attributes_remain_references(use_range):
     transformed = next(node for node in result.node if node.op_type == "If")
     assert transformed == node
     assert function.SerializeToString() == original
+
+
+@pytest.mark.parametrize("binding_field", ["initialization_binding", "update_binding"])
+@pytest.mark.parametrize("use_range", [False, True])
+def test_training_bindings_keep_initializers_and_reserve_names(
+    binding_field, use_range
+):
+    model = _model()
+    model.graph.initializer.append(
+        numpy_helper.from_array(np.zeros(129, dtype=np.float32), name="D")
+    )
+    model.graph.output.append(
+        helper.make_tensor_value_info("D", TensorProto.FLOAT, [129])
+    )
+    # Training graphs share the main graph's namespace. Reserve the name the
+    # replacement for D would otherwise generate.
+    training = model.training_info.add()
+    training.algorithm.CopyFrom(
+        helper.make_graph(
+            [helper.make_node("Identity", ["A"], ["D__SHAPE"])],
+            "training",
+            [],
+            [helper.make_tensor_value_info("D__SHAPE", TensorProto.FLOAT, [129])],
+        )
+    )
+    training.initialization.CopyFrom(
+        helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant", [], ["initial"], value=model.graph.initializer[0]
+                )
+            ],
+            "initialization",
+            [],
+            [helper.make_tensor_value_info("initial", TensorProto.FLOAT, [129])],
+        )
+    )
+    getattr(training, binding_field).add(
+        key="A",
+        value="initial" if binding_field == "initialization_binding" else "D__SHAPE",
+    )
+    onnx.checker.check_model(model)
+    original = model.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        model, use_range=use_range, value_constant_of_shape=1
+    )
+    onnx.checker.check_model(result)
+    initializers = {init.name: init for init in result.graph.initializer}
+    assert initializers["A"] == model.graph.initializer[0]
+    assert "D" not in initializers
+    assert "D__SHAPE" not in initializers
+    assert result.training_info == model.training_info
+    # The checker does not validate training bindings, so check the targets too.
+    for info in result.training_info:
+        targets = set(initializers) | {init.name for init in info.algorithm.initializer}
+        assert all(binding.key in targets for binding in getattr(info, binding_field))
+    outputs = ReferenceEvaluator(result).run(None, {})
+    assert_array_equal(outputs[0], np.zeros(129, dtype=np.float32))
+    expected = (
+        np.arange(129, dtype=np.float32) / 129
+        if use_range
+        else np.ones(129, dtype=np.float32)
+    )
+    assert_array_equal(outputs[-1], expected)
+    assert model.SerializeToString() == original
+
+
+@pytest.mark.parametrize("graph_list", [False, True])
+@pytest.mark.parametrize("use_range", [False, True])
+def test_function_default_graphs_are_transformed_without_name_collisions(
+    graph_list, use_range
+):
+    branch = _model().graph
+    branch.initializer.append(
+        numpy_helper.from_array(np.array([7], dtype=np.int64), name="outer__SHAPE")
+    )
+    outputs = ["out_A", "out_B", "out_C"]
+    node = helper.make_node(
+        "Custom" if graph_list else "If",
+        ["condition"],
+        outputs,
+        domain="custom" if graph_list else "",
+    )
+    node.attribute.extend(
+        onnx.AttributeProto(
+            name=name,
+            type=onnx.AttributeProto.GRAPHS
+            if graph_list
+            else onnx.AttributeProto.GRAPH,
+            ref_attr_name="branches",
+        )
+        for name in (("branches",) if graph_list else ("then_branch", "else_branch"))
+    )
+    function = helper.make_function(
+        "local",
+        "Defaults",
+        ["condition"],
+        outputs,
+        [
+            helper.make_node(
+                "Constant",
+                [],
+                ["A__SHAPE"],
+                value=numpy_helper.from_array(np.array(0, dtype=np.int64)),
+            ),
+            helper.make_node(
+                "Constant",
+                [],
+                ["outer"],
+                value=numpy_helper.from_array(np.zeros(129, dtype=np.float32)),
+            ),
+            node,
+        ],
+        [helper.make_opsetid("", 23), helper.make_opsetid("custom", 1)],
+        attribute_protos=[
+            helper.make_attribute(
+                "branches", [branch, branch] if graph_list else branch
+            )
+        ],
+    )
+    onnx.checker.check_function(function)
+    original = function.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        function, use_range=use_range, value_constant_of_shape=1
+    )
+    onnx.checker.check_function(result)
+    assert result.node[-1] == node
+    assert "outer__SHAPE" not in {name for node in result.node for name in node.output}
+    attr = result.attribute_proto[0]
+    for graph in attr.graphs if graph_list else [attr.g]:
+        onnx.checker.check_graph(graph)
+        assert "A__SHAPE" not in {init.name for init in graph.initializer}
+        assert graph.metadata_props == branch.metadata_props
+        assert graph.doc_string == branch.doc_string
+        if use_range:
+            assert all(node.op_type != "ConstantOfShape" for node in graph.node)
+        expected = (
+            np.arange(129, dtype=np.float32) / 129
+            if use_range
+            else np.ones(129, dtype=np.float32)
+        )
+        for output in ReferenceEvaluator(graph, opsets={"": 23}).run(None, {}):
+            assert_array_equal(output, expected)
+    assert function.SerializeToString() == original
