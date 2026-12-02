@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import copy
-
 import numpy as np
 
 from onnx import (
@@ -35,6 +33,14 @@ def _unique_name(prefix: str, names: set[str]) -> str:
     return name
 
 
+def _subgraphs(node: NodeProto):
+    for attr in node.attribute:
+        if attr.type == AttributeProto.GRAPH:
+            yield attr.g
+        elif attr.type == AttributeProto.GRAPHS:
+            yield from attr.graphs
+
+
 def _value_names(onx: GraphProto | FunctionProto) -> set[str]:
     if isinstance(onx, GraphProto):
         names = {value.name for value in (*onx.input, *onx.output, *onx.value_info)}
@@ -45,12 +51,8 @@ def _value_names(onx: GraphProto | FunctionProto) -> set[str]:
     for node in onx.node:
         names.update(node.input)
         names.update(node.output)
-        for attr in node.attribute:
-            if attr.type == AttributeProto.GRAPH:
-                names.update(_value_names(attr.g))
-            elif attr.type == AttributeProto.GRAPHS:
-                for graph in attr.graphs:
-                    names.update(_value_names(graph))
+        for graph in _subgraphs(node):
+            names.update(_value_names(graph))
     return names
 
 
@@ -79,11 +81,11 @@ def _replace_constant(
             )
         if att.name == "value":
             value = att.t
-            new_name = _unique_name(f"{node.output[0]}__SHAPE", names)
             dims = value.dims
             size = np.prod(dims, dtype=np.int64)
             if size <= threshold:
                 return [node]
+            new_name = _unique_name(f"{node.output[0]}__SHAPE", names)
             init = from_array(np.array(list(dims), dtype=np.int64), name=new_name)
             dtype = tensor_dtype_to_np_dtype(value.data_type)
             node_shape = make_node(
@@ -92,7 +94,7 @@ def _replace_constant(
                 [new_name],
                 value=init,
             )
-            new_node = copy.deepcopy(node)
+            new_node = node
             new_node.op_type = "ConstantOfShape"
             del new_node.input[:]
             new_node.input.append(new_name)
@@ -112,22 +114,13 @@ def _replace_constant(
 
 def _replace_constant_of_shape_with_range(
     onx: GraphProto | FunctionProto,
-    names: set[str] | None = None,
-) -> GraphProto | FunctionProto:
-    """Replaces all *ConstantOfShape* by node *Range* to avoid constant tensors.
-
-    The function is not recursive. The recursivity is done by
-    *replace_initializer_by_constant_of_shape*.
-    """
-    if isinstance(onx, (GraphProto, FunctionProto)):
-        nodes = list(onx.node)
-    else:
-        raise TypeError(f"Not implemented for type {type(onx)}.")
-
-    existing_names = _value_names(onx) if names is None else names
+    names: set[str],
+) -> None:
+    """Replace ConstantOfShape nodes in a copied graph or function in place."""
+    nodes = list(onx.node)
 
     def _find_name(prefix):
-        return _unique_name(prefix, existing_names)
+        return _unique_name(prefix, names)
 
     cst0 = make_node("Constant", [], [_find_name("zero")], value_int=0)
     cst1 = make_node("Constant", [], [_find_name("one")], value_int=1)
@@ -149,7 +142,7 @@ def _replace_constant_of_shape_with_range(
         d = make_node(
             "Div", [ac.output[0], cl.output[0]], [_find_name(f"{shape}_FLAT")]
         )
-        resh = copy.deepcopy(node)
+        resh = node
         resh.op_type = "Reshape"
         del resh.input[:]
         resh.input.extend([d.output[0], shape])
@@ -161,39 +154,21 @@ def _replace_constant_of_shape_with_range(
     nodes.insert(0, cst0)
     nodes.insert(1, cst1)
 
-    result = copy.deepcopy(onx)
-    del result.node[:]
-    result.node.extend(nodes)
-    return result
+    del onx.node[:]
+    onx.node.extend(nodes)
 
 
 def _replace_constant_of_shape_value(
     onx: GraphProto | FunctionProto, value_constant_of_shape: float
-) -> GraphProto | FunctionProto:
-    """Replaces all fill value of all nodes *ConstantOfShape*."""
-    if isinstance(onx, (GraphProto, FunctionProto)):
-        nodes = list(onx.node)
-    else:
-        raise TypeError(f"Not implemented for type {type(onx)}.")
-
-    update = {}
-    for inode, node in enumerate(nodes):
+) -> None:
+    """Set fill values on a copied graph or function in place."""
+    for node in onx.node:
         if node.domain not in ("", "ai.onnx") or node.op_type != "ConstantOfShape":
             continue
         name, data_type = _constant_of_shape_type(node)
         new_tensor = make_tensor(name, data_type, [1], [value_constant_of_shape])
-        new_node = copy.deepcopy(node)
-        del new_node.attribute[:]
-        new_node.attribute.append(make_attribute("value", new_tensor))
-        update[inode] = new_node
-
-    for inode, up in update.items():
-        nodes[inode] = up
-
-    result = copy.deepcopy(onx)
-    del result.node[:]
-    result.node.extend(nodes)
-    return result
+        del node.attribute[:]
+        node.attribute.append(make_attribute("value", new_tensor))
 
 
 def replace_initializer_by_constant_of_shape(
@@ -240,29 +215,19 @@ def replace_initializer_by_constant_of_shape(
                 raise RuntimeError(
                     f"ConstantOfShape was introduced in opset 9 but opset is {opset.version}."
                 )
-        model = copy.deepcopy(onx)
+        model = ModelProto()
+        model.CopyFrom(onx)
         if ir_version is not None:
             model.ir_version = ir_version
-        model.graph.CopyFrom(
-            replace_initializer_by_constant_of_shape(
-                onx.graph,
+        for graph in (model.graph, *model.functions):
+            _replace_graph(
+                graph,
                 threshold,
                 model.ir_version,
                 use_range,
                 value_constant_of_shape,
+                _value_names(graph),
             )
-        )
-        del model.functions[:]
-        model.functions.extend(
-            replace_initializer_by_constant_of_shape(
-                function,
-                threshold,
-                model.ir_version,
-                use_range,
-                value_constant_of_shape,
-            )
-            for function in onx.functions
-        )
         return model
 
     if not isinstance(onx, (GraphProto, FunctionProto)):
@@ -270,14 +235,17 @@ def replace_initializer_by_constant_of_shape(
             f"Expected a ModelProto, GraphProto or FunctionProto, got {type(onx)}."
         )
 
-    return _replace_graph(
-        onx,
+    result = type(onx)()
+    result.CopyFrom(onx)
+    _replace_graph(
+        result,
         threshold,
         ir_version,
         use_range,
         value_constant_of_shape,
-        _value_names(onx),
+        _value_names(result),
     )
+    return result
 
 
 def _replace_graph(
@@ -287,16 +255,15 @@ def _replace_graph(
     use_range: bool,
     value_constant_of_shape: float,
     names: set[str],
-) -> GraphProto | FunctionProto:
+) -> None:
+    """Transform a private copy in place; only the public entry point copies."""
     # Share reserved names throughout a graph tree so generated values cannot
     # shadow outer-scope values, even ones the original body does not capture.
-    result = copy.deepcopy(onx)
     new_nodes: list[NodeProto] = []
     # Range replacement does not use a fill value. Use a representable placeholder
     # so ignored values such as infinity do not fail an integer conversion.
     fill = 0 if use_range else value_constant_of_shape
-    if isinstance(result, GraphProto):
-        assert isinstance(onx, GraphProto)
+    if isinstance(onx, GraphProto):
         removed = set()
         new_inits: list[TensorProto] = []
         additional_inputs = []
@@ -330,44 +297,29 @@ def _replace_graph(
                     "This feature is not yet implemented for a sparse initializer "
                     f"(indices.name={init.indices.name!r}, values.name={init.values.name!r})."
                 )
-        del result.initializer[:]
-        result.initializer.extend(new_inits)
-        del result.input[:]
-        result.input.extend(value for value in onx.input if value.name not in removed)
-        result.input.extend(additional_inputs)
+        del onx.initializer[:]
+        onx.initializer.extend(new_inits)
+        new_inputs = [value for value in onx.input if value.name not in removed]
+        del onx.input[:]
+        onx.input.extend(new_inputs + additional_inputs)
 
-    for original in onx.node:
-        node = copy.deepcopy(original)
-        for attr in node.attribute:
-            if attr.type == AttributeProto.GRAPH:
-                attr.g.CopyFrom(
-                    _replace_graph(
-                        attr.g,
-                        threshold,
-                        ir_version,
-                        use_range,
-                        value_constant_of_shape,
-                        names,
-                    )
-                )
-            elif attr.type == AttributeProto.GRAPHS:
-                for graph in attr.graphs:
-                    graph.CopyFrom(
-                        _replace_graph(
-                            graph,
-                            threshold,
-                            ir_version,
-                            use_range,
-                            value_constant_of_shape,
-                            names,
-                        )
-                    )
+    for node in onx.node:
+        for graph in _subgraphs(node):
+            _replace_graph(
+                graph,
+                threshold,
+                ir_version,
+                use_range,
+                value_constant_of_shape,
+                names,
+            )
         if node.domain in ("", "ai.onnx") and node.op_type == "Constant":
             new_nodes.extend(_replace_constant(node, threshold, fill, names))
         else:
             new_nodes.append(node)
-    del result.node[:]
-    result.node.extend(new_nodes)
+    del onx.node[:]
+    onx.node.extend(new_nodes)
     if use_range:
-        return _replace_constant_of_shape_with_range(result, names)
-    return _replace_constant_of_shape_value(result, value_constant_of_shape)
+        _replace_constant_of_shape_with_range(onx, names)
+    else:
+        _replace_constant_of_shape_value(onx, value_constant_of_shape)

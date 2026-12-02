@@ -270,3 +270,17 @@ def test_generated_subgraph_names_do_not_shadow_outer_values(use_range):
         else np.ones(129, dtype=np.float32)
     )
     assert_array_equal(ReferenceEvaluator(result).run(None, {})[0], expected)
+
+
+@pytest.mark.parametrize("kind", ["graph", "function"])
+@pytest.mark.parametrize("use_range", [False, True])
+def test_direct_graph_and_function_calls_do_not_mutate_input(kind, use_range):
+    model = _model() if kind == "graph" else _nested_function_model()
+    original = model.graph if kind == "graph" else model.functions[0]
+    before = original.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        original, use_range=use_range, value_constant_of_shape=1
+    )
+    assert result is not original
+    assert original.SerializeToString() == before
+    assert result.SerializeToString() != before
