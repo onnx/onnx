@@ -8,57 +8,47 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from onnx import (
-    AttributeProto,
-    FunctionProto,
-    TensorProto,
-    checker,
-    defs,
-    helper,
-    inliner,
-    shape_inference,
-)
-from onnx.reference import ReferenceEvaluator
-from onnx.reference.op_run import OpRunExpand
+from onnx import checker, defs, helper, inliner, onnx_pb, reference, shape_inference
+from onnx.reference import op_run
 
 
-class Softplus(OpRunExpand):
+class Softplus(op_run.OpRunExpand):
     pass
 
 
-class Elu(OpRunExpand):
+class Elu(op_run.OpRunExpand):
     pass
 
 
-class Selu(OpRunExpand):
+class Selu(op_run.OpRunExpand):
     pass
 
 
-class Celu(OpRunExpand):
+class Celu(op_run.OpRunExpand):
     pass
 
 
-class Mish(OpRunExpand):
+class Mish(op_run.OpRunExpand):
     pass
 
 
-class ReduceLogSumExp(OpRunExpand):
+class ReduceLogSumExp(op_run.OpRunExpand):
     pass
 
 
-class LogCumSumExp(OpRunExpand):
+class LogCumSumExp(op_run.OpRunExpand):
     pass
 
 
-class LogSoftmax(OpRunExpand):
+class LogSoftmax(op_run.OpRunExpand):
     pass
 
 
-class SoftmaxCrossEntropyLoss(OpRunExpand):
+class SoftmaxCrossEntropyLoss(op_run.OpRunExpand):
     pass
 
 
-class NegativeLogLikelihoodLoss(OpRunExpand):
+class NegativeLogLikelihoodLoss(op_run.OpRunExpand):
     pass
 
 
@@ -102,7 +92,7 @@ def _expand(op, feeds, output_shapes, *, opset=_OPSET, inline=True, **attributes
         opset_imports=[helper.make_opsetid("", opset)],
     )
     if not inline:
-        return model, ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
+        return model, reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
     expanded = inliner.inline_selected_functions(
         model, [("", name) for name in _FUNCTIONS], inline_schema_functions=True
     )
@@ -110,14 +100,14 @@ def _expand(op, feeds, output_shapes, *, opset=_OPSET, inline=True, **attributes
     checker.check_model(expanded)
     inferred = shape_inference.infer_shapes(expanded, strict_mode=True, check_type=True)
     checker.check_model(inferred)
-    return expanded, ReferenceEvaluator(inferred)
+    return expanded, reference.ReferenceEvaluator(inferred)
 
 
 def _op_types(nodes):
     for node in nodes:
         yield node.op_type
         for attr in node.attribute:
-            if attr.type == AttributeProto.GRAPH:
+            if attr.type == onnx_pb.AttributeProto.GRAPH:
                 yield from _op_types(attr.g.node)
 
 
@@ -139,10 +129,10 @@ def _assert_close(actual, expected):
 def test_stable_math_function_versions(op):
     schema = defs.get_schema(op, 29)
     legacy_version = max(v for v in schema.function_opset_versions if v < _OPSET)
-    old = FunctionProto.FromString(
+    old = onnx_pb.FunctionProto.FromString(
         schema.get_function_with_opset_version(legacy_version)
     )
-    new = FunctionProto.FromString(schema.get_function_with_opset_version(29))
+    new = onnx_pb.FunctionProto.FromString(schema.get_function_with_opset_version(29))
     checker.check_function(old)
     checker.check_function(new)
     assert next(o.version for o in old.opset_import if o.domain == "") < _OPSET
@@ -300,7 +290,7 @@ def test_unpromoted_context_function_avoids_round_trip_copies(op, dtype):
     )
     node = helper.make_node(op, [input_name], ["Y"])
     schema = defs.get_schema(op, _OPSET)
-    function = FunctionProto.FromString(
+    function = onnx_pb.FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             _OPSET, node.SerializeToString(), [x_type.SerializeToString()]
         )
@@ -408,8 +398,10 @@ def test_reduce_log_sum_exp_function_scalar(keepdims, noop):
 
 def test_reduce_log_sum_exp_function_unknown_rank():
     schema = defs.get_schema("ReduceLogSumExp", 29)
-    function = FunctionProto.FromString(schema.get_function_with_opset_version(29))
-    evaluator = ReferenceEvaluator(function)
+    function = onnx_pb.FunctionProto.FromString(
+        schema.get_function_with_opset_version(29)
+    )
+    evaluator = reference.ReferenceEvaluator(function)
     axes = np.array([-1], dtype=np.int64)
     for shape in ((3,), (2, 1, 3), (2, 0, 3), (1, 2, 3, 4)):
         x = np.arange(np.prod(shape), dtype=np.float64).reshape(shape) - 12
@@ -524,11 +516,13 @@ def test_cross_entropy_function_optional_output(opset, outputs):
             ],
             "cross_entropy_optional_output",
             [
-                helper.make_tensor_value_info("scores", TensorProto.FLOAT, [1, 3]),
-                helper.make_tensor_value_info("labels", TensorProto.INT64, [1]),
+                helper.make_tensor_value_info(
+                    "scores", onnx_pb.TensorProto.FLOAT, [1, 3]
+                ),
+                helper.make_tensor_value_info("labels", onnx_pb.TensorProto.INT64, [1]),
             ],
             [
-                helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+                helper.make_tensor_value_info(name, onnx_pb.TensorProto.FLOAT, shape)
                 for name, shape in zip(outputs, [(1,), (1, 3)], strict=False)
                 if name
             ],
@@ -536,7 +530,7 @@ def test_cross_entropy_function_optional_output(opset, outputs):
         opset_imports=[helper.make_opsetid("", opset)],
     )
     checker.check_model(model)
-    evaluator = ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
+    evaluator = reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
     actual = evaluator.run(None, {"scores": scores, "labels": labels})
     log_prob = scores.astype(np.float64) - np.logaddexp.reduce(
         scores.astype(np.float64), axis=1, keepdims=True
@@ -553,10 +547,10 @@ def test_context_dependent_function_selects_latest_applicable_builder():
         "SoftmaxCrossEntropyLoss", ["X", "labels"], ["loss"], reduction="none"
     )
     types = [
-        helper.make_tensor_type_proto(TensorProto.FLOAT, [1, 3]),
-        helper.make_tensor_type_proto(TensorProto.INT64, [1]),
+        helper.make_tensor_type_proto(onnx_pb.TensorProto.FLOAT, [1, 3]),
+        helper.make_tensor_type_proto(onnx_pb.TensorProto.INT64, [1]),
     ]
-    function = FunctionProto.FromString(
+    function = onnx_pb.FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             29, node.SerializeToString(), [t.SerializeToString() for t in types]
         )
