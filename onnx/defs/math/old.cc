@@ -192,8 +192,8 @@ ONNX_OPERATOR_SET_SCHEMA(
 
           // Shape inference
           if (hasNInputShapes(ctx, 2)) {
-            const TensorShapeProto& input_shape = ctx.getInputType(0)->tensor_type().shape();
-            const TensorShapeProto& target_shape = ctx.getInputType(1)->tensor_type().shape();
+            const TensorShapeProto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
+            const TensorShapeProto& target_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
 
             const int input_rank = static_cast<int>(input_shape.dim_size());
             const int target_rank = static_cast<int>(target_shape.dim_size());
@@ -216,7 +216,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
 
             if (ctx.getNumInputs() == 3 && hasInputShape(ctx, 2)) {
-              const TensorShapeProto& weight_shape = ctx.getInputType(2)->tensor_type().shape();
+              const TensorShapeProto& weight_shape = ctx.getInputTypeOrFail(2).tensor_type().shape();
               if (weight_shape.dim_size() != 1) {
                 fail_shape_inference("Weight rank must be 1.");
               }
@@ -256,7 +256,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
           // Shape inference
           if (hasInputShape(ctx, 0)) {
-            const TensorShapeProto& input_shape = ctx.getInputType(0)->tensor_type().shape();
+            const TensorShapeProto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
             TensorShapeProto* output_shape = ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
             const int rank = static_cast<int>(input_shape.dim_size());
 
@@ -667,8 +667,8 @@ Performs element-wise binary {name} (with Numpy-style broadcasting support).
       propagateElemTypeFromInputToOutput(ctx, 0, 0);
       if (hasNInputShapes(ctx, 2))
         bidirectionalBroadcastShapeInference(
-            ctx.getInputType(0)->tensor_type().shape(),
-            ctx.getInputType(1)->tensor_type().shape(),
+            ctx.getInputTypeOrFail(0).tensor_type().shape(),
+            ctx.getInputTypeOrFail(1).tensor_type().shape(),
             *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
     });
   };
@@ -718,8 +718,8 @@ Performs element-wise binary {name} (with Numpy-style broadcasting support).
       propagateElemTypeFromInputToOutput(ctx, 0, 0);
       if (hasNInputShapes(ctx, 2))
         bidirectionalBroadcastShapeInference(
-            ctx.getInputType(0)->tensor_type().shape(),
-            ctx.getInputType(1)->tensor_type().shape(),
+            ctx.getInputTypeOrFail(0).tensor_type().shape(),
+            ctx.getInputTypeOrFail(1).tensor_type().shape(),
             *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
     });
   };
@@ -788,7 +788,7 @@ and contains the {name} values of the corresponding input.
       }
 
       // Validate the value of 'axis'
-      const TensorShapeProto& input_shape = ctx.getInputType(0)->tensor_type().shape();
+      const TensorShapeProto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
       int r = input_shape.dim_size();
       if (r == 0) {
         fail_shape_inference("Input rank must be >= 1 for ", name, ".");
@@ -841,8 +841,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (hasNInputShapes(ctx, 2))
             bidirectionalBroadcastShapeInference(
-                ctx.getInputType(0)->tensor_type().shape(),
-                ctx.getInputType(1)->tensor_type().shape(),
+                ctx.getInputTypeOrFail(0).tensor_type().shape(),
+                ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
 
@@ -1039,8 +1039,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (hasNInputShapes(ctx, 2))
             bidirectionalBroadcastShapeInference(
-                ctx.getInputType(0)->tensor_type().shape(),
-                ctx.getInputType(1)->tensor_type().shape(),
+                ctx.getInputTypeOrFail(0).tensor_type().shape(),
+                ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
 
@@ -1074,8 +1074,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (hasNInputShapes(ctx, 2))
             bidirectionalBroadcastShapeInference(
-                ctx.getInputType(0)->tensor_type().shape(),
-                ctx.getInputType(1)->tensor_type().shape(),
+                ctx.getInputTypeOrFail(0).tensor_type().shape(),
+                ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
 
@@ -1185,6 +1185,85 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Gemm,
+    13,
+    OpSchema()
+        .SetDoc(GET_OP_DOC_STR(
+            std::string(kDoc_Gemm_ver13) + GenerateBroadcastingDocUni("tensor C", "tensor A * B") + "\n" +
+            GenerateOptionalArgumentsDoc()))
+        .Input(
+            0,
+            "A",
+            "Input tensor A. "
+            "The shape of A should be (M, K) if transA is 0, "
+            "or (K, M) if transA is non-zero.",
+            "T",
+            OpSchema::Single,
+            true,
+            1,
+            OpSchema::Differentiable)
+        .Input(
+            1,
+            "B",
+            "Input tensor B. "
+            "The shape of B should be (K, N) if transB is 0, "
+            "or (N, K) if transB is non-zero.",
+            "T",
+            OpSchema::Single,
+            true,
+            1,
+            OpSchema::Differentiable)
+        .Input(
+            2,
+            "C",
+            "Optional input tensor C. "
+            "If not specified, the computation is done as if C is a scalar 0. "
+            "The shape of C should be unidirectional broadcastable to (M, N).",
+            "T",
+            OpSchema::Optional,
+            true,
+            1,
+            OpSchema::Differentiable)
+        .Output(0, "Y", "Output tensor of shape (M, N).", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
+        .TypeConstraint(
+            "T",
+            {types::Float16,
+             types::Float,
+             types::Double,
+             types::UInt32,
+             types::UInt64,
+             types::Int32,
+             types::Int64,
+             types::BFloat16},
+            "Constrain input and output types to float/int tensors.")
+        .Attr("transA", "Whether A should be transposed", AttributeProto::INT, static_cast<int64_t>(0))
+        .Attr("transB", "Whether B should be transposed", AttributeProto::INT, static_cast<int64_t>(0))
+        .Attr("alpha", "Scalar multiplier for the product of input tensors A * B.", AttributeProto::FLOAT, 1.0f)
+        .Attr("beta", "Scalar multiplier for input tensor C.", AttributeProto::FLOAT, 1.0f)
+        .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
+          propagateElemTypeFromInputToOutput(ctx, 0, 0);
+          auto transAAttr = ctx.getAttribute("transA");
+          bool transA = transAAttr ? static_cast<int>(transAAttr->i()) != 0 : false;
+          auto transBAttr = ctx.getAttribute("transB");
+          bool transB = transBAttr ? static_cast<int>(transBAttr->i()) != 0 : false;
+          // Gemm computes Y = alpha * A' * B' + beta * C
+          // A' is A or A^T depending on transA; B' is B or B^T depending on transB
+          Dim M, N, K;
+          if (transA) {
+            ctx.unifyInputShape(0, {K, M});
+          } else {
+            ctx.unifyInputShape(0, {M, K});
+          }
+          if (transB) {
+            ctx.unifyInputShape(1, {N, K});
+          } else {
+            ctx.unifyInputShape(1, {K, N});
+          }
+          // Output shape is (M, N)
+          updateOutputShape(ctx, 0, {M, N});
+        }));
+
+ONNX_OPERATOR_SET_SCHEMA(
+    Gemm,
     11,
     OpSchema()
         .SetDoc(GET_OP_DOC_STR(
@@ -1245,8 +1324,8 @@ static void matmulShapeInference_opset_9(ONNX_NAMESPACE::InferenceContext& ctx, 
     return;
   }
 
-  const auto shape0 = ctx.getInputType(input1Idx)->tensor_type().shape();
-  const auto shape1 = ctx.getInputType(input2Idx)->tensor_type().shape();
+  const auto shape0 = ctx.getInputTypeOrFail(input1Idx).tensor_type().shape();
+  const auto shape1 = ctx.getInputTypeOrFail(input2Idx).tensor_type().shape();
 
   if (shape0.dim_size() == 0 || shape1.dim_size() == 0) {
     fail_shape_inference("Input tensors of wrong rank (0).");
@@ -1346,12 +1425,12 @@ ONNX_OPERATOR_SET_SCHEMA(
           // For shape inference, we need both input shape
           const auto shape_initializer = ctx.getInputData(1);
           if (hasNInputShapes(ctx, 2)) {
-            const auto& shape_input_shape = ctx.getInputType(1)->tensor_type().shape();
+            const auto& shape_input_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
             if (shape_input_shape.dim_size() != 1) {
               fail_shape_inference("'shape' input must be 1D tensor");
             }
 
-            const auto& input_shape = ctx.getInputType(0)->tensor_type().shape();
+            const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
             TensorShapeProto second_shape;
             if (nullptr != shape_initializer) {
               const auto shape_data = ParseData<int64_t>(shape_initializer);
@@ -1688,8 +1767,8 @@ ONNX_OPERATOR_SET_SCHEMA(
 
           // Shape inference
           if (hasNInputShapes(ctx, 2)) {
-            const TensorShapeProto& input_shape = ctx.getInputType(0)->tensor_type().shape();
-            const TensorShapeProto& target_shape = ctx.getInputType(1)->tensor_type().shape();
+            const TensorShapeProto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
+            const TensorShapeProto& target_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
 
             const int input_rank = static_cast<int>(input_shape.dim_size());
             const int target_rank = static_cast<int>(target_shape.dim_size());
@@ -1720,7 +1799,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
 
             if (ctx.getNumInputs() == 3 && hasInputShape(ctx, 2)) {
-              const TensorShapeProto& weight_shape = ctx.getInputType(2)->tensor_type().shape();
+              const TensorShapeProto& weight_shape = ctx.getInputTypeOrFail(2).tensor_type().shape();
               const auto weight_rank = weight_shape.dim_size();
               if (weight_rank != 1) {
                 fail_shape_inference("Weight rank must be 1. weight_rank=", weight_rank);
@@ -2067,8 +2146,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (hasNInputShapes(ctx, 2))
             bidirectionalBroadcastShapeInference(
-                ctx.getInputType(0)->tensor_type().shape(),
-                ctx.getInputType(1)->tensor_type().shape(),
+                ctx.getInputTypeOrFail(0).tensor_type().shape(),
+                ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
 
@@ -2544,7 +2623,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           } else if (
               hasInputShape(ctx, 2) &&
               (!ctx.getAttribute("broadcast") || static_cast<int>(ctx.getAttribute("broadcast")->i()) == 0)) {
-            *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape() = ctx.getInputType(2)->tensor_type().shape();
+            *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape() =
+                ctx.getInputTypeOrFail(2).tensor_type().shape();
           }
         }));
 
@@ -2724,8 +2804,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             return;
           }
 
-          const auto shape0 = ctx.getInputType(0)->tensor_type().shape();
-          const auto shape1 = ctx.getInputType(1)->tensor_type().shape();
+          const auto shape0 = ctx.getInputTypeOrFail(0).tensor_type().shape();
+          const auto shape1 = ctx.getInputTypeOrFail(1).tensor_type().shape();
 
           if (shape0.dim_size() == 0 || shape1.dim_size() == 0) {
             fail_shape_inference("Input tensors of wrong rank (0).");
@@ -3389,8 +3469,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (hasNInputShapes(ctx, 2))
             bidirectionalBroadcastShapeInference(
-                ctx.getInputType(0)->tensor_type().shape(),
-                ctx.getInputType(1)->tensor_type().shape(),
+                ctx.getInputTypeOrFail(0).tensor_type().shape(),
+                ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
 

@@ -97,11 +97,15 @@ void LoopInferenceFunction(InferenceContext& ctx) {
   // across iterations so don't propagate it to the outputs and don't pass it
   // into the subgraph inferencing
   for (size_t i = 2; i < num_inputs; ++i) {
+    if (ctx.getInputType(i) == nullptr) {
+      subgraph_input_types.push_back(nullptr);
+      continue;
+    }
     propagateElemTypeFromInputToOutput(ctx, i, i - 2);
 
     // copy so we can remove the shape before passing to the subgraph
     // inferencing
-    temporary_type_protos.push_back(*ctx.getInputType(i));
+    temporary_type_protos.push_back(ctx.getInputTypeOrFail(i));
     auto& input_type = temporary_type_protos.back();
 
     ClearShape(input_type);
@@ -191,7 +195,7 @@ void LoopInferenceFunction(InferenceContext& ctx) {
   }
 }
 
-int handle_negative_axis_validate(const std::string& attrib, int axis, int rank) {
+int handle_negative_axis_validate(std::string_view attrib, int axis, int rank) {
   if (-rank > axis || axis >= rank) {
     fail_shape_inference(attrib, " axis value ", axis, " is invalid for a tensor of rank ", rank);
   }
