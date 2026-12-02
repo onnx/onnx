@@ -2929,6 +2929,145 @@ class TestVersionConverter:
         assert converted_model.graph.node[0].attribute[0].i == 2
         assert converted_model.opset_import[0].version == 12
 
+    @staticmethod
+    def _axis_graph(
+        op_type: str, axis: int, shape: tuple[int, ...] | None
+    ) -> GraphProto:
+        """Build a graph with one `op_type` node that reads `axis` from input X.
+
+        With `shape=None`, X is produced by a Squeeze without axes on an input
+        with symbolic dimensions, so the rank of X is unknown to the converter.
+        """
+        nodes = []
+        inputs = []
+        output_shape = shape
+        if shape is None:
+            output_shape = ("a", "b")
+            nodes.append(helper.make_node("Squeeze", ["X0"], ["X"]))
+            inputs.append(
+                helper.make_tensor_value_info("X0", TensorProto.FLOAT, ("a", "b"))
+            )
+        else:
+            inputs.append(helper.make_tensor_value_info("X", TensorProto.FLOAT, shape))
+        if op_type == "Scatter":
+            nodes.append(helper.make_node(op_type, ["X", "I", "U"], ["Y"], axis=axis))
+            inputs += [
+                helper.make_tensor_value_info("I", TensorProto.INT64, (1, 2)),
+                helper.make_tensor_value_info("U", TensorProto.FLOAT, (1, 2)),
+            ]
+        else:
+            nodes.append(helper.make_node(op_type, ["X"], ["Y"], axis=axis))
+        return helper.make_graph(
+            nodes,
+            f"test_{op_type.lower()}_axis",
+            inputs,
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, output_shape)],
+        )
+
+    _AXIS_ADAPTERS = (
+        ("Softmax", 12, 13),
+        ("LogSoftmax", 12, 13),
+        ("Hardmax", 12, 13),
+        ("Softmax", 13, 12),
+        ("LogSoftmax", 13, 12),
+        ("Scatter", 10, 11),
+    )
+
+    @pytest.mark.parametrize("op_type, from_opset, to_opset", _AXIS_ADAPTERS)
+    @pytest.mark.parametrize("axis_kind", ["2**32+1", "-(2**32)+1", "rank", "-rank-1"])
+    def test_axis_adapters_reject_out_of_range_axis(
+        self, op_type: str, from_opset: int, to_opset: int, axis_kind: str
+    ) -> None:
+        shape = (2, 3) if op_type == "Scatter" else (1, 2, 3)
+        rank = len(shape)
+        axis = {
+            # Both of these narrow to the valid axis 1 as a 32-bit int.
+            "2**32+1": 2**32 + 1,
+            "-(2**32)+1": -(2**32) + 1,
+            "rank": rank,
+            "-rank-1": -rank - 1,
+        }[axis_kind]
+        graph = self._axis_graph(op_type, axis, shape)
+        with pytest.raises(RuntimeError, match="'axis' must be in"):
+            self._converted(graph, helper.make_operatorsetid("", from_opset), to_opset)
+
+    @pytest.mark.parametrize("op_type, from_opset, to_opset", _AXIS_ADAPTERS)
+    @pytest.mark.parametrize("axis", [2**32 + 1, -(2**32) + 1, 2**31])
+    def test_axis_adapters_reject_out_of_int_range_axis_with_unknown_rank(
+        self, op_type: str, from_opset: int, to_opset: int, axis: int
+    ) -> None:
+        graph = self._axis_graph(op_type, axis, None)
+        with pytest.raises(RuntimeError, match="'axis' is out of range"):
+            self._converted(graph, helper.make_operatorsetid("", from_opset), to_opset)
+
+    @pytest.mark.parametrize(
+        "op_type, from_opset, to_opset, expected",
+        [
+            ("Softmax", 12, 13, [("Flatten", 1), ("Softmax", -1)]),
+            ("LogSoftmax", 12, 13, [("Flatten", 1), ("LogSoftmax", -1)]),
+            ("Hardmax", 12, 13, [("Flatten", 1), ("Hardmax", -1)]),
+            ("Softmax", 13, 12, [("Softmax", 1)]),
+            ("LogSoftmax", 13, 12, [("LogSoftmax", 1)]),
+            ("Scatter", 10, 11, [("ScatterElements", 1)]),
+        ],
+    )
+    def test_axis_adapters_keep_valid_axis_with_unknown_rank(
+        self,
+        op_type: str,
+        from_opset: int,
+        to_opset: int,
+        expected: list[tuple[str, int]],
+    ) -> None:
+        graph = self._axis_graph(op_type, 1, None)
+        converted = self._converted(
+            graph, helper.make_operatorsetid("", from_opset), to_opset
+        )
+        axes = [
+            (n.op_type, a.i)
+            for n in converted.graph.node
+            for a in n.attribute
+            if a.name == "axis"
+        ]
+        assert axes == expected
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize(
+        "axis, flatten_axis",
+        [(-3, 0), (-2, 1), (-1, None), (0, 0), (1, 1), (2, None)],
+    )
+    def test_softmax_12_13_valid_axis(
+        self, op_type: str, axis: int, flatten_axis: int | None
+    ) -> None:
+        graph = self._axis_graph(op_type, axis, (1, 2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 12), 13)
+        ops = [n.op_type for n in converted.graph.node]
+        if flatten_axis is None:
+            assert ops == [op_type]
+            assert converted.graph.node[0].attribute[0].i == -1
+        else:
+            assert ops == ["Shape", "Flatten", op_type, "Reshape"]
+            assert converted.graph.node[1].attribute[0].i == flatten_axis
+            assert converted.graph.node[2].attribute[0].i == -1
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax"])
+    @pytest.mark.parametrize(
+        "axis, expected", [(-3, 0), (-2, 1), (-1, 2), (0, 0), (1, 1), (2, 2)]
+    )
+    def test_softmax_13_12_valid_axis(
+        self, op_type: str, axis: int, expected: int
+    ) -> None:
+        graph = self._axis_graph(op_type, axis, (1, 2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        assert [n.op_type for n in converted.graph.node] == [op_type]
+        assert converted.graph.node[0].attribute[0].i == expected
+
+    @pytest.mark.parametrize("axis", [-2, -1, 0, 1])
+    def test_scatter_10_11_valid_axis(self, axis: int) -> None:
+        graph = self._axis_graph("Scatter", axis, (2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 10), 11)
+        assert [n.op_type for n in converted.graph.node] == ["ScatterElements"]
+        assert converted.graph.node[0].attribute[0].i == axis
+
     @pytest.mark.parametrize(
         "op_type, from_opset, to_opset",
         [("ReduceSum", 13, 12), ("ReduceMean", 18, 17), ("ReduceMax", 18, 13)],
