@@ -1104,7 +1104,16 @@ struct FunctionAttribute {
 };
 using FunctionAttributes = std::unordered_map<std::string, FunctionAttribute>;
 
+// Points to a local of check_function only while a FunctionAttributesScope created
+// there is alive: the scope restores the previous value when it is destroyed,
+// including during stack unwinding when a check fails, so the pointer never
+// outlives the attributes it points to.
 thread_local FunctionAttributes* current_function_attributes = nullptr;
+
+// True while the default value of a function attribute is checked. References
+// nested in a default are never bound: function expansion and the inliner
+// substitute the default as it is, without resolving references inside it.
+thread_local bool checking_function_default = false;
 
 class FunctionAttributesScope final {
  public:
@@ -1120,6 +1129,25 @@ class FunctionAttributesScope final {
  private:
   // Initialized before the constructor body replaces current_function_attributes.
   FunctionAttributes* previous_ = current_function_attributes;
+};
+
+// Scope for checking a function attribute's default value: no function
+// attributes are in scope, and references inside the default are rejected.
+class FunctionDefaultScope final {
+ public:
+  FunctionDefaultScope() {
+    checking_function_default = true;
+  }
+  ~FunctionDefaultScope() {
+    checking_function_default = previous_;
+  }
+  FunctionDefaultScope(const FunctionDefaultScope&) = delete;
+  FunctionDefaultScope& operator=(const FunctionDefaultScope&) = delete;
+
+ private:
+  FunctionAttributesScope no_function_attributes_{nullptr};
+  // Initialized before the constructor body sets checking_function_default.
+  bool previous_ = checking_function_default;
 };
 
 } // namespace
@@ -1185,10 +1213,10 @@ static void check_function_attribute_reference(
   // substituted, so it may capture only the values visible there, including values
   // of enclosing subgraphs. Other defaults do not depend on the scope; check them once.
   // The default is checked before the types are compared, so a malformed default is
-  // reported as such. References inside a graph default are not resolved.
+  // reported as such. References inside a graph default are rejected.
   const bool is_graph = default_attr.has_g() || default_attr.graphs_size() > 0;
   if (is_graph || !function_attr.default_checked) {
-    FunctionAttributesScope no_function_attributes(nullptr);
+    FunctionDefaultScope default_scope;
     check_attribute(default_attr, ctx, lex_ctx);
     function_attr.default_checked = true;
   }
@@ -1273,6 +1301,14 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
     fail_check("Attribute (name: ", attr.name(), ") should refer to attribute in parent node.");
   }
 
+  if (is_reference && checking_function_default) {
+    fail_check(
+        "Attribute (name: ",
+        attr.name(),
+        ") in the default value of a function attribute must not refer to function attribute '",
+        attr.ref_attr_name(),
+        "'.");
+  }
   if (is_reference && current_function_attributes != nullptr) {
     check_function_attribute_reference(attr, *current_function_attributes, ctx, lex_ctx);
   }
@@ -1881,7 +1917,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
   // substituted, so check them for well-formedness with only the function inputs
   // in scope; with node outputs in scope, a graph default reusing one of those
   // names internally would be rejected by the SSA check.
-  FunctionAttributesScope no_function_attributes(nullptr);
+  FunctionDefaultScope default_scope;
   for (const auto& attr : function.attribute_proto()) {
     if (!attributes.at(attr.name()).referenced) {
       check_attribute(attr, ctx_copy, input_lex_ctx);

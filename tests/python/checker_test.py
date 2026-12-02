@@ -455,6 +455,62 @@ class TestChecker:
         model.functions[0].CopyFrom(function)
         checker.check_model(model)
 
+    @pytest.mark.parametrize("referenced", [False, True])
+    @pytest.mark.parametrize("ref_attr_name", ["missing", "alpha"])
+    def test_check_function_graph_default_must_not_contain_references(
+        self, ref_attr_name: str, referenced: bool
+    ) -> None:
+        """References nested in a default are never bound when the default is
+        substituted, so they are rejected, whether or not they name a declared
+        attribute and whether or not a node refers to the default.
+        """
+        leaky_relu = helper.make_node("LeakyRelu", ["x"], ["branch_y"])
+        leaky_relu.attribute.append(
+            helper.make_attribute_ref(
+                "alpha", onnx.AttributeProto.FLOAT, ref_attr_name=ref_attr_name
+            )
+        )
+        default_graph = helper.make_graph(
+            [leaky_relu],
+            "branch",
+            [],
+            [helper.make_tensor_value_info("branch_y", TensorProto.FLOAT, [1])],
+        )
+        if referenced:
+            else_graph = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["else_y"])],
+                "else_graph",
+                [],
+                [helper.make_tensor_value_info("else_y", TensorProto.FLOAT, [1])],
+            )
+            node = helper.make_node("If", ["cond"], ["y"])
+            node.attribute.extend(
+                [
+                    helper.make_attribute_ref(
+                        "then_branch", onnx.AttributeProto.GRAPH, ref_attr_name="branch"
+                    ),
+                    helper.make_attribute("else_branch", else_graph),
+                ]
+            )
+        else:
+            node = helper.make_node("Identity", ["x"], ["y"])
+        function = helper.make_function(
+            "local",
+            "f",
+            ["cond", "x"],
+            ["y"],
+            [node],
+            [helper.make_opsetid("", 21)],
+            attribute_protos=[
+                helper.make_attribute("alpha", 0.5),
+                helper.make_attribute("branch", default_graph),
+            ],
+        )
+        with pytest.raises(
+            checker.ValidationError, match="must not refer to function attribute"
+        ):
+            checker.check_function(function)
+
     def test_check_function_empty_ref_attr_name_is_not_a_reference(self) -> None:
         """As in the IR spec, only a nonempty ref_attr_name makes a reference."""
         # An implicit zero with an explicitly empty ref_attr_name.
