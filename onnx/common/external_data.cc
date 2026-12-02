@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "onnx/checker.h"
@@ -225,13 +226,9 @@ std::string sha1_file(int file_descriptor, const std::string& tensor_name) {
 }
 
 // Size and modification time identify an unchanged file for the checksum cache.
-struct ExternalDataFileStamp {
-  std::uintmax_t size = 0;
-  int64_t modified = 0;
-  bool operator==(const ExternalDataFileStamp& other) const {
-    return size == other.size && modified == other.modified;
-  }
-};
+// A std::pair rather than a struct in this anonymous namespace: Impl stores it,
+// and GCC rejects that in unity builds (-Wsubobject-linkage).
+using ExternalDataFileStamp = std::pair<std::uintmax_t, int64_t>;
 
 ExternalDataFileStamp external_data_file_stamp(int file_descriptor, const std::string& tensor_name) {
 #ifdef _WIN32
@@ -814,7 +811,7 @@ std::uintmax_t ExternalDataContext::file_size_and_verify_checksum(
     const std::string& checksum) const {
   ScopedFd data_fd(checked_file_descriptor(open(location, tensor_name, true), tensor_name));
   verify_checksum(data_fd.get(), location, tensor_name, checksum);
-  return external_data_file_stamp(data_fd.get(), tensor_name).size;
+  return external_data_file_stamp(data_fd.get(), tensor_name).first;
 }
 
 void ExternalDataContext::verify_checksum(
