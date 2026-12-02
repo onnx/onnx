@@ -93,6 +93,15 @@ struct InferenceContext {
   virtual const AttributeProto* getAttribute(const std::string& name) const = 0;
   virtual size_t getNumInputs() const = 0;
   virtual const TypeProto* getInputType(size_t index) const = 0;
+  // Returns the type of input index, failing inference if it is unknown. Prefer this
+  // to dereferencing getInputType(index), which is null for inputs of unknown type.
+  const TypeProto& getInputTypeOrFail(size_t index) const {
+    const auto* input_type = getInputType(index);
+    if (input_type == nullptr) {
+      fail_type_inference("Input ", index, " expected to have type but instead is null");
+    }
+    return *input_type;
+  }
   virtual bool hasInput(size_t index) const {
     // The default implementation below is used for backward-compatibility
     // for implementations of InferenceContext that don't provide an explicit
@@ -144,6 +153,15 @@ struct DataPropagationContext {
   virtual const AttributeProto* getAttribute(const std::string& name) const = 0;
   virtual size_t getNumInputs() const = 0;
   virtual const TypeProto* getInputType(size_t index) const = 0;
+  // Returns the type of input index, failing inference if it is unknown. Prefer this
+  // to dereferencing getInputType(index), which is null for inputs of unknown type.
+  const TypeProto& getInputTypeOrFail(size_t index) const {
+    const auto* input_type = getInputType(index);
+    if (input_type == nullptr) {
+      fail_type_inference("Input ", index, " expected to have type but instead is null");
+    }
+    return *input_type;
+  }
   virtual size_t getNumOutputs() const = 0;
   virtual const TypeProto* getOutputType(size_t index) const = 0;
   virtual ~DataPropagationContext() = default;
@@ -599,10 +617,13 @@ inline void propagateElemTypeFromAttributeToOutput(
         "Attribute ", attributeName, " should be of integer type and specify a type in ", ctx.getDisplayName(), ".");
   }
   auto attr_value = attr_proto->i();
-  auto elem_type = static_cast<TensorProto_DataType>(attr_value);
-  if (!TensorProto_DataType_IsValid(elem_type)) {
+  // Check the range before narrowing, so a large value cannot wrap around to a
+  // different, valid data type.
+  if (attr_value < std::numeric_limits<int32_t>::min() || attr_value > std::numeric_limits<int32_t>::max() ||
+      !TensorProto_DataType_IsValid(static_cast<int32_t>(attr_value))) {
     fail_type_inference("Attribute ", attributeName, " does not specify a valid type in ", ctx.getDisplayName(), ".");
   }
+  auto elem_type = static_cast<TensorProto_DataType>(attr_value);
   updateOutputElemType(ctx, outputIndex, elem_type, expected_type);
 }
 
