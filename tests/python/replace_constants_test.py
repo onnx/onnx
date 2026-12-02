@@ -223,3 +223,50 @@ def test_range_ignores_fill_even_for_integer_constants():
     )
     onnx.checker.check_model(result)
     assert all(node.op_type != "ConstantOfShape" for node in result.graph.node)
+
+
+@pytest.mark.parametrize("use_range", [False, True])
+def test_generated_subgraph_names_do_not_shadow_outer_values(use_range):
+    model = _nested_function_model()
+    function = model.functions[0]
+    # The body does not capture these names, but reusing them still violates SSA.
+    function.node.insert(
+        0,
+        helper.make_node(
+            "Constant",
+            [],
+            ["value__SHAPE"],
+            value=numpy_helper.from_array(np.array([7], dtype=np.int64)),
+        ),
+    )
+    function.node.insert(
+        0,
+        helper.make_node(
+            "Constant",
+            [],
+            ["zero"],
+            value=numpy_helper.from_array(np.array(0, dtype=np.int64)),
+        ),
+    )
+    owner = next(node for node in function.node if node.op_type == "If")
+    for attr in owner.attribute:
+        del attr.g.node[:]
+        attr.g.node.append(
+            helper.make_node(
+                "Constant",
+                [],
+                ["value"],
+                value=numpy_helper.from_array(np.zeros(129, dtype=np.float32)),
+            )
+        )
+    onnx.checker.check_model(model)
+    result = replace_initializer_by_constant_of_shape(
+        model, use_range=use_range, value_constant_of_shape=1
+    )
+    onnx.checker.check_model(result)
+    expected = (
+        np.arange(129, dtype=np.float32) / 129
+        if use_range
+        else np.ones(129, dtype=np.float32)
+    )
+    assert_array_equal(ReferenceEvaluator(result).run(None, {})[0], expected)

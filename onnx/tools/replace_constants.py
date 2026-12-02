@@ -112,6 +112,7 @@ def _replace_constant(
 
 def _replace_constant_of_shape_with_range(
     onx: GraphProto | FunctionProto,
+    names: set[str] | None = None,
 ) -> GraphProto | FunctionProto:
     """Replaces all *ConstantOfShape* by node *Range* to avoid constant tensors.
 
@@ -123,7 +124,7 @@ def _replace_constant_of_shape_with_range(
     else:
         raise TypeError(f"Not implemented for type {type(onx)}.")
 
-    existing_names = _value_names(onx)
+    existing_names = _value_names(onx) if names is None else names
 
     def _find_name(prefix):
         return _unique_name(prefix, existing_names)
@@ -269,8 +270,27 @@ def replace_initializer_by_constant_of_shape(
             f"Expected a ModelProto, GraphProto or FunctionProto, got {type(onx)}."
         )
 
+    return _replace_graph(
+        onx,
+        threshold,
+        ir_version,
+        use_range,
+        value_constant_of_shape,
+        _value_names(onx),
+    )
+
+
+def _replace_graph(
+    onx: GraphProto | FunctionProto,
+    threshold: int,
+    ir_version: int | None,
+    use_range: bool,
+    value_constant_of_shape: float,
+    names: set[str],
+) -> GraphProto | FunctionProto:
+    # Share reserved names throughout a graph tree so generated values cannot
+    # shadow outer-scope values, even ones the original body does not capture.
     result = copy.deepcopy(onx)
-    names = _value_names(onx)
     new_nodes: list[NodeProto] = []
     # Range replacement does not use a fill value. Use a representable placeholder
     # so ignored values such as infinity do not fail an integer conversion.
@@ -321,23 +341,25 @@ def replace_initializer_by_constant_of_shape(
         for attr in node.attribute:
             if attr.type == AttributeProto.GRAPH:
                 attr.g.CopyFrom(
-                    replace_initializer_by_constant_of_shape(
+                    _replace_graph(
                         attr.g,
                         threshold,
                         ir_version,
                         use_range,
                         value_constant_of_shape,
+                        names,
                     )
                 )
             elif attr.type == AttributeProto.GRAPHS:
                 for graph in attr.graphs:
                     graph.CopyFrom(
-                        replace_initializer_by_constant_of_shape(
+                        _replace_graph(
                             graph,
                             threshold,
                             ir_version,
                             use_range,
                             value_constant_of_shape,
+                            names,
                         )
                     )
         if node.domain in ("", "ai.onnx") and node.op_type == "Constant":
@@ -347,5 +369,5 @@ def replace_initializer_by_constant_of_shape(
     del result.node[:]
     result.node.extend(new_nodes)
     if use_range:
-        return _replace_constant_of_shape_with_range(result)
+        return _replace_constant_of_shape_with_range(result, names)
     return _replace_constant_of_shape_value(result, value_constant_of_shape)
