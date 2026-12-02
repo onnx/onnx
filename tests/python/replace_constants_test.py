@@ -1,0 +1,225 @@
+# Copyright (c) ONNX Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pytest
+from numpy.testing import assert_array_equal
+
+import onnx
+from onnx import TensorProto, helper, numpy_helper
+from onnx.reference import ReferenceEvaluator
+from onnx.tools.replace_constants import replace_initializer_by_constant_of_shape
+
+
+def _model(dtype=np.float32):
+    value = np.zeros(129, dtype=dtype)
+    init = numpy_helper.from_array(value, name="A")
+    constant = helper.make_node(
+        "Constant", [], ["B"], name="constant", value=numpy_helper.from_array(value)
+    )
+    constant.doc_string = "Keep this node documentation."
+    helper.set_metadata_props(constant, {"source": "constant"})
+    existing = helper.make_node("ConstantOfShape", ["shape"], ["C"], name="existing")
+    existing.doc_string = "Keep the existing node too."
+    helper.set_metadata_props(existing, {"source": "existing"})
+    graph = helper.make_graph(
+        [constant, existing],
+        "mixed",
+        [],
+        [
+            helper.make_tensor_value_info("A", init.data_type, [129]),
+            helper.make_tensor_value_info("B", init.data_type, [129]),
+            helper.make_tensor_value_info("C", TensorProto.FLOAT, [129]),
+        ],
+        [init, numpy_helper.from_array(np.array([129], dtype=np.int64), name="shape")],
+        doc_string="Graph documentation",
+        value_info=[helper.make_tensor_value_info("shape", TensorProto.INT64, [1])],
+    )
+    helper.set_metadata_props(graph, {"source": "graph"})
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 23)])
+    helper.set_metadata_props(model, {"source": "model"})
+    return model
+
+
+@pytest.mark.parametrize("fill", [0, 0.25, 0.5, 1])
+@pytest.mark.parametrize(
+    "dtype", [np.float32, np.float64, np.int32, np.int64, np.bool_]
+)
+def test_fill_is_consistent_across_constant_sources(fill, dtype):
+    model = _model(dtype)
+    original = model.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        model, value_constant_of_shape=fill
+    )
+    onnx.checker.check_model(result)
+    outputs = ReferenceEvaluator(result).run(None, {})
+    for value, expected_dtype in zip(outputs, [dtype, dtype, np.float32], strict=True):
+        assert_array_equal(value, np.full(129, fill, dtype=expected_dtype), strict=True)
+    assert model.SerializeToString() == original
+
+
+def test_repeated_fill_one_and_metadata_preservation():
+    model = _model()
+    first = replace_initializer_by_constant_of_shape(
+        model, value_constant_of_shape=0.25
+    )
+    result = replace_initializer_by_constant_of_shape(first, value_constant_of_shape=1)
+    onnx.checker.check_model(result)
+    for output in ReferenceEvaluator(result).run(None, {}):
+        assert_array_equal(output, np.ones(129, dtype=np.float32))
+    assert result.metadata_props == model.metadata_props
+    assert result.graph.metadata_props == model.graph.metadata_props
+    assert result.graph.doc_string == model.graph.doc_string
+    assert result.graph.value_info == model.graph.value_info
+    for original in model.graph.node:
+        node = next(node for node in result.graph.node if node.name == original.name)
+        assert node.doc_string == original.doc_string
+        assert node.metadata_props == original.metadata_props
+
+
+def _nested_function_model():
+    branch = helper.make_graph(
+        [helper.make_node("ConstantOfShape", ["shape"], ["value"])],
+        "branch",
+        [],
+        [helper.make_tensor_value_info("value", TensorProto.FLOAT, [129])],
+        doc_string="branch documentation",
+    )
+    node = helper.make_node(
+        "If",
+        ["condition"],
+        ["result"],
+        then_branch=branch,
+        else_branch=branch,
+        name="choose",
+    )
+    node.doc_string = "Nested control flow"
+    function = helper.make_function(
+        "local",
+        "Fill",
+        ["shape", "condition"],
+        ["result"],
+        [node],
+        [helper.make_opsetid("", 23)],
+        attributes=["unused"],
+        attribute_protos=[helper.make_attribute("defaulted", 2.0)],
+        doc_string="Function documentation",
+    )
+    helper.set_metadata_props(function, {"source": "function"})
+    function.value_info.append(
+        helper.make_tensor_value_info("shape", TensorProto.INT64, [1])
+    )
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(
+                    "Fill", ["shape", "condition"], ["Y"], domain="local", unused=3.0
+                )
+            ],
+            "nested",
+            [],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [129])],
+            [
+                numpy_helper.from_array(np.array([129], dtype=np.int64), name="shape"),
+                numpy_helper.from_array(np.array(True), name="condition"),
+            ],
+        ),
+        functions=[function],
+        opset_imports=[helper.make_opsetid("", 23), helper.make_opsetid("local", 1)],
+    )
+
+
+@pytest.mark.parametrize("use_range", [False, True])
+def test_recurse_inside_local_functions_and_preserve_declarations(use_range):
+    model = _nested_function_model()
+    original = model.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        model, use_range=use_range, value_constant_of_shape=1
+    )
+    onnx.checker.check_model(result)
+    expected = (
+        np.arange(129, dtype=np.float32) / 129
+        if use_range
+        else np.ones(129, dtype=np.float32)
+    )
+    assert_array_equal(ReferenceEvaluator(result).run(None, {})[0], expected)
+    function = result.functions[0]
+    for field in (
+        "attribute",
+        "attribute_proto",
+        "doc_string",
+        "value_info",
+        "metadata_props",
+    ):
+        assert getattr(function, field) == getattr(model.functions[0], field)
+    owner = next(node for node in function.node if node.op_type == "If")
+    assert owner.name == "choose"
+    assert owner.doc_string == "Nested control flow"
+    for attr in owner.attribute:
+        assert attr.g.doc_string == "branch documentation"
+        assert any(
+            node.op_type == ("Range" if use_range else "ConstantOfShape")
+            for node in attr.g.node
+        )
+    assert model.SerializeToString() == original
+
+
+@pytest.mark.parametrize("op_type", ["Constant", "ConstantOfShape"])
+@pytest.mark.parametrize("use_range", [False, True])
+def test_custom_operator_identity_and_graph_lists(op_type, use_range):
+    branch = _model().graph
+    node = helper.make_node(
+        op_type, [], [], domain="custom", branches=[branch, branch], name="custom_node"
+    )
+    node.overload = "variant"
+    node.doc_string = "Custom operator"
+    helper.set_metadata_props(node, {"source": "custom"})
+    graph = helper.make_graph([node], "custom_graph", [], [])
+    result = replace_initializer_by_constant_of_shape(
+        graph, use_range=use_range, value_constant_of_shape=1
+    )
+    transformed = next(node for node in result.node if node.domain == "custom")
+    expected = copy.deepcopy(node)
+    del expected.attribute[:]
+    actual = copy.deepcopy(transformed)
+    del actual.attribute[:]
+    assert actual == expected
+    for branch in transformed.attribute[0].graphs:
+        assert branch.doc_string == "Graph documentation"
+        if use_range:
+            assert all(node.op_type != "ConstantOfShape" for node in branch.node)
+        else:
+            for node in branch.node:
+                if node.op_type == "ConstantOfShape":
+                    assert numpy_helper.to_array(node.attribute[0].t).item() == 1
+
+
+def test_shape_names_do_not_collide_with_existing_values():
+    model = _model()
+    model.graph.initializer.append(
+        numpy_helper.from_array(np.array([5], dtype=np.int64), name="A__SHAPE")
+    )
+    model.graph.node.insert(
+        0,
+        helper.make_node(
+            "Constant",
+            [],
+            ["B__SHAPE"],
+            value=numpy_helper.from_array(np.array([7], dtype=np.int64)),
+        ),
+    )
+    result = replace_initializer_by_constant_of_shape(model, value_constant_of_shape=1)
+    onnx.checker.check_model(result)
+    for output in ReferenceEvaluator(result).run(None, {}):
+        assert_array_equal(output, np.ones(129, dtype=np.float32))
+
+
+def test_range_ignores_fill_even_for_integer_constants():
+    result = replace_initializer_by_constant_of_shape(
+        _model(np.int32), use_range=True, value_constant_of_shape=float("inf")
+    )
+    onnx.checker.check_model(result)
+    assert all(node.op_type != "ConstantOfShape" for node in result.graph.node)
