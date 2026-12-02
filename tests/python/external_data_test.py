@@ -3044,7 +3044,9 @@ class TestNoDescriptorLeak:
 
         gc.collect()
         run = partial(
-            save_external_data if operation == "save" else load_external_data_for_tensor,
+            save_external_data
+            if operation == "save"
+            else load_external_data_for_tensor,
             tensor,
             str(tmp_path),
         )
