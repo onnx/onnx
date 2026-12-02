@@ -634,6 +634,34 @@ class TestReferenceEvaluator:
         (Y,) = ReferenceEvaluator(model).run(None, {"X": X, "W": W, "R": R})
         np.testing.assert_allclose(Y, expected, rtol=1e-5, atol=1e-6)
 
+    def test_rnn_thresholded_relu_at_threshold(self) -> None:
+        # The recurrent operators define ThresholdedRelu as
+        # "x if x >= alpha else 0", so an input equal to alpha passes through.
+        node = make_node(
+            "RNN",
+            ["X", "W", "R"],
+            ["Y"],
+            hidden_size=1,
+            activations=["ThresholdedRelu"],
+            activation_alpha=[1.0],
+        )
+        graph = make_graph(
+            [node],
+            "rnn_thresholded_relu",
+            [
+                make_tensor_value_info("X", TensorProto.FLOAT, None),
+                make_tensor_value_info("W", TensorProto.FLOAT, None),
+                make_tensor_value_info("R", TensorProto.FLOAT, None),
+            ],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        X = np.array([[[0.5]], [[1.0]], [[2.0]]], dtype=np.float32)
+        W = np.ones((1, 1, 1), dtype=np.float32)
+        R = np.zeros((1, 1, 1), dtype=np.float32)
+        (Y,) = ReferenceEvaluator(model).run(None, {"X": X, "W": W, "R": R})
+        np.testing.assert_array_equal(Y.ravel(), [0.0, 1.0, 2.0])
+
     @pytest.mark.parametrize(
         "np_dtype,tensor_dtype",
         [

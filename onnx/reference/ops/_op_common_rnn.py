@@ -33,7 +33,9 @@ def _leaky_relu(x, alpha, beta):  # noqa: ARG001
 
 
 def _thresholded_relu(x, alpha, beta):  # noqa: ARG001
-    return np.where(x > alpha, x, 0)
+    # The RNN/GRU/LSTM spec defines this as "x if x >= alpha else 0", which
+    # differs from the standalone ThresholdedRelu operator (x > alpha).
+    return np.where(x >= alpha, x, 0)
 
 
 def _scaled_tanh(x, alpha, beta):
