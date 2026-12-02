@@ -7,7 +7,6 @@ import os
 import re
 import uuid
 import warnings
-from contextlib import ExitStack
 from itertools import chain, groupby
 from typing import IO, TYPE_CHECKING
 
@@ -472,6 +471,74 @@ def remove_external_data_field(tensor: TensorProto, field_key: str) -> None:
             del tensor.external_data[i]
 
 
+def _external_data_destination(location: str) -> str:
+    """Return the file a location names, as the native opener resolves it.
+
+    The opener normalizes locations lexically, so aliases such as 'weights.bin'
+    and './weights.bin' name one file and must be written as one group. Like
+    the opener, this does not fold case: locations that differ only in case
+    stay separate groups, and exclusive creation rejects them where the file
+    system treats them as one file.
+    """
+    return os.path.normpath(location)
+
+
+def _write_new_external_data_files(
+    tensors_to_write: list[TensorProto],
+    infos: dict[int, ExternalDataInfo],
+    destinations: dict[int, str],
+    filepath: str,
+) -> None:
+    """Write tensors to sidecars that this call creates exclusively.
+
+    Every destination is created before any tensor data is written, so a
+    collision with an existing file fails the save without writing tensor data.
+    Each descriptor is closed before the next one is opened, so a model with
+    one sidecar per tensor does not hold one descriptor per sidecar. The
+    tensors' metadata changes only after every write and close has succeeded.
+    """
+    groups = [
+        list(tensor_group)
+        for _, tensor_group in groupby(
+            tensors_to_write, key=lambda tensor: destinations[id(tensor)]
+        )
+    ]
+    created = []
+    for tensors in groups:
+        with _open_external_data_file_for_write(
+            filepath, infos[id(tensors[0])].location, tensors[0].name, create_new=True
+        ) as data_file:
+            created.append(os.fstat(data_file.fileno()))
+
+    staged: dict[int, TensorProto] = {}
+    for tensors, created_stat in zip(groups, created, strict=True):
+        location = infos[id(tensors[0])].location
+        with _open_external_data_file_for_write(
+            filepath, location, tensors[0].name
+        ) as data_file:
+            current_stat = os.fstat(data_file.fileno())
+            if (
+                not os.path.samestat(current_stat, created_stat)
+                or current_stat.st_size != 0
+            ):
+                raise onnx_checker.ValidationError(
+                    f"External data file {location!r} for tensor "
+                    f"{tensors[0].name!r} changed after this save created it."
+                )
+            for tensor in tensors:
+                metadata = TensorProto(
+                    name=tensor.name, data_location=TensorProto.EXTERNAL
+                )
+                metadata.external_data.extend(tensor.external_data)
+                _write_external_data_to_file(metadata, data_file, tensor.raw_data)
+                staged[id(tensor)] = metadata
+
+    for tensor in tensors_to_write:
+        del tensor.external_data[:]
+        tensor.external_data.extend(staged[id(tensor)].external_data)
+        tensor.ClearField("raw_data")
+
+
 def write_external_data_tensors(
     model: ModelProto, filepath: str, *, create_new: bool = False
 ) -> ModelProto:
@@ -503,34 +570,19 @@ def write_external_data_tensors(
     # offsets imply, regardless of their order in the graph; tensors without a
     # pre-assigned offset keep their relative order and are written last.
     infos = {id(tensor): ExternalDataInfo(tensor) for tensor in tensors_to_write}
+    destinations = {
+        id(tensor): _external_data_destination(infos[id(tensor)].location)
+        for tensor in tensors_to_write
+    }
     tensors_to_write.sort(
         key=lambda tensor: (
-            infos[id(tensor)].location,
+            destinations[id(tensor)],
             infos[id(tensor)].offset is None,
             infos[id(tensor)].offset or 0,
         )
     )
     if create_new:
-        opened_groups = []
-        with ExitStack() as stack:
-            for location, tensor_group in groupby(
-                tensors_to_write, key=lambda tensor: infos[id(tensor)].location
-            ):
-                tensors = list(tensor_group)
-                data_file = stack.enter_context(
-                    _open_external_data_file_for_write(
-                        filepath,
-                        location,
-                        tensors[0].name,
-                        create_new=True,
-                    )
-                )
-                opened_groups.append((tensors, data_file))
-            for tensors, data_file in opened_groups:
-                for tensor in tensors:
-                    _write_external_data_to_file(tensor, data_file, tensor.raw_data)
-        for tensor in tensors_to_write:
-            tensor.ClearField("raw_data")
+        _write_new_external_data_files(tensors_to_write, infos, destinations, filepath)
     else:
         for tensor in tensors_to_write:
             save_external_data(tensor, filepath)

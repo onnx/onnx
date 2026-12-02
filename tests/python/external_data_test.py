@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import pathlib
@@ -1975,6 +1976,84 @@ class TestSaveExternalDataAuthority:
         assert (tmp_path / "z.bin").read_bytes() == b"sentinel"
         assert first.HasField("raw_data")
         assert second.HasField("raw_data")
+
+    def test_save_groups_aliased_locations(self, tmp_path: Path) -> None:
+        first = from_array(np.array([1.0], dtype=np.float32), name="first")
+        second = from_array(np.array([2.0], dtype=np.float32), name="second")
+        set_external_data(first, "weights.bin")
+        set_external_data(second, "./weights.bin")
+        model = helper.make_model(
+            helper.make_graph([], "test", [], [], initializer=[first, second])
+        )
+
+        onnx.save_model(model, tmp_path / "model.onnx")
+
+        assert sorted(os.listdir(tmp_path)) == ["model.onnx", "weights.bin"]
+        loaded = onnx.load(tmp_path / "model.onnx")
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), [1.0])
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[1]), [2.0])
+
+    def test_save_opens_one_sidecar_at_a_time(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tensors = [
+            from_array(np.array([float(i)], dtype=np.float32), name=f"t{i}")
+            for i in range(4)
+        ]
+        model = helper.make_model(
+            helper.make_graph([], "test", [], [], initializer=tensors)
+        )
+        convert_model_to_external_data(
+            model, all_tensors_to_one_file=False, size_threshold=0
+        )
+        open_files = 0
+        most_open_files = 0
+        open_for_write = onnx.external_data_helper._open_external_data_file_for_write
+
+        @contextlib.contextmanager
+        def track_open(*args, **kwargs):
+            nonlocal open_files, most_open_files
+            with open_for_write(*args, **kwargs) as data_file:
+                open_files += 1
+                most_open_files = max(most_open_files, open_files)
+                try:
+                    yield data_file
+                finally:
+                    open_files -= 1
+
+        monkeypatch.setattr(
+            onnx.external_data_helper, "_open_external_data_file_for_write", track_open
+        )
+        onnx.save_model(model, tmp_path / "model.onnx")
+
+        assert most_open_files == 1
+        loaded = onnx.load(tmp_path / "model.onnx")
+        for i, tensor in enumerate(loaded.graph.initializer):
+            np.testing.assert_array_equal(to_array(tensor), [float(i)])
+
+    def test_failed_write_does_not_mutate_earlier_tensor(self, tmp_path: Path) -> None:
+        first = from_array(np.array([1.0], dtype=np.float32), name="first")
+        second = from_array(np.array([2.0], dtype=np.float32), name="second")
+        set_external_data(first, "a.bin")
+        # An offset far past the end of the new file fails while writing.
+        set_external_data(second, "z.bin", offset=2**30)
+        model = helper.make_model(
+            helper.make_graph([], "test", [], [], initializer=[first, second])
+        )
+        # make_graph copies the tensors, so inspect the model's own tensors.
+        saved_first, saved_second = model.graph.initializer
+        first_metadata = [
+            (entry.key, entry.value) for entry in saved_first.external_data
+        ]
+
+        with pytest.raises(checker.ValidationError, match="offset"):
+            onnx.save_model(model, tmp_path / "model.onnx")
+
+        assert [
+            (entry.key, entry.value) for entry in saved_first.external_data
+        ] == first_metadata
+        assert saved_first.HasField("raw_data")
+        assert saved_second.HasField("raw_data")
 
     def test_convert_does_not_use_working_directory_as_save_authority(
         self, tmp_path: Path, monkeypatch
