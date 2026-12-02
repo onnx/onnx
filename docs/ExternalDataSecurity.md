@@ -30,6 +30,10 @@ from a base-directory pathname.
 Locations must be non-empty relative paths, must name a file, and must not
 contain a parent-directory component after lexical normalization. Filenames
 containing two dots remain valid. Absolute and rooted paths are rejected before file access.
+Locations must not contain a NUL character, which would end the path a native
+open sees, or `:`, which Windows reads as a drive prefix (`C:data.bin`) or an
+NTFS alternate data stream (`data.bin:stream`). Both are rejected on every
+platform, since locations are relative POSIX paths.
 
 ### Layer 2: Pinned, Component-Relative Resolution
 
@@ -129,6 +133,28 @@ creating or truncating the model destination. Existing destinations are pinned b
 missing destinations are created exclusively after serialization. If another
 writer creates the destination in between, saving fails without overwriting it.
 Sidecar writes are not transactional and may already have occurred on failure.
+If writing the sidecars fails, the in-memory model is left unchanged: offsets
+and lengths are applied, and `raw_data` cleared, only after every sidecar has
+been written and closed.
+
+### Sidecar Truncation
+
+`save_model` and `write_external_data_tensors` replace the previous contents of
+each sidecar they write: within one save, a sidecar is truncated the first time
+it is opened, and later tensors of the same save append to it. Re-saving a model
+to the same path therefore does not grow its sidecar, and an unrelated file that
+happens to have the sidecar's name is replaced rather than appended to.
+Truncation happens through the descriptor returned by the directory context,
+after containment, link, and file-type validation, never by reopening a path.
+Files are told apart by `fstat()` identity, so two spellings of one location
+(`w.bin`, `./w.bin`) are truncated only once.
+
+A model loaded with `load_external_data=False` can still refer to data in a file
+the save would truncate. Before truncating anything, the save opens the files
+that tensors without loaded data refer to, and fails with a `ValidationError` if
+one of them is a file it would write. Load the external data first (for example
+with `load_external_data_for_model`) or save to a different location.
+`save_external_data`, the single-tensor primitive, never truncates; it appends.
 
 ### Metadata-Only Checking
 

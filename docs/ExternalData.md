@@ -50,6 +50,15 @@ onnx.save_model(onnx_model, "path/to/save/the/model.onnx", save_as_external_data
 # Then the onnx_model has converted raw data as external data and saved to specific directory
 ```
 
+Saving replaces the previous contents of every external data file it writes: the
+first tensor written to a file in a save truncates it, and later tensors of the
+same save are appended. Saving a model again to the same path produces the same
+files rather than appending to them. If the model still refers to data that is
+not loaded (for example, it was loaded with `load_external_data=False`) and that
+data is in a file the save would write, the save fails before changing any file;
+load the external data first with `load_external_data_for_model`, or save to a
+different location.
+
 ## onnx.checker for Models with External Data
 
 For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).

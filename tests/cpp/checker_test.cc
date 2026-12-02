@@ -207,6 +207,21 @@ TEST(CHECKER, OpenExternalDataTest) {
       ONNX_NAMESPACE::checker::open_external_data(
           dir_utf8, "../\xe3\x83\x86\xe3\x83\xb3\xe3\x82\xbd\xe3\x83\xab.bin", "t", true),
       ONNX_NAMESPACE::checker::ValidationError);
+  // ':' names an NTFS alternate data stream or a drive on Windows; it is rejected
+  // everywhere, before a write could create the file.
+  fs::create_directories(dir / "sub");
+  for (const char* location : {"w.bin:stream", "C:w.bin", "sub/a:b"}) {
+    for (bool read_only : {true, false}) {
+      try {
+        ONNX_NAMESPACE::checker::open_external_data(dir_utf8, location, "t", read_only);
+        ADD_FAILURE() << "Expected ValidationError for location " << location;
+      } catch (const ONNX_NAMESPACE::checker::ValidationError& error) {
+        EXPECT_EQ(error.code(), ONNX_NAMESPACE::checker::error_code::kExternalDataLocationInvalid) << location;
+      }
+    }
+  }
+  EXPECT_FALSE(fs::exists(dir / "w.bin"));
+  EXPECT_TRUE(fs::is_empty(dir / "sub"));
 
 #ifndef _WIN32
   // Symlink to outside directory

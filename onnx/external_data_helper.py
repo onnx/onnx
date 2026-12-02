@@ -41,6 +41,15 @@ def _open_external_data_fd(
     return context.open(location, tensor_name, read_only)
 
 
+def _fdopen(fd: int, mode: str) -> IO[bytes]:
+    """Wrap a descriptor in a file object, closing the descriptor if that fails."""
+    try:
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 # Security: 3-layer defense against malicious external_data entries (GHSA-538c-55jv-c5g9)
 #
 # Layer 1 (here) — Attribute whitelist: Only spec-defined keys are accepted.
@@ -179,7 +188,7 @@ def _read_external_data_bytes(
     fd = _open_external_data_fd(
         base_dir, info.location, tensor.name, True, context=context
     )
-    with os.fdopen(fd, "rb") as data_file:
+    with _fdopen(fd, "rb") as data_file:
         if info.checksum is not None:
             _verify_external_data_checksum(
                 data_file, info.location, info.checksum, tensor.name, context
@@ -328,7 +337,7 @@ def convert_model_to_external_data(
                        If false, convert only non-attribute tensors to external data
 
     Raise:
-        ValueError: If location is not a relative path.
+        ValueError: If location is not a relative path or contains ':'.
         FileExistsError: If a file already exists in location.
     """
     tensors = _get_initializer_tensors(model)
@@ -342,6 +351,10 @@ def convert_model_to_external_data(
                 raise ValueError(
                     "location must be a relative path that is relative to the model path."
                 )
+            if ":" in location:
+                # Same rule as the native location check: on Windows, ':' names a
+                # drive or an NTFS alternate data stream.
+                raise ValueError(f"location must not contain ':', got {location!r}.")
             if os.path.exists(location):
                 raise FileExistsError(f"External data file exists in {location}.")
             file_name = location
@@ -376,6 +389,11 @@ def convert_model_from_external_data(model: ModelProto) -> None:
 def save_external_data(tensor: TensorProto, base_path: str) -> None:
     """Writes tensor data to an external file according to information in the `external_data` field.
     The function checks the external is a valid name and located in folder `base_path`.
+
+    The data is appended to the file (or written at the tensor's ``offset``, which
+    must not lie before the end of the file). Unlike :func:`write_external_data_tensors`
+    and :func:`onnx.save_model`, which replace the previous contents of the files
+    they write, this low-level function never truncates the file.
 
     Arguments:
         tensor (TensorProto): Tensor object to be serialized
@@ -423,7 +441,7 @@ def _open_external_data_file_for_write(
     fd = _open_external_data_fd(
         base_path, location, tensor_name, False, context=context
     )
-    data_file = os.fdopen(fd, "r+b")
+    data_file = _fdopen(fd, "r+b")
     if truncate:
         try:
             data_file.seek(0)
@@ -457,11 +475,7 @@ class _ModelFileWriter:
 
     @staticmethod
     def _open_stream(fd: int) -> IO[bytes]:
-        try:
-            return os.fdopen(fd, "wb")
-        except BaseException:
-            os.close(fd)
-            raise
+        return _fdopen(fd, "wb")
 
     def write(self, serialized: bytes) -> None:
         if self._file is None:
@@ -488,6 +502,17 @@ def _write_external_data_to_file(
 ) -> None:
     """Append a byte buffer to an already validated external-data file."""
     info = ExternalDataInfo(tensor)
+    offset, length = _append_external_data(tensor.name, info, data_file, data)
+    _set_external_data(tensor, info.location, offset, length)
+
+
+def _append_external_data(
+    tensor_name: str, info: ExternalDataInfo, data_file: IO[bytes], data: bytes
+) -> tuple[int, int]:
+    """Append a byte buffer to an already validated external-data file.
+
+    Returns the offset and length of the written data; the tensor is not changed.
+    """
     data_file.seek(0, 2)
     if info.offset is not None:
         # A tensor is written at the end of the file, optionally bumped forward by
@@ -499,7 +524,7 @@ def _write_external_data_to_file(
         padding = info.offset - file_size
         if not 0 <= padding <= _MAX_EXTERNAL_DATA_PADDING:
             raise onnx_checker.ValidationError(
-                f"External data offset ({info.offset}) for tensor {tensor.name!r} "
+                f"External data offset ({info.offset}) for tensor {tensor_name!r} "
                 f"must be between the current file size ({file_size}) and "
                 f"{file_size + _MAX_EXTERNAL_DATA_PADDING}."
             )
@@ -509,7 +534,86 @@ def _write_external_data_to_file(
         data_file.seek(info.offset)
     offset = data_file.tell()
     data_file.write(data)
-    _set_external_data(tensor, info.location, offset, data_file.tell() - offset)
+    return offset, data_file.tell() - offset
+
+
+def _snapshot_tensor_data_locations(model: ModelProto) -> Callable[[], None]:
+    """Record where the in-memory tensors of a model store their data.
+
+    Returns a function that restores ``data_location`` and ``external_data`` of
+    those tensors, to undo :func:`convert_model_to_external_data` after a failed
+    save. Tensor data itself is not copied.
+    """
+    saved = [
+        (
+            tensor,
+            tensor.data_location if tensor.HasField("data_location") else None,
+            [(entry.key, entry.value) for entry in tensor.external_data],
+        )
+        for tensor in _get_all_tensors(model)
+        if tensor.HasField("raw_data")
+    ]
+
+    def restore() -> None:
+        for tensor, data_location, entries in saved:
+            if data_location is None:
+                tensor.ClearField("data_location")
+            else:
+                tensor.data_location = data_location
+            del tensor.external_data[:]
+            for key, value in entries:
+                entry = tensor.external_data.add()
+                entry.key = key
+                entry.value = value
+
+    return restore
+
+
+def _file_identity(data_file: IO[bytes]) -> tuple[int, int]:
+    file_stat = os.fstat(data_file.fileno())
+    return file_stat.st_dev, file_stat.st_ino
+
+
+def _unloaded_sidecar_files(
+    model: ModelProto, context: _ExternalDataContext
+) -> dict[tuple[int, int], str]:
+    """Identify the existing files that tensors without loaded data refer to.
+
+    Maps each file's identity to the name of one such tensor. A location that
+    cannot be opened (missing or invalid) maps to no file a save could write.
+    """
+    referenced: dict[tuple[int, int], str] = {}
+    locations: set[str] = set()
+    for tensor in _get_all_tensors(model):
+        if not uses_external_data(tensor) or tensor.HasField("raw_data"):
+            continue
+        location = next(
+            (entry.value for entry in tensor.external_data if entry.key == "location"),
+            "",
+        )
+        if location in locations:
+            continue
+        locations.add(location)
+        try:
+            fd = context.open(location, tensor.name, True)
+        except c_checker.ValidationError:
+            continue
+        with _fdopen(fd, "rb") as data_file:
+            referenced.setdefault(_file_identity(data_file), tensor.name)
+    return referenced
+
+
+def _check_sidecar_not_referenced(
+    data_file: IO[bytes], location: str, referenced: dict[tuple[int, int], str]
+) -> None:
+    tensor_name = referenced.get(_file_identity(data_file))
+    if tensor_name is not None:
+        raise onnx_checker.ValidationError(
+            f"Cannot save external data to {location!r}: the data of tensor "
+            f"{tensor_name!r} is not loaded and is stored in that file, which the "
+            "save would overwrite. Load the external data first, for example with "
+            "onnx.load_external_data_for_model(), or save to a different location."
+        )
 
 
 def _get_all_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
@@ -617,7 +721,19 @@ def _write_external_data_tensors(
     *,
     _context: _ExternalDataContext | None = None,
 ) -> ModelProto:
-    """Write a model's sidecars through one shared directory context."""
+    """Write a model's sidecars through one shared directory context.
+
+    One call is one save: each file it writes is truncated the first time the
+    call opens it, and later tensors of the same call append to it. Saving a
+    model again over the same files therefore replaces their contents instead of
+    appending to them. Files are told apart by identity, so two spellings of one
+    location share one truncation.
+
+    A tensor whose data is not loaded (external data without ``raw_data``) keeps
+    referring to its file. If that is a file the call would truncate, the call
+    fails before any file is changed. Tensors are updated only after all data
+    has been written, so a failed call leaves the model unchanged.
+    """
     # Writing to external data happens in 2 passes:
     # 1. Tensors with raw data which pass the necessary conditions (size threshold etc) are marked for serialization
     # 2. The raw data in these tensors is serialized to a file
@@ -640,13 +756,53 @@ def _write_external_data_tensors(
             infos[id(tensor)].offset or 0,
         )
     )
-    context = _context
-    if context is None and tensors_to_write:
-        context = _ExternalDataContext(filepath)
+    if not tensors_to_write:
+        return model
+    context = _context if _context is not None else _ExternalDataContext(filepath)
+    referenced = _unloaded_sidecar_files(model, context)
+    # Open every destination before truncating any of them, so that a file that
+    # holds data not loaded into the model fails the save before anything changes.
+    first_tensor_names: dict[str, str] = {}
     for tensor in tensors_to_write:
-        if not tensor.HasField("raw_data"):
-            raise onnx_checker.ValidationError("raw_data field doesn't exist.")
-        _write_external_data(tensor, filepath, tensor.raw_data, context=context)
-        tensor.ClearField("raw_data")
+        first_tensor_names.setdefault(infos[id(tensor)].location, tensor.name)
+    for location, tensor_name in first_tensor_names.items():
+        with _open_external_data_file_for_write(
+            filepath, location, tensor_name, context=context
+        ) as probe:
+            _check_sidecar_not_referenced(probe, location, referenced)
 
+    truncated: set[tuple[int, int]] = set()
+    written: list[tuple[TensorProto, str, int, int]] = []
+    data_file: IO[bytes] | None = None
+    current_location: str | None = None
+    try:
+        for tensor in tensors_to_write:
+            info = infos[id(tensor)]
+            if data_file is None or info.location != current_location:
+                if data_file is not None:
+                    data_file.close()
+                    data_file = None
+                data_file = _open_external_data_file_for_write(
+                    filepath, info.location, tensor.name, context=context
+                )
+                current_location = info.location
+                # The file was checked above; check again in case it was replaced.
+                _check_sidecar_not_referenced(data_file, info.location, referenced)
+                file_id = _file_identity(data_file)
+                if file_id not in truncated:
+                    # Truncate through the validated descriptor, never by path.
+                    data_file.seek(0)
+                    data_file.truncate()
+                    truncated.add(file_id)
+            offset, length = _append_external_data(
+                tensor.name, info, data_file, tensor.raw_data
+            )
+            written.append((tensor, info.location, offset, length))
+    finally:
+        if data_file is not None:
+            data_file.close()
+
+    for tensor, location, offset, length in written:
+        _set_external_data(tensor, location, offset, length)
+        tensor.ClearField("raw_data")
     return model

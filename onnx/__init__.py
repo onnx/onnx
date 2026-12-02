@@ -85,8 +85,10 @@ from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
     _ExternalDataContext,
+    _fdopen,
     _get_all_tensors,
     _ModelFileWriter,
+    _snapshot_tensor_data_locations,
     _write_external_data_tensors,
     uses_external_data,
     _load_external_data_for_model,
@@ -151,7 +153,7 @@ from onnx import (
 )
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 try:
     __version__ = importlib.metadata.version("onnx")
@@ -298,7 +300,7 @@ def _load_model(
         if external_data_context is None:
             external_data_context = _ExternalDataContext(base_dir)
         fd = external_data_context.open_model_file(os.path.basename(model_filepath))
-        with os.fdopen(fd, "rb") as readable:
+        with _fdopen(fd, "rb") as readable:
             serialized = readable.read()
     else:
         if load_external_data and model_filepath and external_data_context is None:
@@ -447,7 +449,9 @@ def save_model(
                 proto, ModelProto()
             )
 
+        undo_conversion: Callable[[], None] | None = None
         if save_as_external_data:
+            undo_conversion = _snapshot_tensor_data_locations(proto)
             convert_model_to_external_data(
                 proto,
                 all_tensors_to_one_file,
@@ -457,15 +461,22 @@ def save_model(
             )
 
         if model_filepath is not None:
-            if context_error is not None and any(
-                uses_external_data(tensor) and tensor.HasField("raw_data")
-                for tensor in _get_all_tensors(proto)
-            ):
-                raise context_error
-            basepath = os.path.dirname(model_filepath)
-            proto = _write_external_data_tensors(
-                proto, basepath, _context=external_data_context
-            )
+            try:
+                if context_error is not None and any(
+                    uses_external_data(tensor) and tensor.HasField("raw_data")
+                    for tensor in _get_all_tensors(proto)
+                ):
+                    raise context_error
+                basepath = os.path.dirname(model_filepath)
+                proto = _write_external_data_tensors(
+                    proto, basepath, _context=external_data_context
+                )
+            except BaseException:
+                # Writing the sidecars leaves the model unchanged on failure; undo
+                # the conversion to external data as well.
+                if undo_conversion is not None:
+                    undo_conversion()
+                raise
 
         serialized = _get_serializer(format, model_filepath).serialize_proto(proto)
         if model_file is not None:

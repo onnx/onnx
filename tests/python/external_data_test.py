@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import os
@@ -1423,6 +1424,32 @@ class TestCheckExternalDataWithoutFiles:
         with pytest.raises(checker.ValidationError, match="NUL"):
             onnx.load(model_filename)
 
+    @pytest.mark.parametrize("check_files", [False, True])
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_location_with_colon_fails(self, location: str, check_files: bool) -> None:
+        # On Windows, ':' selects an NTFS alternate data stream or a drive, so the
+        # file opened would not be the one the location appears to name. Locations
+        # are relative POSIX paths, so ':' is rejected on every platform.
+        model_filename = self.create_test_model({"location": location})
+        if os.name != "nt":
+            # On POSIX these are ordinary filenames; they are rejected even when
+            # the file exists.
+            path = os.path.join(self.temp_dir, *location.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as data_file:
+                data_file.write(self.value.tobytes())
+        with pytest.raises(
+            checker.ValidationError, match="must not contain ':'"
+        ) as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-location-invalid"
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            onnx.load(model_filename)
+
     def test_shape_too_large_without_length_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
         model = onnx.load(model_filename, load_external_data=False)
@@ -1460,7 +1487,7 @@ class TestCheckExternalDataWithoutFiles:
             ("C:/data.bin", "should be a relative path"),
             ("\\\\server\\share\\data.bin", "should be a relative path"),
             ("/data.bin", "resolves outside model directory"),
-            ("{other_drive}data.bin", "resolves outside model directory"),
+            ("{other_drive}data.bin", "must not contain ':'"),
         ],
         ids=["absolute", "unc", "root_relative", "other_drive"],
     )
@@ -1474,21 +1501,23 @@ class TestCheckExternalDataWithoutFiles:
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
     @pytest.mark.parametrize("check_files", [False, True])
-    def test_windows_same_drive_location_passes(self, check_files: bool) -> None:
-        # Joined to the model directory, "C:data.bin" names C:\<model dir>\data.bin.
+    def test_windows_same_drive_location_fails(self, check_files: bool) -> None:
+        # Joined to the model directory, "C:data.bin" would name
+        # C:\<model dir>\data.bin, but locations are relative POSIX paths.
         drive = os.path.splitdrive(self.temp_dir)[0]
         model_filename = self.create_test_model({"location": f"{drive}data.bin"})
         with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
             data_file.write(self.value.tobytes())
-        checker.check_model(model_filename, check_external_data_files=check_files)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            checker.check_model(model_filename, check_external_data_files=check_files)
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
     @pytest.mark.parametrize("check_files", [False, True])
     @pytest.mark.parametrize(
         ("location", "match"),
         [
-            ("..\\data.bin", "points outside the directory"),
-            ("...", "only of dots and spaces"),
+            ("..\\data.bin", "must not contain ':'"),
+            ("...", "must not contain ':'"),
         ],
     )
     def test_windows_drive_relative_directory_fails(
@@ -1504,7 +1533,7 @@ class TestCheckExternalDataWithoutFiles:
     @pytest.mark.parametrize(
         "model_path", ["model.onnx", "./model.onnx", "nested/model.onnx"]
     )
-    def test_windows_same_drive_location_with_relative_model_path_passes(
+    def test_windows_same_drive_location_with_relative_model_path_fails(
         self, monkeypatch: pytest.MonkeyPatch, check_files: bool, model_path: str
     ) -> None:
         monkeypatch.chdir(self.temp_dir)
@@ -1516,10 +1545,11 @@ class TestCheckExternalDataWithoutFiles:
         self.create_test_model({"location": f"{drive}data.bin"})
         with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
             data_file.write(self.value.tobytes())
-        checker.check_model(
-            model_path,
-            check_external_data_files=check_files,
-        )
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            checker.check_model(
+                model_path,
+                check_external_data_files=check_files,
+            )
 
     def test_inline_data_with_external_location_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
@@ -1727,6 +1757,46 @@ class TestSaveExternalDataLocation:
         with pytest.raises(checker.ValidationError, match=match):
             save_external_data(tensor, str(tmp_path))
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_location_with_colon_fails(self, tmp_path: Path, location: str) -> None:
+        # 'sub' exists, so only the ':' check stops a POSIX save from creating
+        # 'sub/a:b'.
+        (tmp_path / "sub").mkdir()
+        tensor = from_array(np.arange(6, dtype=np.float32), "weight")
+        set_external_data(tensor, location)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            save_external_data(tensor, str(tmp_path))
+        model, _ = _make_external_data_test_model()
+        set_external_data(model.graph.initializer[0], location)
+        with pytest.raises(checker.ValidationError, match="must not contain ':'"):
+            write_external_data_tensors(model, str(tmp_path))
+        assert [p.name for p in tmp_path.rglob("*")] == ["sub"]
+
+    @pytest.mark.parametrize(
+        "location",
+        ["w.bin:stream", "C:w.bin", "sub/a:b"],
+        ids=["alternate_data_stream", "drive_relative", "nested"],
+    )
+    def test_save_model_location_with_colon_fails(
+        self, tmp_path: Path, location: str
+    ) -> None:
+        (tmp_path / "sub").mkdir()
+        model, _ = _make_external_data_test_model()
+        with pytest.raises(ValueError, match="must not contain ':'"):
+            convert_model_to_external_data(model, location=location)
+        with pytest.raises(ValueError, match="must not contain ':'"):
+            onnx.save_model(
+                model,
+                str(tmp_path / "model.onnx"),
+                save_as_external_data=True,
+                location=location,
+            )
+        assert [p.name for p in tmp_path.rglob("*")] == ["sub"]
 
 
 class TestCheckExternalStringTensor:
@@ -2790,3 +2860,317 @@ def test_save_model_filename_with_nul_preserves_prefix_file(
 
     assert (tmp_path / "model.onnx").read_bytes() == b"sentinel"
     assert sorted(os.listdir(tmp_path)) == ["model.onnx"]
+
+
+def _make_sidecar_test_model(
+    sizes: Sequence[int] = (1000, 300, 2000),
+) -> tuple[ModelProto, dict[str, np.ndarray]]:
+    """A model with one float32 initializer per size, each with distinct values."""
+    arrays = {
+        f"w{i}": np.arange(size, dtype=np.float32) + 1000 * i
+        for i, size in enumerate(sizes)
+    }
+    graph = helper.make_graph(
+        nodes=[],
+        name="sidecars",
+        inputs=[],
+        outputs=[],
+        initializer=[from_array(array, name) for name, array in arrays.items()],
+    )
+    return helper.make_model(graph), arrays
+
+
+def _external_data_fields(tensor: TensorProto) -> dict[str, str]:
+    return {entry.key: entry.value for entry in tensor.external_data}
+
+
+def _assert_model_data(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    model = onnx.load(str(path))
+    assert {
+        tensor.name: to_array(tensor).tolist() for tensor in model.graph.initializer
+    } == {name: array.tolist() for name, array in arrays.items()}
+
+
+class TestSaveTruncatesSidecars:
+    """A save replaces the contents of each sidecar it writes.
+
+    Within one save, a sidecar is truncated the first time it is opened, and
+    later tensors of the same save append to it.
+    """
+
+    def test_resave_to_same_path_keeps_sidecar_size(self, tmp_path: Path) -> None:
+        model, arrays = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="w.bin"
+        )
+        size = (tmp_path / "w.bin").stat().st_size
+        assert size == sum(array.nbytes for array in arrays.values())
+
+        for _ in range(2):
+            onnx.save_model(
+                onnx.load(str(model_path)),
+                str(model_path),
+                save_as_external_data=True,
+                location="w.bin",
+            )
+            assert (tmp_path / "w.bin").stat().st_size == size
+            _assert_model_data(model_path, arrays)
+
+    def test_save_replaces_unrelated_existing_file(self, tmp_path: Path) -> None:
+        (tmp_path / "w.bin").write_bytes(b"unrelated" * 1000)
+        model, arrays = _make_sidecar_test_model()
+        onnx.save_model(
+            model,
+            str(tmp_path / "model.onnx"),
+            save_as_external_data=True,
+            location="w.bin",
+        )
+        assert (tmp_path / "w.bin").read_bytes() == b"".join(
+            array.tobytes() for array in arrays.values()
+        )
+        _assert_model_data(tmp_path / "model.onnx", arrays)
+
+    def test_tensors_in_one_file_have_consecutive_offsets(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "w.bin").write_bytes(b"stale" * 100)
+        model, arrays = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="w.bin"
+        )
+        loaded = onnx.load(str(model_path), load_external_data=False)
+        offset = 0
+        for tensor, array in zip(
+            loaded.graph.initializer, arrays.values(), strict=True
+        ):
+            fields = _external_data_fields(tensor)
+            assert fields["location"] == "w.bin"
+            assert int(fields["offset"]) == offset
+            assert int(fields["length"]) == array.nbytes
+            offset += array.nbytes
+        assert (tmp_path / "w.bin").stat().st_size == offset
+
+    def test_several_locations(self, tmp_path: Path) -> None:
+        model, arrays = _make_sidecar_test_model()
+        for name in arrays:
+            (tmp_path / name).write_bytes(b"stale" * 1000)
+        model_path = tmp_path / "model.onnx"
+        for _ in range(2):
+            onnx.save_model(
+                model,
+                str(model_path),
+                save_as_external_data=True,
+                all_tensors_to_one_file=False,
+                size_threshold=0,
+            )
+            for name, array in arrays.items():
+                assert (tmp_path / name).read_bytes() == array.tobytes()
+            _assert_model_data(model_path, arrays)
+            model = onnx.load(str(model_path))
+
+    def test_write_external_data_tensors_truncates_each_file_once(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "a.bin").write_bytes(b"stale" * 1000)
+        (tmp_path / "b.bin").write_bytes(b"stale" * 1000)
+        model, arrays = _make_sidecar_test_model()
+        w0, w1, w2 = model.graph.initializer
+        # './a.bin' and 'a.bin' name one file, which must be truncated only once.
+        # Tensors are written in location order, so w0 comes first.
+        set_external_data(w0, "./a.bin")
+        set_external_data(w1, "a.bin")
+        set_external_data(w2, "b.bin")
+        write_external_data_tensors(model, str(tmp_path))
+        assert (tmp_path / "a.bin").read_bytes() == (
+            arrays["w0"].tobytes() + arrays["w1"].tobytes()
+        )
+        assert (tmp_path / "b.bin").read_bytes() == arrays["w2"].tobytes()
+        assert [int(_external_data_fields(t)["offset"]) for t in (w0, w1, w2)] == [
+            0,
+            arrays["w0"].nbytes,
+            0,
+        ]
+        for tensor in (w0, w1, w2):
+            assert not tensor.HasField("raw_data")
+        load_external_data_for_model(model, str(tmp_path))
+        assert [to_array(t).tolist() for t in (w0, w1, w2)] == [
+            array.tolist() for array in arrays.values()
+        ]
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks and hardlinks on POSIX")
+    @pytest.mark.parametrize("link", ["symlink", "hardlink"])
+    def test_linked_sidecar_is_rejected_without_truncation(
+        self, tmp_path: Path, link: str
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        target = outside / "secret.bin"
+        target.write_bytes(b"secret")
+        save_dir = tmp_path / "save"
+        save_dir.mkdir()
+        if link == "symlink":
+            (save_dir / "w.bin").symlink_to(target)
+        else:
+            os.link(target, save_dir / "w.bin")
+        model, _ = _make_sidecar_test_model()
+        with pytest.raises(checker.ValidationError):
+            onnx.save_model(
+                model,
+                str(save_dir / "model.onnx"),
+                save_as_external_data=True,
+                location="w.bin",
+            )
+        assert target.read_bytes() == b"secret"
+
+    def test_save_external_data_still_appends(self, tmp_path: Path) -> None:
+        (tmp_path / "w.bin").write_bytes(b"keep")
+        tensor = from_array(np.arange(4, dtype=np.float32), "t")
+        set_external_data(tensor, "w.bin")
+        save_external_data(tensor, str(tmp_path))
+        assert (tmp_path / "w.bin").read_bytes() == b"keep" + np.arange(
+            4, dtype=np.float32
+        ).tobytes()
+        assert _external_data_fields(tensor)["offset"] == "4"
+
+
+class TestSaveWithUnloadedExternalData:
+    """Truncating a sidecar must never destroy data the model still refers to.
+
+    A model loaded with load_external_data=False keeps referring to its sidecar.
+    A save that would truncate that file fails before changing any file.
+    """
+
+    @pytest.fixture
+    def saved(self, tmp_path: Path) -> tuple[Path, dict[str, np.ndarray]]:
+        model, arrays = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="w.bin"
+        )
+        return model_path, arrays
+
+    @pytest.mark.parametrize("reference", ["w.bin", "./w.bin"])
+    def test_save_over_unloaded_data_fails_without_changes(
+        self, saved: tuple[Path, dict[str, np.ndarray]], reference: str
+    ) -> None:
+        model_path, arrays = saved
+        tmp_path = model_path.parent
+        model = onnx.load(str(model_path), load_external_data=False)
+        for tensor in model.graph.initializer:
+            for entry in tensor.external_data:
+                if entry.key == "location":
+                    entry.value = reference
+        new = np.full((500,), 7, dtype=np.float32)
+        model.graph.initializer.append(from_array(new, "new"))
+        before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+        model_before = model.SerializeToString()
+
+        with pytest.raises(checker.ValidationError, match="is not loaded"):
+            onnx.save_model(
+                model, str(model_path), save_as_external_data=True, location="w.bin"
+            )
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+        # The failed save does not leave the model half converted.
+        assert model.SerializeToString() == model_before
+        with pytest.raises(checker.ValidationError, match="is not loaded"):
+            write_external_data_tensors(model, str(tmp_path))
+        _assert_model_data(model_path, arrays)
+
+        # Loading the data first makes the same save succeed.
+        load_external_data_for_model(model, str(tmp_path))
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="w.bin"
+        )
+        _assert_model_data(model_path, {**arrays, "new": new})
+        assert (tmp_path / "w.bin").stat().st_size == sum(
+            array.nbytes for array in arrays.values()
+        ) + new.nbytes
+
+    def test_save_to_other_file_keeps_unloaded_data(
+        self, saved: tuple[Path, dict[str, np.ndarray]]
+    ) -> None:
+        model_path, arrays = saved
+        tmp_path = model_path.parent
+        sidecar = (tmp_path / "w.bin").read_bytes()
+        model = onnx.load(str(model_path), load_external_data=False)
+        new = np.full((500,), 7, dtype=np.float32)
+        model.graph.initializer.append(from_array(new, "new"))
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="new.bin"
+        )
+        assert (tmp_path / "w.bin").read_bytes() == sidecar
+        assert (tmp_path / "new.bin").read_bytes() == new.tobytes()
+        _assert_model_data(model_path, {**arrays, "new": new})
+
+    def test_resave_without_new_data_keeps_sidecar(
+        self, saved: tuple[Path, dict[str, np.ndarray]]
+    ) -> None:
+        # Nothing is written to w.bin, so it is neither truncated nor checked.
+        model_path, arrays = saved
+        sidecar = (model_path.parent / "w.bin").read_bytes()
+        model = onnx.load(str(model_path), load_external_data=False)
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location="w.bin"
+        )
+        assert (model_path.parent / "w.bin").read_bytes() == sidecar
+        _assert_model_data(model_path, arrays)
+
+
+class TestFailedSaveLeavesModelUnchanged:
+    def test_write_failure_keeps_metadata_and_raw_data(self, tmp_path: Path) -> None:
+        model, _ = _make_sidecar_test_model()
+        w0, w1, _w2 = model.graph.initializer
+        set_external_data(w0, "w.bin", offset=0)
+        # w1 is written after w0, and its offset needs more padding than allowed.
+        set_external_data(w1, "w.bin", offset=10 * _MAX_EXTERNAL_DATA_PADDING)
+        model_before = model.SerializeToString()
+        with pytest.raises(checker.ValidationError, match="must be between"):
+            write_external_data_tensors(model, str(tmp_path))
+        assert model.SerializeToString() == model_before
+
+    def test_save_model_failure_undoes_conversion(self, tmp_path: Path) -> None:
+        # A directory named like the sidecar makes writing the sidecar fail.
+        (tmp_path / "w.bin").mkdir()
+        model, _ = _make_sidecar_test_model()
+        model_before = model.SerializeToString()
+        with pytest.raises(checker.ValidationError):
+            onnx.save_model(
+                model,
+                str(tmp_path / "model.onnx"),
+                save_as_external_data=True,
+                location="w.bin",
+            )
+        assert model.SerializeToString() == model_before
+        assert not (tmp_path / "model.onnx").exists()
+
+
+@pytest.mark.skipif(
+    not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd to count fds"
+)
+class TestNoDescriptorLeak:
+    @pytest.mark.parametrize("operation", ["save", "load"])
+    def test_fdopen_failure_closes_descriptor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+    ) -> None:
+        tensor = from_array(np.arange(4, dtype=np.float32), "t")
+        set_external_data(tensor, "w.bin")
+        save_external_data(tensor, str(tmp_path))
+        set_external_data(tensor, "w.bin")
+
+        def failing_fdopen(*_args: object, **_kwargs: object) -> None:
+            raise OSError("fdopen failed")
+
+        gc.collect()
+        open_fds = len(os.listdir("/proc/self/fd"))
+        monkeypatch.setattr(os, "fdopen", failing_fdopen)
+        with pytest.raises(OSError, match="fdopen failed"):
+            if operation == "save":
+                save_external_data(tensor, str(tmp_path))
+            else:
+                load_external_data_for_tensor(tensor, str(tmp_path))
+        monkeypatch.undo()
+        # The traceback keeps the one-shot directory context alive until collected.
+        gc.collect()
+        assert len(os.listdir("/proc/self/fd")) == open_fds
