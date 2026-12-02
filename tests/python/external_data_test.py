@@ -3124,3 +3124,146 @@ class TestResaveIgnoresWorkingDirectory:
         )
         assert (cwd / "w.bin").read_bytes() == b"unrelated"
         _assert_model_data(model_dir / "model.onnx", arrays)
+
+
+class TestSidecarIsModelFile:
+    """A sidecar location that is the model file itself is rejected up front."""
+
+    @staticmethod
+    def _snapshot(directory: Path) -> dict[str, bytes]:
+        return {
+            str(path.relative_to(directory)): path.read_bytes()
+            for path in sorted(directory.rglob("*"))
+            if path.is_file()
+        }
+
+    def _assert_rejected(
+        self, model: ModelProto, model_path: Path, **kwargs: Any
+    ) -> None:
+        before = self._snapshot(model_path.parent)
+        model_before = model.SerializeToString()
+        with pytest.raises(checker.ValidationError, match="the model file itself"):
+            onnx.save_model(model, str(model_path), **kwargs)
+        assert self._snapshot(model_path.parent) == before
+        assert model.SerializeToString() == model_before
+
+    @pytest.mark.parametrize(
+        "location", ["model.onnx", "./model.onnx", "sub/../model.onnx"]
+    )
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_location_naming_model_is_rejected(
+        self, tmp_path: Path, location: str, existing: bool
+    ) -> None:
+        (tmp_path / "sub").mkdir()
+        model, _ = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        if existing:
+            onnx.save_model(model, str(model_path))
+        self._assert_rejected(
+            model, model_path, save_as_external_data=True, location=location
+        )
+        assert model_path.exists() == existing
+
+    def test_location_differing_in_case(self, tmp_path: Path) -> None:
+        model, arrays = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        # Without a model file to compare with, names are compared ignoring case.
+        self._assert_rejected(
+            model, model_path, save_as_external_data=True, location="MODEL.onnx"
+        )
+        onnx.save_model(model, str(model_path))
+        if (tmp_path / "MODEL.onnx").exists():
+            # A case-insensitive file system: both names are the same file.
+            self._assert_rejected(
+                model, model_path, save_as_external_data=True, location="MODEL.onnx"
+            )
+        else:
+            onnx.save_model(
+                model,
+                str(model_path),
+                save_as_external_data=True,
+                location="MODEL.onnx",
+            )
+            _assert_model_data(model_path, arrays)
+
+    def test_tensor_named_like_model(self, tmp_path: Path) -> None:
+        model, _ = _make_sidecar_test_model()
+        model.graph.initializer[1].name = "model.onnx"
+        model_path = tmp_path / "model.onnx"
+        onnx.save_model(model, str(model_path))
+        self._assert_rejected(
+            model,
+            model_path,
+            save_as_external_data=True,
+            all_tensors_to_one_file=False,
+            size_threshold=0,
+        )
+
+    def test_convert_then_save(self, tmp_path: Path) -> None:
+        model, _ = _make_sidecar_test_model()
+        convert_model_to_external_data(model, location="model.onnx")
+        self._assert_rejected(model, tmp_path / "model.onnx")
+        assert os.listdir(tmp_path) == []
+
+    def test_write_external_data_tensors_then_save(self, tmp_path: Path) -> None:
+        # write_external_data_tensors does not know the model path; the separate
+        # model save must not overwrite the data it wrote.
+        model, arrays = _make_sidecar_test_model()
+        for tensor in model.graph.initializer:
+            set_external_data(tensor, "model.onnx")
+        write_external_data_tensors(model, str(tmp_path))
+        data = (tmp_path / "model.onnx").read_bytes()
+        assert data == b"".join(array.tobytes() for array in arrays.values())
+        self._assert_rejected(model, tmp_path / "model.onnx")
+        assert (tmp_path / "model.onnx").read_bytes() == data
+
+    def test_named_file_object(self, tmp_path: Path) -> None:
+        model, _ = _make_sidecar_test_model()
+        model_before = model.SerializeToString()
+        with open(tmp_path / "model.onnx", "wb") as f:
+            with pytest.raises(checker.ValidationError, match="the model file itself"):
+                onnx.save_model(
+                    model, f, save_as_external_data=True, location="./model.onnx"
+                )
+        assert (tmp_path / "model.onnx").read_bytes() == b""
+        assert os.listdir(tmp_path) == ["model.onnx"]
+        assert model.SerializeToString() == model_before
+
+    @pytest.mark.skipif(os.name == "nt", reason="hard links on POSIX")
+    def test_hard_link_to_model(self, tmp_path: Path) -> None:
+        model, _ = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        onnx.save_model(model, str(model_path))
+        os.link(model_path, tmp_path / "link.onnx")
+        before = self._snapshot(tmp_path)
+        model_before = model.SerializeToString()
+        # Hard-linked sidecars are rejected before anything is written.
+        with pytest.raises(checker.ValidationError, match="hard links"):
+            onnx.save_model(
+                model,
+                str(model_path),
+                save_as_external_data=True,
+                location="link.onnx",
+            )
+        assert self._snapshot(tmp_path) == before
+        assert model.SerializeToString() == model_before
+
+    @pytest.mark.parametrize("existing", [False, True])
+    @pytest.mark.parametrize(
+        "location", ["model.onnx.data", "sub/model.onnx", "model.onnx2"]
+    )
+    def test_other_locations_are_unaffected(
+        self, tmp_path: Path, location: str, existing: bool
+    ) -> None:
+        (tmp_path / "sub").mkdir()
+        model, arrays = _make_sidecar_test_model()
+        model_path = tmp_path / "model.onnx"
+        if existing:
+            onnx.save_model(model, str(model_path))
+        onnx.save_model(
+            model, str(model_path), save_as_external_data=True, location=location
+        )
+        assert (tmp_path / location).stat().st_size == sum(
+            array.nbytes for array in arrays.values()
+        )
+        _assert_model_data(model_path, arrays)

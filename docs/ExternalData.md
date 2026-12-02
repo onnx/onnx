@@ -66,6 +66,12 @@ working directory instead of the model's directory, so re-saving a model failed
 or succeeded depending on where it was run from. Since ONNX 1.24, that error is
 no longer raised.
 
+The external data location must not be the model file itself, under any
+spelling: for a model saved to `dir/model.onnx`, `location="model.onnx"` and
+`location="./model.onnx"` are rejected, because writing the external data and
+writing the model would overwrite each other. The save then fails with a
+`ValidationError` before changing any file.
+
 ## onnx.checker for Models with External Data
 
 For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).

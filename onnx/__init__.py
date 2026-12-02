@@ -84,8 +84,10 @@ from typing import IO, Literal
 from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
+    _check_external_data_not_in_model_file,
     _ExternalDataContext,
     _fdopen,
+    _file_identity,
     _get_all_tensors,
     _ModelFileWriter,
     _snapshot_tensor_data_locations,
@@ -472,6 +474,17 @@ def save_model(
                 raise context_error
             basepath = os.path.dirname(model_filepath)
             try:
+                if external_data_context is not None:
+                    # A named file object was verified to be the model file in
+                    # its directory when the context was created.
+                    _check_external_data_not_in_model_file(
+                        proto,
+                        external_data_context,
+                        os.path.basename(model_filepath),
+                        model_file.identity
+                        if model_file is not None
+                        else _file_identity(typing.cast("IO[bytes]", f)),
+                    )
                 proto = _write_external_data_tensors(
                     proto, basepath, _context=external_data_context
                 )
