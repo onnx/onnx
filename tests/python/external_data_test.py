@@ -2948,8 +2948,14 @@ class TestSaveWithUnloadedExternalData:
         assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
         # The failed save does not leave the model half converted.
         assert model.SerializeToString() == model_before
+        converted = ModelProto()
+        converted.CopyFrom(model)
+        set_external_data(converted.graph.initializer[-1], "w.bin")
+        converted_before = converted.SerializeToString()
         with pytest.raises(checker.ValidationError, match="is not loaded"):
-            write_external_data_tensors(model, str(tmp_path))
+            write_external_data_tensors(converted, str(tmp_path))
+        assert converted.SerializeToString() == converted_before
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
         _assert_model_data(model_path, arrays)
 
         # Loading the data first makes the same save succeed.
