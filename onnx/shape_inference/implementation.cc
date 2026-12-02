@@ -293,6 +293,23 @@ static std::string GetFunctionIdentifier(const NodeProto& node) {
   return node.domain() + ":" + node.op_type() + ":" + overload;
 }
 
+// OpSchema::BuildFunction records only the names of the schema's attributes in the function body. Returns
+// a copy of the body that declares the schema defaults in attribute_proto, so that references to an
+// attribute the node omits are bound to its default, as FunctionExpandHelper and the reference evaluator do.
+static FunctionProto WithSchemaAttributeDefaults(const FunctionProto& function, const OpSchema& schema) {
+  FunctionProto result(function);
+  result.clear_attribute();
+  for (const auto& name : function.attribute()) {
+    const auto it = schema.attributes().find(name);
+    if (it != schema.attributes().end() && it->second.default_value.type() != AttributeProto::UNDEFINED) {
+      *result.add_attribute_proto() = it->second.default_value;
+    } else {
+      result.add_attribute(name);
+    }
+  }
+  return result;
+}
+
 namespace {
 // Either ModelProto or FunctionProto
 template <class T>
@@ -508,7 +525,10 @@ class ShapeInferenceImplBase {
         if (schema->has_type_and_shape_inference_function()) {
           schema->GetTypeAndShapeInferenceFunction()(ctx);
         } else if (schema->HasFunction()) {
-          ProcessCall(n, *schema->GetFunction(), ctx);
+          // Use the function body for the opset version of the node, not the latest one.
+          if (const auto* const function = schema->GetFunction(domain_version, /*validate=*/false)) {
+            ProcessCall(n, WithSchemaAttributeDefaults(*function, *schema), ctx);
+          }
         } // else: rely on schema->CheckInputOutputType() down below.
         // check type-constraints specified via type variables
         if (options.check_type) {
