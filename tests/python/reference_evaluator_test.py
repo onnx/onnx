@@ -534,7 +534,7 @@ class TestReferenceEvaluator:
             return x / (1 + np.abs(x))
 
         def _softplus(x):
-            return np.log1p(np.exp(x))
+            return np.logaddexp(0, x)
 
         if name == "Sigmoid":
             func = _sigmoid
@@ -849,6 +849,8 @@ class TestReferenceEvaluator:
             ("LeakyRelu", -1.0, {}, -0.005),
             ("ThresholdedRelu", 1.0, {}, 0.5),
             ("ThresholdedRelu", 0.75, {"activation_alpha": [0.75]}, 0.375),
+            # Softplus(100) == 100 in float32: log1p(exp(100)) overflows to inf.
+            ("Softplus", 100.0, {}, 50.0),
         ],
     )
     def test_gru_activation_parameters_and_threshold(

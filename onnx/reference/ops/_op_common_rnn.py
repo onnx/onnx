@@ -73,7 +73,7 @@ def _softsign(x: np.ndarray) -> np.ndarray:
 
 
 def _softplus(x: np.ndarray) -> np.ndarray:
-    return np.log1p(np.exp(x))
+    return np.logaddexp(0, x)
 
 
 def get_rnn_activation_function(
