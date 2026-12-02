@@ -38,7 +38,7 @@ Not every rule has a code yet. Errors from rules without one have `code` set to 
 | `not-ssa` | A value name is assigned more than once, for example by two nodes, two graph inputs or two initializers. |
 | `graph-output-not-produced` | A graph output is not produced inside the graph. |
 | `external-data-entry-invalid` | An externally stored tensor also has inline data, lacks a `location`, has an `offset` or `length` that is not a non-negative integer, or has a `checksum` that is not a 40-character hexadecimal SHA1 digest. |
-| `external-data-location-invalid` | An external data `location` is empty, absolute, outside the model directory, a symbolic link, a hard link, or not a regular file. |
+| `external-data-location-invalid` | An external data `location` is empty, contains a NUL character, is absolute, outside the model directory, a symbolic link, a hard link, or not a regular file. |
 | `external-data-file-missing` | The file an external data `location` names does not exist. |
 | `external-data-out-of-range` | An external data `offset` or `length` lies beyond the end of the file, or the data is too small for the tensor's shape and type. |
 | `external-data-checksum-mismatch` | The SHA1 digest of the external data file differs from its declared `checksum`. |

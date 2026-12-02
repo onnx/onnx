@@ -1411,6 +1411,18 @@ class TestCheckExternalDataWithoutFiles:
         with pytest.raises(checker.ValidationError, match=match):
             checker.check_model(model_filename, check_external_data_files=check_files)
 
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_location_with_nul_fails(self, check_files: bool) -> None:
+        model_filename = self.create_test_model({"location": "data.bin\0ignored"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        with pytest.raises(checker.ValidationError, match="NUL") as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-location-invalid"
+        # The loader must not open the prefix 'data.bin' instead.
+        with pytest.raises(checker.ValidationError, match="NUL"):
+            onnx.load(model_filename)
+
     def test_shape_too_large_without_length_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
         model = onnx.load(model_filename, load_external_data=False)
@@ -2416,6 +2428,13 @@ class TestLoadExternalDataFileSizeValidation(TestLoadExternalDataBase):
 
 
 class TestModelFileAccess:
+    def test_model_filename_with_nul_is_rejected(self, tmp_path: Path) -> None:
+        (tmp_path / "model.onnx").write_bytes(b"model")
+        context = external_data_helper._ExternalDataContext(str(tmp_path))
+        # A native open would stop at the NUL and open 'model.onnx' instead.
+        with pytest.raises(checker.ValidationError, match="NUL"):
+            context.open_model_file("model.onnx\0ignored")
+
     @pytest.mark.skipif(os.name != "nt", reason="Windows drive-relative paths")
     @pytest.mark.parametrize(
         "path_kind", ["relative", "drive_relative", "rooted", "absolute"]
@@ -2716,3 +2735,58 @@ def test_named_model_file_object_saves_external_data(tmp_path: Path, mode: str) 
 
     loaded = onnx.load_model(model_path)
     np.testing.assert_allclose(to_array(loaded.graph.initializer[0]), array)
+
+
+def _named_output_for_other_file(tmp_path: Path) -> io.FileIO:
+    """Return a handle writing 'other.onnx' whose name claims 'model.onnx'."""
+    (tmp_path / "model.onnx").write_bytes(b"sentinel")
+    model_file = open(tmp_path / "other.onnx", "wb", buffering=0)  # noqa: SIM115
+    model_file.name = str(tmp_path / "model.onnx")
+    return model_file
+
+
+def test_named_output_identity_mismatch_rejects_external_data(
+    tmp_path: Path,
+) -> None:
+    """Sidecars are not written beside a pathname that names another file."""
+    model, _ = _make_external_data_test_model()
+    with (
+        _named_output_for_other_file(tmp_path) as model_file,
+        pytest.raises(ValueError, match="named model file object"),
+    ):
+        onnx.save_model(
+            model,
+            model_file,
+            save_as_external_data=True,
+            location="data.bin",
+        )
+
+    assert not (tmp_path / "data.bin").exists()
+    assert (tmp_path / "model.onnx").read_bytes() == b"sentinel"
+    assert (tmp_path / "other.onnx").read_bytes() == b""
+
+
+def test_named_output_identity_mismatch_saves_model_without_external_data(
+    tmp_path: Path,
+) -> None:
+    """A model without external data needs no directory authority."""
+    model = helper.make_model(helper.make_graph([], "test", [], []))
+    with _named_output_for_other_file(tmp_path) as model_file:
+        onnx.save_model(model, model_file)
+
+    assert (tmp_path / "model.onnx").read_bytes() == b"sentinel"
+    assert onnx.load_model(tmp_path / "other.onnx") == model
+
+
+def test_save_model_filename_with_nul_preserves_prefix_file(
+    tmp_path: Path,
+) -> None:
+    """A NUL in the output name must not truncate it to an existing file."""
+    model = helper.make_model(helper.make_graph([], "test", [], []))
+    (tmp_path / "model.onnx").write_bytes(b"sentinel")
+
+    with pytest.raises((ValueError, checker.ValidationError)):
+        onnx.save_model(model, str(tmp_path / "model.onnx") + "\0ignored")
+
+    assert (tmp_path / "model.onnx").read_bytes() == b"sentinel"
+    assert sorted(os.listdir(tmp_path)) == ["model.onnx"]
