@@ -339,7 +339,7 @@ class ModelContainer:
                 True,
                 context=external_data_context,
             )
-            with os.fdopen(fd, "rb") as data_file:
+            with ext_data._fdopen(fd, "rb") as data_file:
                 raw_data = ext_data._validate_external_data_file_bounds(
                     data_file, info, tensor.name
                 )
