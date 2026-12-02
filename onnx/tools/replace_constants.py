@@ -35,7 +35,7 @@ def _unique_name(prefix: str, names: set[str]) -> str:
 
 def _subgraphs(node: NodeProto):
     for attr in node.attribute:
-        if attr.type == AttributeProto.GRAPH:
+        if attr.type == AttributeProto.GRAPH and attr.HasField("g"):
             yield attr.g
         elif attr.type == AttributeProto.GRAPHS:
             yield from attr.graphs

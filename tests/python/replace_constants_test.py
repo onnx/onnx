@@ -284,3 +284,32 @@ def test_direct_graph_and_function_calls_do_not_mutate_input(kind, use_range):
     assert result is not original
     assert original.SerializeToString() == before
     assert result.SerializeToString() != before
+
+
+@pytest.mark.parametrize("use_range", [False, True])
+def test_referenced_graph_attributes_remain_references(use_range):
+    node = helper.make_node("If", ["condition"], ["result"])
+    node.attribute.extend(
+        onnx.AttributeProto(
+            name=name, type=onnx.AttributeProto.GRAPH, ref_attr_name="branch"
+        )
+        for name in ("then_branch", "else_branch")
+    )
+    function = helper.make_function(
+        "local",
+        "Choose",
+        ["condition"],
+        ["result"],
+        [node],
+        [helper.make_opsetid("", 23)],
+        attributes=["branch"],
+    )
+    onnx.checker.check_function(function)
+    original = function.SerializeToString()
+    result = replace_initializer_by_constant_of_shape(
+        function, use_range=use_range, value_constant_of_shape=1
+    )
+    onnx.checker.check_function(result)
+    transformed = next(node for node in result.node if node.op_type == "If")
+    assert transformed == node
+    assert function.SerializeToString() == original
