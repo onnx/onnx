@@ -1245,6 +1245,18 @@ class TestCheckExternalDataWithoutFiles:
         with pytest.raises(checker.ValidationError, match=match):
             checker.check_model(model_filename, check_external_data_files=check_files)
 
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_location_with_nul_fails(self, check_files: bool) -> None:
+        model_filename = self.create_test_model({"location": "data.bin\0ignored"})
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(self.value.tobytes())
+        with pytest.raises(checker.ValidationError, match="NUL") as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-location-invalid"
+        # The loader must not open the prefix 'data.bin' instead.
+        with pytest.raises(checker.ValidationError, match="NUL"):
+            onnx.load(model_filename)
+
     def test_shape_too_large_without_length_fails(self) -> None:
         model_filename = self.create_test_model({"location": "data.bin"})
         model = onnx.load(model_filename, load_external_data=False)
