@@ -511,6 +511,10 @@ int64_t ExternalDataContext::open(const std::string& location, const std::string
 }
 
 static std::filesystem::path model_filename(const std::string& location) {
+  // Native opens stop at the first NUL and would open a different file.
+  if (location.find('\0') != std::string::npos) {
+    fail_check("Model filename must not contain a NUL character.");
+  }
   const auto path = utf8_to_path(location);
   if (path.empty() || path.has_parent_path() || path.has_root_name() || path == "." || path == "..") {
     fail_check("Model filename must be a single filename: ", location);
