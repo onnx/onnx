@@ -47,7 +47,7 @@ def _value_names(onx: GraphProto | FunctionProto) -> set[str]:
         names.update(init.name for init in onx.initializer)
         names.update(init.values.name for init in onx.sparse_initializer)
     else:
-        names = set(onx.input) | set(onx.output)
+        names = {*onx.input, *onx.output}
     for node in onx.node:
         names.update(node.input)
         names.update(node.output)
@@ -86,7 +86,7 @@ def _replace_constant(
             if size <= threshold:
                 return [node]
             new_name = _unique_name(f"{node.output[0]}__SHAPE", names)
-            init = from_array(np.array(list(dims), dtype=np.int64), name=new_name)
+            init = from_array(np.array(dims, dtype=np.int64), name=new_name)
             dtype = tensor_dtype_to_np_dtype(value.data_type)
             node_shape = make_node(
                 "Constant",
@@ -94,18 +94,17 @@ def _replace_constant(
                 [new_name],
                 value=init,
             )
-            new_node = node
-            new_node.op_type = "ConstantOfShape"
-            del new_node.input[:]
-            new_node.input.append(new_name)
-            del new_node.attribute[:]
-            new_node.attribute.append(
+            node.op_type = "ConstantOfShape"
+            del node.input[:]
+            node.input.append(new_name)
+            del node.attribute[:]
+            node.attribute.append(
                 make_attribute(
                     "value",
                     from_array(np.array([value_constant_of_shape], dtype=dtype)),
                 )
             )
-            return [node_shape, new_node]
+            return [node_shape, node]
         raise NotImplementedError(
             f"Replacement of constant with attribute {att.name!r}"
         )
@@ -117,16 +116,16 @@ def _replace_constant_of_shape_with_range(
     names: set[str],
 ) -> None:
     """Replace ConstantOfShape nodes in a copied graph or function in place."""
-    nodes = list(onx.node)
 
     def _find_name(prefix):
         return _unique_name(prefix, names)
 
     cst0 = make_node("Constant", [], [_find_name("zero")], value_int=0)
     cst1 = make_node("Constant", [], [_find_name("one")], value_int=1)
-    update = {}
-    for inode, node in enumerate(nodes):
+    nodes = [cst0, cst1]
+    for node in onx.node:
         if node.domain not in ("", "ai.onnx") or node.op_type != "ConstantOfShape":
+            nodes.append(node)
             continue
         shape = node.input[0]
 
@@ -142,17 +141,11 @@ def _replace_constant_of_shape_with_range(
         d = make_node(
             "Div", [ac.output[0], cl.output[0]], [_find_name(f"{shape}_FLAT")]
         )
-        resh = node
-        resh.op_type = "Reshape"
-        del resh.input[:]
-        resh.input.extend([d.output[0], shape])
-        del resh.attribute[:]
-        update[inode] = [n, a, ac, cl, d, resh]
-
-    for inode, up in sorted(update.items(), reverse=True):
-        nodes[inode : inode + 1] = up
-    nodes.insert(0, cst0)
-    nodes.insert(1, cst1)
+        node.op_type = "Reshape"
+        del node.input[:]
+        node.input.extend([d.output[0], shape])
+        del node.attribute[:]
+        nodes.extend([n, a, ac, cl, d, node])
 
     del onx.node[:]
     onx.node.extend(nodes)
@@ -230,7 +223,7 @@ def replace_initializer_by_constant_of_shape(
             )
         return model
 
-    if not isinstance(onx, (GraphProto, FunctionProto)):
+    if not isinstance(onx, GraphProto | FunctionProto):
         raise TypeError(
             f"Expected a ModelProto, GraphProto or FunctionProto, got {type(onx)}."
         )
