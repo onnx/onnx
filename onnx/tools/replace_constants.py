@@ -49,8 +49,7 @@ def _value_names(onx: GraphProto | FunctionProto) -> set[str]:
     else:
         names = {*onx.input, *onx.output}
     for node in onx.node:
-        names.update(node.input)
-        names.update(node.output)
+        names.update(node.input, node.output)
         for graph in _subgraphs(node):
             names.update(_value_names(graph))
     return names
@@ -196,6 +195,11 @@ def replace_initializer_by_constant_of_shape(
     and either replace *ConstantOfShape* with *Range* operators, either replace the fill value
     for every *ConstantOfShape*.
     """
+    if not isinstance(onx, ModelProto | GraphProto | FunctionProto):
+        raise TypeError(
+            f"Expected a ModelProto, GraphProto or FunctionProto, got {type(onx)}."
+        )
+
     if isinstance(onx, ModelProto):
         for opset in onx.opset_import:
             if opset.domain not in ("", "ai.onnx"):
@@ -208,36 +212,26 @@ def replace_initializer_by_constant_of_shape(
                 raise RuntimeError(
                     f"ConstantOfShape was introduced in opset 9 but opset is {opset.version}."
                 )
-        model = ModelProto()
-        model.CopyFrom(onx)
-        if ir_version is not None:
-            model.ir_version = ir_version
-        for graph in (model.graph, *model.functions):
-            _replace_graph(
-                graph,
-                threshold,
-                model.ir_version,
-                use_range,
-                value_constant_of_shape,
-                _value_names(graph),
-            )
-        return model
-
-    if not isinstance(onx, GraphProto | FunctionProto):
-        raise TypeError(
-            f"Expected a ModelProto, GraphProto or FunctionProto, got {type(onx)}."
-        )
 
     result = type(onx)()
     result.CopyFrom(onx)
-    _replace_graph(
-        result,
-        threshold,
-        ir_version,
-        use_range,
-        value_constant_of_shape,
-        _value_names(result),
-    )
+    graphs: tuple[GraphProto | FunctionProto, ...]
+    if isinstance(result, ModelProto):
+        if ir_version is not None:
+            result.ir_version = ir_version
+        ir_version = result.ir_version
+        graphs = (result.graph, *result.functions)
+    else:
+        graphs = (result,)
+    for graph in graphs:
+        _replace_graph(
+            graph,
+            threshold,
+            ir_version,
+            use_range,
+            value_constant_of_shape,
+            _value_names(graph),
+        )
     return result
 
 
