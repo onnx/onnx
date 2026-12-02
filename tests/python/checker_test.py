@@ -455,6 +455,32 @@ class TestChecker:
         model.functions[0].CopyFrom(function)
         checker.check_model(model)
 
+    def test_check_function_empty_ref_attr_name_is_not_a_reference(self) -> None:
+        """As in the IR spec, only a nonempty ref_attr_name makes a reference."""
+        # An implicit zero with an explicitly empty ref_attr_name.
+        implicit_zero = onnx.AttributeProto(
+            name="alpha", type=onnx.AttributeProto.FLOAT, ref_attr_name=""
+        )
+        assert implicit_zero.HasField("ref_attr_name")
+        # A concrete value with an explicitly empty ref_attr_name.
+        concrete = helper.make_attribute("alpha", 0.5)
+        concrete.ref_attr_name = ""
+        default = helper.make_attribute("beta", 1.0)
+        default.ref_attr_name = ""
+        for attr in (implicit_zero, concrete):
+            node = helper.make_node("LeakyRelu", ["x"], ["y"])
+            node.attribute.append(attr)
+            function = helper.make_function(
+                "local",
+                "f",
+                ["x"],
+                ["y"],
+                [node],
+                [helper.make_opsetid("", 21)],
+                attribute_protos=[default],
+            )
+            checker.check_function(function)
+
     def test_check_graph_ir_version_3(self) -> None:
         ctx = checker.C.CheckerContext()
         ctx.ir_version = 3

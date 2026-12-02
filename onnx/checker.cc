@@ -1228,7 +1228,10 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
     fail_check("Attribute (name: ", attr.name(), ") should not contain more than one value field.");
   }
 
-  if ((!ctx.is_main_graph()) && (attr.has_ref_attr_name() && used_fields != 0))
+  // As in the IR spec and schema verification, only a nonempty ref_attr_name
+  // makes an attribute a reference.
+  const bool is_reference = !attr.ref_attr_name().empty();
+  if ((!ctx.is_main_graph()) && (is_reference && used_fields != 0))
   // It's an attribute of a node in function body.
   {
     // The attribute proto is supposed to refer to data outside and does not
@@ -1236,7 +1239,7 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
     fail_check("Attribute (name: ", attr.name(), ") should refer to attribute in parent node.");
   }
 
-  if (attr.has_ref_attr_name() && current_function_attributes != nullptr) {
+  if (is_reference && current_function_attributes != nullptr) {
     check_function_attribute_reference(attr, *current_function_attributes, ctx, lex_ctx);
   }
 
@@ -1778,7 +1781,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
     }
   }
   for (const auto& attr : function.attribute_proto()) {
-    if (attr.has_ref_attr_name()) {
+    if (!attr.ref_attr_name().empty()) {
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
     if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
