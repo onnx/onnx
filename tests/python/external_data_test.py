@@ -3220,11 +3220,13 @@ class TestSidecarIsModelFile:
     def test_named_file_object(self, tmp_path: Path) -> None:
         model, _ = _make_sidecar_test_model()
         model_before = model.SerializeToString()
-        with open(tmp_path / "model.onnx", "wb") as f:
-            with pytest.raises(checker.ValidationError, match="the model file itself"):
-                onnx.save_model(
-                    model, f, save_as_external_data=True, location="./model.onnx"
-                )
+        with (
+            open(tmp_path / "model.onnx", "wb") as f,
+            pytest.raises(checker.ValidationError, match="the model file itself"),
+        ):
+            onnx.save_model(
+                model, f, save_as_external_data=True, location="./model.onnx"
+            )
         assert (tmp_path / "model.onnx").read_bytes() == b""
         assert os.listdir(tmp_path) == ["model.onnx"]
         assert model.SerializeToString() == model_before
