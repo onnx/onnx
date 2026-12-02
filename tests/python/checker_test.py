@@ -2899,6 +2899,8 @@ class TestValidationErrorCode:
         ("make_model", "code"),
         [
             (lambda: _model_with_ir_version(0), "ir-version-missing"),
+            (lambda: _model_with_ir_version(-1), "ir-version-invalid"),
+            (lambda: _model_with_ir_version(-(2**63)), "ir-version-invalid"),
             (
                 lambda: _model_with_ir_version(onnx.IR_VERSION + 1),
                 "ir-version-unsupported",
@@ -2914,6 +2916,8 @@ class TestValidationErrorCode:
         ],
         ids=[
             "ir_version_missing",
+            "ir_version_negative",
+            "ir_version_int64_min",
             "ir_version_unsupported",
             "metadata_props_duplicate_key",
             "no_opset_import",
@@ -2929,6 +2933,27 @@ class TestValidationErrorCode:
         with pytest.raises(checker.ValidationError) as excinfo:
             checker.check_model(make_model())
         assert excinfo.value.code == code
+
+    @pytest.mark.parametrize(
+        ("ir_version", "code"),
+        [
+            (0, "ir-version-missing"),
+            (-1, "ir-version-invalid"),
+            (-(2**63), "ir-version-invalid"),
+        ],
+    )
+    def test_ir_version_not_positive_from_path(
+        self, ir_version: int, code: str, tmp_path: Path
+    ) -> None:
+        model_path = tmp_path / "model.onnx"
+        onnx.save(_model_with_ir_version(ir_version), model_path)
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_path)
+        assert excinfo.value.code == code
+
+    @pytest.mark.parametrize("ir_version", [3, onnx.IR_VERSION])
+    def test_ir_version_valid(self, ir_version: int) -> None:
+        checker.check_model(_model_with_ir_version(ir_version), full_check=True)
 
     @pytest.mark.parametrize(
         ("external_data", "file_contents", "code"),
