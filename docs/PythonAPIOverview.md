@@ -207,6 +207,8 @@ onnx.checker.check_model("path/to/the/model.onnx")
 # onnx.checker.check_model(loaded_onnx_model) will fail if given >2GB model
 ```
 
+For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).
+
 ### Listing the Operators a Model Depends On
 
 By default, the checker accepts operators of any domain the model imports, even when no schema for them is known. Such a model is valid, but it runs only on runtimes that implement those operators. `onnx.checker.summarize_operators` lists the operators a model uses, including those in subgraphs and in the model-local functions it calls, and says how each is defined:
@@ -517,5 +519,5 @@ import onnx.inliner
 
 model = onnx.load("path/to/the/model.onnx")
 inlined = onnx.inliner.inline_local_functions(model)
-onnx.save("path/to/the/inlinedmodel.onnx")
+onnx.save(inlined, "path/to/the/inlinedmodel.onnx")
 ```

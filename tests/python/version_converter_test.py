@@ -30,6 +30,61 @@ MOD_OPSET_28 = 28
 EINSUM_OPSET_27 = 27
 EINSUM_OPSET_28 = 28
 
+_UNARY_13 = "({T}[2, 3] x) => ({T}[2, 3] y) {{ y = {op}(x) }}"
+_BINARY_13 = "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = {op}(a, b) }}"
+_COMPARE_13 = "({T}[2, 3] a, {T}[2, 3] b) => (bool[2, 3] y) {{ y = {op}(a, b) }}"
+# Single-node graphs for the operators whose opset-13 schema differs from
+# opset 12 only by adding bfloat16. {T} is the element type, {op} the operator.
+BFLOAT16_ONLY_13_GRAPHS = {
+    "Abs": _UNARY_13,
+    "Ceil": _UNARY_13,
+    "Clip": _UNARY_13,
+    "Dropout": _UNARY_13,
+    "Exp": _UNARY_13,
+    "Floor": _UNARY_13,
+    "Log": _UNARY_13,
+    "Neg": _UNARY_13,
+    "Reciprocal": _UNARY_13,
+    "Sigmoid": _UNARY_13,
+    "Sign": _UNARY_13,
+    "Sqrt": _UNARY_13,
+    "Tanh": _UNARY_13,
+    "Max": _BINARY_13,
+    "Mean": _BINARY_13,
+    "Min": _BINARY_13,
+    "Sum": _BINARY_13,
+    "Equal": _COMPARE_13,
+    "Greater": _COMPARE_13,
+    "Less": _COMPARE_13,
+    "ArgMax": "({T}[2, 3] x) => (int64[1, 3] y) {{ y = ArgMax<axis = 0>(x) }}",
+    "ArgMin": "({T}[2, 3] x) => (int64[1, 3] y) {{ y = ArgMin<axis = 0>(x) }}",
+    "Cast": "({T}[2, 3] x) => (float[2, 3] y) {{ y = Cast<to = 1>(x) }}",
+    "Concat": "({T}[2, 3] a, {T}[2, 3] b) => ({T}[4, 3] y) {{ y = Concat<axis = 0>(a, b) }}",
+    "DepthToSpace": "({T}[1, 4, 2, 2] x) => ({T}[1, 1, 4, 4] y) {{ y = DepthToSpace<blocksize = 2>(x) }}",
+    "SpaceToDepth": "({T}[1, 1, 4, 4] x) => ({T}[1, 4, 2, 2] y) {{ y = SpaceToDepth<blocksize = 2>(x) }}",
+    "Expand": "({T}[3, 1] x) => ({T}[3, 4] y) <int64[2] s = {{3, 4}}> {{ y = Expand(x, s) }}",
+    "Flatten": "({T}[2, 3, 4] x) => ({T}[2, 12] y) {{ y = Flatten<axis = 1>(x) }}",
+    "Gather": "({T}[3, 4] x, int64[2] i) => ({T}[2, 4] y) {{ y = Gather<axis = 0>(x, i) }}",
+    "GatherElements": "({T}[3, 4] x, int64[3, 4] i) => ({T}[3, 4] y) {{ y = GatherElements<axis = 0>(x, i) }}",
+    "GatherND": "({T}[3, 4] x, int64[2, 1] i) => ({T}[2, 4] y) {{ y = GatherND(x, i) }}",
+    "Gemm": "({T}[2, 3] a, {T}[3, 4] b) => ({T}[2, 4] y) {{ y = Gemm(a, b) }}",
+    "MatMul": "({T}[2, 3] a, {T}[3, 4] b) => ({T}[2, 4] y) {{ y = MatMul(a, b) }}",
+    "IsNaN": "({T}[2, 3] x) => (bool[2, 3] y) {{ y = IsNaN(x) }}",
+    "LRN": "({T}[1, 3, 2, 2] x) => ({T}[1, 3, 2, 2] y) {{ y = LRN<size = 3>(x) }}",
+    "Mod": "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = Mod<fmod = 1>(a, b) }}",
+    "NonZero": "({T}[2, 3] x) => (int64[2, N] y) {{ y = NonZero(x) }}",
+    "ReduceMax": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMax<axes = [0]>(x) }}",
+    "ReduceMin": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMin<axes = [0]>(x) }}",
+    "ReduceProd": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceProd<axes = [0]>(x) }}",
+    "ScatterElements": "({T}[3, 3] d, int64[2, 3] i, {T}[2, 3] u) => ({T}[3, 3] y) {{ y = ScatterElements(d, i, u) }}",
+    "ScatterND": "({T}[4, 5] d, int64[2, 1] i, {T}[2, 5] u) => ({T}[4, 5] y) {{ y = ScatterND(d, i, u) }}",
+    "Size": "({T}[2, 3] x) => (int64 y) {{ y = Size(x) }}",
+    "Slice": "({T}[3, 4] x) => ({T}[2, 4] y) <int64[1] s = {{0}}, int64[1] e = {{2}}> {{ y = Slice(x, s, e) }}",
+    "SoftmaxCrossEntropyLoss": "({T}[2, 3] s, int64[2] l) => ({T} y) {{ y = SoftmaxCrossEntropyLoss(s, l) }}",
+    "Tile": "({T}[2, 3] x) => ({T}[4, 6] y) <int64[2] r = {{2, 2}}> {{ y = Tile(x, r) }}",
+    "Transpose": "({T}[2, 3] x) => ({T}[3, 2] y) {{ y = Transpose(x) }}",
+}
+
 
 class TestVersionConverter:
     @pytest.mark.parametrize("initial_version,target_version", [(28, 29), (29, 28)])
@@ -3511,6 +3566,29 @@ class TestVersionConverter:
             assert external_data_dict["location"] == data_filename
             assert external_data_dict["offset"] == "0"
             assert external_data_dict["length"] == "24"
+
+    @staticmethod
+    def _bfloat16_only_13_model(op_name: str, elem_type: str) -> ModelProto:
+        graph = BFLOAT16_ONLY_13_GRAPHS[op_name].format(T=elem_type, op=op_name)
+        return onnx.parser.parse_model(
+            f'<ir_version: 8, opset_import: ["" : 13]>\ng {graph}'
+        )
+
+    # 13 -> 12: TypeRestriction rejects bfloat16, the only type these ops added in 13
+    @pytest.mark.parametrize("op_name", sorted(BFLOAT16_ONLY_13_GRAPHS))
+    def test_bfloat16_only_13_12_success(self, op_name: str) -> None:
+        model = self._bfloat16_only_13_model(op_name, "float")
+        converted = onnx.version_converter.convert_version(model, 12)
+        assert converted.opset_import[0].version == 12
+        assert [n.op_type for n in converted.graph.node] == [op_name]
+        checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize("op_name", sorted(BFLOAT16_ONLY_13_GRAPHS))
+    def test_bfloat16_only_13_12_bfloat16_fails(self, op_name: str) -> None:
+        model = self._bfloat16_only_13_model(op_name, "bfloat16")
+        checker.check_model(model, full_check=True)
+        with pytest.raises(RuntimeError, match="unallowed for Opset Version 12"):
+            onnx.version_converter.convert_version(model, 12)
 
     # Where 16 -> 15: TypeRestriction rejects bfloat16
     def test_where_16_15_success(self) -> None:
