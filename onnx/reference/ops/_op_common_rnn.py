@@ -158,7 +158,8 @@ def get_rnn_activation_functions(
     in the order they are applied by the operator (``f`` then ``g`` for GRU,
     ``f`` then ``g`` then ``h`` for LSTM). The *activation_alpha* and
     *activation_beta* values are consumed in the order of the activation
-    functions.
+    functions that take each parameter. Functions that do not take a
+    parameter do not consume a value; missing values use the defaults.
 
     Args:
         activations: value of the ``activations`` attribute, or None if the
@@ -179,9 +180,8 @@ def get_rnn_activation_functions(
         The activation functions, grouped by direction.
 
     Raises:
-        RuntimeError: if the number of activation functions does not match
-            the number of directions, or if the number of alpha or beta
-            values does not match the number of activation functions.
+        RuntimeError: if the activation count is not divisible by the
+            number of activations per direction, or a name is unknown.
     """
     if activations is None:
         activations = default_activations
@@ -191,35 +191,16 @@ def get_rnn_activation_functions(
             f"multiple of the number of activations per direction "
             f"({num_activations_per_direction})."
         )
-    num_directions = len(activations) // num_activations_per_direction
-    if activation_alpha is not None and len(activation_alpha) != len(activations):
-        raise RuntimeError(
-            f"activation_alpha must have the same size as activations "
-            f"({len(activations)}) but got {len(activation_alpha)}."
-        )
-    if activation_beta is not None and len(activation_beta) != len(activations):
-        raise RuntimeError(
-            f"activation_beta must have the same size as activations "
-            f"({len(activations)}) but got {len(activation_beta)}."
-        )
+    alphas = iter(activation_alpha or ())
+    betas = iter(activation_beta or ())
+    functions = []
+    for name in activations:
+        key = name.lower()
+        alpha = next(alphas, None) if key in _DEFAULT_ALPHA else None
+        beta = next(betas, None) if key in _DEFAULT_BETA else None
+        functions.append(get_rnn_activation_function(name, alpha, beta))
+
     return [
-        [
-            get_rnn_activation_function(
-                activations[direction_index * num_activations_per_direction + i],
-                (
-                    activation_alpha[
-                        direction_index * num_activations_per_direction + i
-                    ]
-                    if activation_alpha is not None
-                    else None
-                ),
-                (
-                    activation_beta[direction_index * num_activations_per_direction + i]
-                    if activation_beta is not None
-                    else None
-                ),
-            )
-            for i in range(num_activations_per_direction)
-        ]
-        for direction_index in range(num_directions)
+        functions[i : i + num_activations_per_direction]
+        for i in range(0, len(functions), num_activations_per_direction)
     ]

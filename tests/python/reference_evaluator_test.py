@@ -618,28 +618,44 @@ class TestReferenceEvaluator:
             return [x, np.flip(x, axis=0)]
         return [x]
 
-    @pytest.mark.parametrize(
-        "direction,activations,activation_alpha,activation_beta",
-        [
-            ("forward", ["HardSigmoid", "Relu"], None, None),
-            ("forward", ["LeakyRelu", "Elu"], [0.1, 2.0], None),
-            ("bidirectional", ["HardSigmoid", "Relu", "Sigmoid", "Tanh"], None, None),
-            ("reverse", ["ScaledTanh", "Softsign"], [2.0, 0.0], [0.5, 0.0]),
-        ],
-    )
-    def test_gru_activations(
-        self, direction, activations, activation_alpha, activation_beta
-    ):
-        x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 3, 0)
+    @staticmethod
+    def _rnn_activation_attrs(direction, hidden_size, activation_specs):
+        """Serialize explicit (name, alpha, beta) expectations without padding."""
         attrs = {
             "hidden_size": hidden_size,
             "direction": direction,
-            "activations": activations,
+            "activations": [name for name, _, _ in activation_specs],
         }
-        if activation_alpha is not None:
-            attrs["activation_alpha"] = activation_alpha
-        if activation_beta is not None:
-            attrs["activation_beta"] = activation_beta
+        for key, index in (("activation_alpha", 1), ("activation_beta", 2)):
+            values = [
+                spec[index] for spec in activation_specs if spec[index] is not None
+            ]
+            if values:
+                attrs[key] = values
+        return attrs
+
+    @pytest.mark.parametrize(
+        "direction,activation_specs",
+        [
+            ("forward", [("HardSigmoid", None, None), ("Relu", None, None)]),
+            ("forward", [("LeakyRelu", 0.1, None), ("Elu", 2.0, None)]),
+            ("forward", [("Sigmoid", None, None), ("LeakyRelu", 0.3, None)]),
+            (
+                "bidirectional",
+                [
+                    ("Sigmoid", None, None),
+                    ("Tanh", None, None),
+                    ("HardSigmoid", 0.3, 0.6),
+                    ("Elu", None, None),
+                ],
+            ),
+            ("reverse", [("ScaledTanh", 2.0, 0.5), ("Softsign", None, None)]),
+            ("reverse", [("LeakyRelu", 0.1, None), ("Affine", 2.0, 0.5)]),
+        ],
+    )
+    def test_gru_activations(self, direction, activation_specs):
+        x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 3, 0)
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
         node = make_node("GRU", ["X", "W", "R", "B"], ["Y", "Y_h"], **attrs)
         Y, Y_h = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
 
@@ -663,14 +679,10 @@ class TestReferenceEvaluator:
         expected_y, expected_y_h = [], []
         for d in range(num_directions):
             f = self._rnn_activation_from_spec(
-                activations[d * 2],
-                activation_alpha[d * 2] if activation_alpha else None,
-                activation_beta[d * 2] if activation_beta else None,
+                *activation_specs[d * 2],
             )
             g = self._rnn_activation_from_spec(
-                activations[d * 2 + 1],
-                activation_alpha[d * 2 + 1] if activation_alpha else None,
-                activation_beta[d * 2 + 1] if activation_beta else None,
+                *activation_specs[d * 2 + 1],
             )
             x_d = self._rnn_like_directional_inputs(direction, x)[d]
             y_d, h_d = run_forward(x_d, w[d], r[d], b[d], f, g)
@@ -687,42 +699,44 @@ class TestReferenceEvaluator:
         )
 
     @pytest.mark.parametrize(
-        "direction,activations,activation_alpha,activation_beta",
+        "direction,activation_specs",
         [
-            ("forward", ["Sigmoid", "Relu", "Tanh"], None, None),
             (
                 "forward",
-                ["HardSigmoid", "ScaledTanh", "Elu"],
-                [0.3, 1.5, 2.0],
-                [0.6, 0.7, 0.0],
+                [("Sigmoid", None, None), ("Relu", None, None), ("Tanh", None, None)],
+            ),
+            (
+                "forward",
+                [
+                    ("HardSigmoid", 0.3, 0.6),
+                    ("ScaledTanh", 1.5, 0.7),
+                    ("Elu", 2.0, None),
+                ],
             ),
             (
                 "bidirectional",
-                ["Relu", "Sigmoid", "Tanh", "Tanh", "Relu", "Sigmoid"],
-                None,
-                None,
+                [
+                    ("Relu", None, None),
+                    ("Sigmoid", None, None),
+                    ("Tanh", None, None),
+                    ("Tanh", None, None),
+                    ("Relu", None, None),
+                    ("Sigmoid", None, None),
+                ],
             ),
             (
                 "reverse",
-                ["ThresholdedRelu", "LeakyRelu", "Softplus"],
-                [1.0, 0.1, 0.0],
-                None,
+                [
+                    ("ThresholdedRelu", 1.0, None),
+                    ("LeakyRelu", 0.1, None),
+                    ("Softplus", None, None),
+                ],
             ),
         ],
     )
-    def test_lstm_activations(
-        self, direction, activations, activation_alpha, activation_beta
-    ):
+    def test_lstm_activations(self, direction, activation_specs):
         x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 4, 1)
-        attrs = {
-            "hidden_size": hidden_size,
-            "direction": direction,
-            "activations": activations,
-        }
-        if activation_alpha is not None:
-            attrs["activation_alpha"] = activation_alpha
-        if activation_beta is not None:
-            attrs["activation_beta"] = activation_beta
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
         node = make_node("LSTM", ["X", "W", "R", "B"], ["Y", "Y_h", "Y_c"], **attrs)
         Y, Y_h, Y_c = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
 
@@ -752,19 +766,13 @@ class TestReferenceEvaluator:
         expected_y, expected_y_h, expected_y_c = [], [], []
         for d in range(num_directions):
             f = self._rnn_activation_from_spec(
-                activations[d * 3],
-                activation_alpha[d * 3] if activation_alpha else None,
-                activation_beta[d * 3] if activation_beta else None,
+                *activation_specs[d * 3],
             )
             g = self._rnn_activation_from_spec(
-                activations[d * 3 + 1],
-                activation_alpha[d * 3 + 1] if activation_alpha else None,
-                activation_beta[d * 3 + 1] if activation_beta else None,
+                *activation_specs[d * 3 + 1],
             )
             h = self._rnn_activation_from_spec(
-                activations[d * 3 + 2],
-                activation_alpha[d * 3 + 2] if activation_alpha else None,
-                activation_beta[d * 3 + 2] if activation_beta else None,
+                *activation_specs[d * 3 + 2],
             )
             x_d = self._rnn_like_directional_inputs(direction, x)[d]
             y_d, h_d, c_d = run_forward(x_d, w[d], r[d], b[d], f, g, h)
@@ -785,27 +793,17 @@ class TestReferenceEvaluator:
         )
 
     @pytest.mark.parametrize(
-        "direction,activations,activation_alpha,activation_beta",
+        "direction,activation_specs",
         [
-            ("forward", ["Relu"], None, None),
-            ("forward", ["Affine"], [2.0], [1.0]),
-            ("bidirectional", ["Relu", "Tanh"], None, None),
-            ("reverse", ["LeakyRelu"], [0.2], None),
+            ("forward", [("Relu", None, None)]),
+            ("forward", [("Affine", 2.0, 1.0)]),
+            ("bidirectional", [("Relu", None, None), ("Tanh", None, None)]),
+            ("reverse", [("LeakyRelu", 0.2, None)]),
         ],
     )
-    def test_rnn_activations(
-        self, direction, activations, activation_alpha, activation_beta
-    ):
+    def test_rnn_activations(self, direction, activation_specs):
         x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 1, 2)
-        attrs = {
-            "hidden_size": hidden_size,
-            "direction": direction,
-            "activations": activations,
-        }
-        if activation_alpha is not None:
-            attrs["activation_alpha"] = activation_alpha
-        if activation_beta is not None:
-            attrs["activation_beta"] = activation_beta
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
         node = make_node("RNN", ["X", "W", "R", "B"], ["Y", "Y_h"], **attrs)
         Y, Y_h = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
 
@@ -828,9 +826,7 @@ class TestReferenceEvaluator:
         expected_y, expected_y_h = [], []
         for d in range(num_directions):
             f = self._rnn_activation_from_spec(
-                activations[d],
-                activation_alpha[d] if activation_alpha else None,
-                activation_beta[d] if activation_beta else None,
+                *activation_specs[d],
             )
             x_d = self._rnn_like_directional_inputs(direction, x)[d]
             y_d, h_d = run_forward(x_d, w[d], r[d], b[d], f)
@@ -845,6 +841,37 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(
             Y_h, np.stack(expected_y_h, axis=0), rtol=1e-5, atol=1e-5
         )
+
+    @pytest.mark.parametrize(
+        "candidate,input_value,attributes,expected",
+        [
+            ("LeakyRelu", -1.0, {"activation_alpha": [0.3]}, -0.15),
+            ("LeakyRelu", -1.0, {}, -0.005),
+            ("ThresholdedRelu", 1.0, {}, 0.5),
+            ("ThresholdedRelu", 0.75, {"activation_alpha": [0.75]}, 0.375),
+        ],
+    )
+    def test_gru_activation_parameters_and_threshold(
+        self, candidate, input_value, attributes, expected
+    ):
+        # The update gate is Sigmoid(0) = 0.5 and the initial state is zero.
+        # Only the candidate activation can consume the single alpha.
+        node = make_node(
+            "GRU",
+            ["X", "W", "R"],
+            ["Y", "Y_h"],
+            hidden_size=1,
+            activations=["Sigmoid", candidate],
+            **attributes,
+        )
+        feeds = {
+            "X": np.array([[[input_value]]], dtype=np.float32),
+            "W": np.array([[[0.0], [0.0], [1.0]]], dtype=np.float32),
+            "R": np.zeros((1, 3, 1), dtype=np.float32),
+        }
+        y, y_h = self._run_rnn_like_node(node, feeds)
+        np.testing.assert_allclose(y, [[[[expected]]]], atol=1e-7, rtol=0)
+        np.testing.assert_allclose(y_h, [[[expected]]], atol=1e-7, rtol=0)
 
     def test_gru_unknown_activation(self):
         x, w, r, b, hidden_size = self._rnn_like_inputs("forward", 3, 0)
