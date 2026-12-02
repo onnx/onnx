@@ -504,6 +504,60 @@ class DefaultVersionConverter : public BaseVersionConverter {
         TensorProto_DataType_COMPLEX128,
         TensorProto_DataType_STRING};
     registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(13), OpSetID(12)));
+    // These operators only added bfloat16 to their type constraints in opset 13.
+    const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
+    const std::vector<std::string> bfloat16_new_in_opset_13 = {
+        "Abs",
+        "ArgMax",
+        "ArgMin",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "DepthToSpace",
+        "Dropout",
+        "Equal",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "GatherND",
+        "Gemm",
+        "Greater",
+        "IsNaN",
+        "LRN",
+        "Less",
+        "Log",
+        "MatMul",
+        "Max",
+        "Mean",
+        "Min",
+        "Mod",
+        "Neg",
+        "NonZero",
+        "Reciprocal",
+        "ReduceMax",
+        "ReduceMin",
+        "ReduceProd",
+        "ScatterElements",
+        "ScatterND",
+        "Sigmoid",
+        "Sign",
+        "Size",
+        "Slice",
+        "SoftmaxCrossEntropyLoss",
+        "SpaceToDepth",
+        "Sqrt",
+        "Sum",
+        "Tanh",
+        "Tile",
+        "Transpose",
+    };
+    for (const auto& op_name : bfloat16_new_in_opset_13) {
+      registerAdapter(std::make_unique<TypeRestriction>(op_name, OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    }
     registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(13), OpSetID(12), pad_11_unallowed_types));
     registerAdapter(std::make_unique<AxesInputToAttribute>("ReduceSum", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Squeeze", OpSetID(13), OpSetID(12)));
@@ -554,7 +608,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("PRelu", OpSetID(15), OpSetID(16)));
 
     /******** 16 -> 15 ********/
-    const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
     registerAdapter(std::make_unique<TypeRestriction>("Where", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
     registerAdapter(std::make_unique<Scatter_16_15>("ScatterElements", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
     registerAdapter(std::make_unique<Scatter_16_15>("ScatterND", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
