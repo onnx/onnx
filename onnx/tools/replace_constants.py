@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import TypeVar
+
 import numpy as np
+from google.protobuf.message import Message
 
 from onnx import (
     AttributeProto,
@@ -21,6 +24,14 @@ from onnx.helper import (
     tensor_dtype_to_np_dtype,
 )
 from onnx.numpy_helper import from_array
+
+_Proto = TypeVar("_Proto", bound=Message)
+
+
+def _copy_proto(onx: _Proto) -> _Proto:
+    result = type(onx)()
+    result.CopyFrom(onx)
+    return result
 
 
 def _unique_name(prefix: str, names: set[str]) -> str:
@@ -213,8 +224,7 @@ def replace_initializer_by_constant_of_shape(
                     f"ConstantOfShape was introduced in opset 9 but opset is {opset.version}."
                 )
 
-    result = type(onx)()
-    result.CopyFrom(onx)
+    result = _copy_proto(onx)
     graphs: tuple[GraphProto | FunctionProto, ...]
     if isinstance(result, ModelProto):
         if ir_version is not None:
@@ -278,11 +288,11 @@ def _replace_graph(
                         shape_name, TensorProto.INT64, [len(init.dims)]
                     )
                 )
-        for init in onx.sparse_initializer:
-            if np.prod(init.dims, dtype=np.int64) > threshold:
+        for sparse_init in onx.sparse_initializer:
+            if np.prod(sparse_init.dims, dtype=np.int64) > threshold:
                 raise NotImplementedError(
                     "This feature is not yet implemented for a sparse initializer "
-                    f"(indices.name={init.indices.name!r}, values.name={init.values.name!r})."
+                    f"(indices.name={sparse_init.indices.name!r}, values.name={sparse_init.values.name!r})."
                 )
         del onx.initializer[:]
         onx.initializer.extend(new_inits)
