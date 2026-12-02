@@ -30,6 +30,10 @@ from a base-directory pathname.
 Locations must be non-empty relative paths, must name a file, and must not
 contain a parent-directory component after lexical normalization. Filenames
 containing two dots remain valid. Absolute and rooted paths are rejected before file access.
+Locations must not contain a NUL character, which would end the path a native
+open sees, or `:`, which Windows reads as a drive prefix (`C:data.bin`) or an
+NTFS alternate data stream (`data.bin:stream`). Both are rejected on every
+platform, since locations are relative POSIX paths.
 
 ### Layer 2: Pinned, Component-Relative Resolution
 
