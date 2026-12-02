@@ -93,6 +93,15 @@ std::filesystem::path check_external_data_location_syntax(
         tensor_name,
         ") should not be empty.");
   }
+  // Native opens stop at the first NUL, so the file opened would not be the
+  // location validated here. Python's open() rejects such paths as well.
+  if (location.find('\0') != std::string::npos) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") must not contain a NUL character.");
+  }
   if (file_path.is_absolute()) {
     fail_check_with_code(
         error_code::kExternalDataLocationInvalid,
