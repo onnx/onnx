@@ -6475,6 +6475,36 @@ class TestShapeInference(TestShapeInferenceHelper):
             ],
         )
 
+    def test_split_num_outputs_last_chunk_product_overflows(self) -> None:
+        # Chunks of 2 elements: 2 * 2**62 overflows int64. The last chunk would
+        # be -1, so no valid chunking exists; inference must not overflow.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2**63 - 1,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**62 + 1)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_empty_dimension(self) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (0,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (0,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (0,)),
+            ],
+        )
+
     def test_GLU_partial(self) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5, 6, 7))],

@@ -1225,9 +1225,13 @@ ONNX_OPERATOR_SET_SCHEMA(
               // All chunks have ceil(dim / num_outputs) elements, except the last,
               // which holds the remainder.
               const int64_t chunk_size = (split_dim_value / num_outputs) + (split_dim_value % num_outputs != 0 ? 1 : 0);
-              const int64_t last_chunk_size =
-                  checkedSubtract(split_dim_value, checkedMultiply(chunk_size, num_outputs - 1));
-              if (last_chunk_size < 0) {
+              // The last chunk is split_dim_value - chunk_size * (num_outputs - 1).
+              // Decide whether it is negative before forming the product, which
+              // overflows int64 for a huge 'num_outputs'. A negative dimension
+              // always leaves a negative last chunk.
+              const bool has_valid_chunking =
+                  split_dim_value >= 0 && (chunk_size == 0 || num_outputs - 1 <= split_dim_value / chunk_size);
+              if (!has_valid_chunking) {
                 // No valid chunking exists, but the node may sit in an If branch
                 // that is not taken at runtime (AffineGrid's function body splits
                 // a 4- or 5-element shape both ways). Leave the split dimension
@@ -1238,6 +1242,8 @@ ONNX_OPERATOR_SET_SCHEMA(
                 }
                 return;
               }
+              // Cannot overflow: the product is at most split_dim_value here.
+              const int64_t last_chunk_size = split_dim_value - (chunk_size * (num_outputs - 1));
               // Only the node's outputs need a size. Sizing the vector by
               // 'num_outputs' would let a large attribute value force a huge allocation.
               const auto num_node_outputs = static_cast<int64_t>(ctx.getNumOutputs());
