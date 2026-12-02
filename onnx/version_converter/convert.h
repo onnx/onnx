@@ -1258,4 +1258,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
 };
 
 ONNX_API ModelProto ConvertVersion(const ModelProto& mp_in, int target_version);
+// Same as above, but sends adapter warnings to `warning_handler` instead of std::cerr.
+ONNX_API ModelProto
+ConvertVersion(const ModelProto& mp_in, int target_version, const ConversionWarningHandler& warning_handler);
 } // namespace ONNX_NAMESPACE::version_conversion

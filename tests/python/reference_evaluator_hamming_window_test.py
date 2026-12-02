@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -67,15 +69,18 @@ def test_hamming_conversion_uses_target_coefficients(
     source, target, periodic, dtype, capfd
 ):
     model = make_window_model(source, periodic, dtype)
-    converted = version_converter.convert_version(model, target)
-    warning = capfd.readouterr().err
+    with pytest.warns(UserWarning) as record:
+        converted = version_converter.convert_version(model, target)
+    assert capfd.readouterr().err == ""
+    assert len(record) == 1
+    assert record[0].filename == __file__
+    warning = str(record[0].message)
     initial, final = (28, 29) if target >= 29 else (29, 28)
     coefficients = (
         "25/46, 21/46 to 0.54, 0.46" if target >= 29 else "0.54, 0.46 to 25/46, 21/46"
     )
-    assert (
-        f"Warning: converting HammingWindow from opset {initial} to opset {final}"
-        in warning
+    assert warning.startswith(
+        f"converting HammingWindow from opset {initial} to opset {final}"
     )
     assert f"changes its coefficients from {coefficients}" in warning
     assert "Expand the source HammingWindow function before conversion" in warning
@@ -93,12 +98,29 @@ def test_hamming_conversion_uses_target_coefficients(
 
 
 @pytest.mark.parametrize("source,target", [(17, 28), (28, 17), (29, 29)])
-def test_hamming_conversion_without_coefficient_change(source, target, capfd):
+def test_hamming_conversion_without_coefficient_change(source, target):
     model = make_window_model(source, None, None)
-    converted = version_converter.convert_version(model, target)
-    assert "HammingWindow" not in capfd.readouterr().err
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        converted = version_converter.convert_version(model, target)
     assert converted.opset_import[0].version == target
     assert converted.graph.node == model.graph.node
+
+
+@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
+def test_hamming_conversion_warning_follows_python_filters(source, target, capfd):
+    model = make_window_model(source, None, None)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="converting HammingWindow")
+        warnings.simplefilter("error", append=True)
+        converted = version_converter.convert_version(model, target)
+    assert capfd.readouterr().err == ""
+    assert converted.graph.node == model.graph.node
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="converting HammingWindow")
+        with pytest.raises(UserWarning, match="converting HammingWindow"):
+            version_converter.convert_version(model, target)
 
 
 @pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
@@ -142,7 +164,8 @@ def test_hamming_conversion_in_subgraphs(source, target, placement):
         ),
         opset_imports=[helper.make_opsetid("", source)],
     )
-    converted = version_converter.convert_version(model, target)
+    with pytest.warns(UserWarning, match="converting HammingWindow"):
+        converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
     assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
     model.opset_import[0].version = target
@@ -214,7 +237,8 @@ def test_hamming_conversion_avoids_unused_enclosing_names(
         opset_imports=[helper.make_opsetid("", source)],
     )
     onnx.checker.check_model(model, full_check=True)
-    converted = version_converter.convert_version(model, target)
+    with pytest.warns(UserWarning, match="converting HammingWindow"):
+        converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
     assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
     model.opset_import[0].version = target
@@ -282,7 +306,8 @@ def test_hamming_conversion_keeps_shadowed_descendant_capture(source, target):
         opset_imports=[helper.make_opsetid("", source)],
     )
     onnx.checker.check_model(model, full_check=True)
-    converted = version_converter.convert_version(model, target)
+    with pytest.warns(UserWarning, match="converting HammingWindow"):
+        converted = version_converter.convert_version(model, target)
     onnx.checker.check_model(converted, full_check=True)
     assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
     model.opset_import[0].version = target

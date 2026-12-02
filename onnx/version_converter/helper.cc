@@ -6,9 +6,31 @@
 
 #include "onnx/version_converter/helper.h"
 
+#include <iostream>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace ONNX_NAMESPACE::version_conversion {
+namespace {
+thread_local ConversionWarningHandler current_warning_handler;
+} // namespace
+
+ScopedConversionWarningHandler::ScopedConversionWarningHandler(ConversionWarningHandler handler)
+    : previous_(std::exchange(current_warning_handler, std::move(handler))) {}
+
+ScopedConversionWarningHandler::~ScopedConversionWarningHandler() {
+  current_warning_handler = std::move(previous_);
+}
+
+void EmitConversionWarning(const std::string& message) {
+  if (current_warning_handler) {
+    current_warning_handler(message);
+  } else {
+    std::cerr << "Warning: " << message << '\n';
+  }
+}
+
 int check_numpy_unibroadcastable_and_require_broadcast(
     const std::vector<Dimension>& input1_sizes,
     const std::vector<Dimension>& input2_sizes) {

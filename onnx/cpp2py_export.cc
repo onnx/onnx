@@ -698,7 +698,10 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
   version_converter.def("convert_version", [](const nb::bytes& bytes, int target) {
     ModelProto proto{};
     ParseProtoFromPyBytesOrThrow(&proto, bytes);
-    return ProtoToBytes(version_conversion::ConvertVersion(proto, target));
+    std::vector<std::string> warnings;
+    auto converted = version_conversion::ConvertVersion(
+        proto, target, [&warnings](const std::string& message) { warnings.push_back(message); });
+    return nb::make_tuple(ProtoToBytes(converted), warnings);
   });
 
   // Submodule `inliner`
