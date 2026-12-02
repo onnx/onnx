@@ -8,47 +8,50 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from onnx import checker, defs, helper, inliner, onnx_pb, reference, shape_inference
-from onnx.reference import op_run
+import onnx
+import onnx.inliner
+import onnx.reference
+import onnx.reference.op_run
+import onnx.shape_inference
 
 
-class Softplus(op_run.OpRunExpand):
+class Softplus(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class Elu(op_run.OpRunExpand):
+class Elu(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class Selu(op_run.OpRunExpand):
+class Selu(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class Celu(op_run.OpRunExpand):
+class Celu(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class Mish(op_run.OpRunExpand):
+class Mish(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class ReduceLogSumExp(op_run.OpRunExpand):
+class ReduceLogSumExp(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class LogCumSumExp(op_run.OpRunExpand):
+class LogCumSumExp(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class LogSoftmax(op_run.OpRunExpand):
+class LogSoftmax(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class SoftmaxCrossEntropyLoss(op_run.OpRunExpand):
+class SoftmaxCrossEntropyLoss(onnx.reference.op_run.OpRunExpand):
     pass
 
 
-class NegativeLogLikelihoodLoss(op_run.OpRunExpand):
+class NegativeLogLikelihoodLoss(onnx.reference.op_run.OpRunExpand):
     pass
 
 
@@ -70,44 +73,46 @@ _FUNCTIONS = [op.__name__ for op in _FUNCTION_OPS]
 
 
 def _expand(op, feeds, output_shapes, *, opset=_OPSET, inline=True, **attributes):
-    node = helper.make_node(op, list(feeds), list(output_shapes), **attributes)
-    dtype = helper.np_dtype_to_tensor_dtype(next(iter(feeds.values())).dtype)
-    model = helper.make_model(
-        helper.make_graph(
+    node = onnx.helper.make_node(op, list(feeds), list(output_shapes), **attributes)
+    dtype = onnx.helper.np_dtype_to_tensor_dtype(next(iter(feeds.values())).dtype)
+    model = onnx.helper.make_model(
+        onnx.helper.make_graph(
             [node],
             "stable_math",
             [
-                helper.make_tensor_value_info(
+                onnx.helper.make_tensor_value_info(
                     name,
-                    helper.np_dtype_to_tensor_dtype(value.dtype),
+                    onnx.helper.np_dtype_to_tensor_dtype(value.dtype),
                     [None] * value.ndim,
                 )
                 for name, value in feeds.items()
             ],
             [
-                helper.make_tensor_value_info(name, dtype, shape)
+                onnx.helper.make_tensor_value_info(name, dtype, shape)
                 for name, shape in output_shapes.items()
             ],
         ),
-        opset_imports=[helper.make_opsetid("", opset)],
+        opset_imports=[onnx.helper.make_opsetid("", opset)],
     )
     if not inline:
-        return model, reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
-    expanded = inliner.inline_selected_functions(
+        return model, onnx.reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
+    expanded = onnx.inliner.inline_selected_functions(
         model, [("", name) for name in _FUNCTIONS], inline_schema_functions=True
     )
     assert not any(node.op_type in _FUNCTIONS for node in expanded.graph.node)
-    checker.check_model(expanded)
-    inferred = shape_inference.infer_shapes(expanded, strict_mode=True, check_type=True)
-    checker.check_model(inferred)
-    return expanded, reference.ReferenceEvaluator(inferred)
+    onnx.checker.check_model(expanded)
+    inferred = onnx.shape_inference.infer_shapes(
+        expanded, strict_mode=True, check_type=True
+    )
+    onnx.checker.check_model(inferred)
+    return expanded, onnx.reference.ReferenceEvaluator(inferred)
 
 
 def _op_types(nodes):
     for node in nodes:
         yield node.op_type
         for attr in node.attribute:
-            if attr.type == onnx_pb.AttributeProto.GRAPH:
+            if attr.type == onnx.AttributeProto.GRAPH:
                 yield from _op_types(attr.g.node)
 
 
@@ -127,14 +132,14 @@ def _assert_close(actual, expected):
     "op", ["Softplus", "Elu", "Selu", "Celu", "Mish", "ReduceLogSumExp"]
 )
 def test_stable_math_function_versions(op):
-    schema = defs.get_schema(op, 29)
+    schema = onnx.defs.get_schema(op, 29)
     legacy_version = max(v for v in schema.function_opset_versions if v < _OPSET)
-    old = onnx_pb.FunctionProto.FromString(
+    old = onnx.FunctionProto.FromString(
         schema.get_function_with_opset_version(legacy_version)
     )
-    new = onnx_pb.FunctionProto.FromString(schema.get_function_with_opset_version(29))
-    checker.check_function(old)
-    checker.check_function(new)
+    new = onnx.FunctionProto.FromString(schema.get_function_with_opset_version(29))
+    onnx.checker.check_function(old)
+    onnx.checker.check_function(new)
     assert next(o.version for o in old.opset_import if o.domain == "") < _OPSET
     assert next(o.version for o in new.opset_import if o.domain == "") == _OPSET
 
@@ -285,12 +290,12 @@ def test_mish_function_single_promotion(dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_unpromoted_context_function_avoids_round_trip_copies(op, dtype):
     input_name = "input" if op == "LogSoftmax" else "X"
-    x_type = helper.make_tensor_type_proto(
-        helper.np_dtype_to_tensor_dtype(np.dtype(dtype)), [2, 3]
+    x_type = onnx.helper.make_tensor_type_proto(
+        onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype)), [2, 3]
     )
-    node = helper.make_node(op, [input_name], ["Y"])
-    schema = defs.get_schema(op, _OPSET)
-    function = onnx_pb.FunctionProto.FromString(
+    node = onnx.helper.make_node(op, [input_name], ["Y"])
+    schema = onnx.defs.get_schema(op, _OPSET)
+    function = onnx.FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             _OPSET, node.SerializeToString(), [x_type.SerializeToString()]
         )
@@ -397,11 +402,9 @@ def test_reduce_log_sum_exp_function_scalar(keepdims, noop):
 
 
 def test_reduce_log_sum_exp_function_unknown_rank():
-    schema = defs.get_schema("ReduceLogSumExp", 29)
-    function = onnx_pb.FunctionProto.FromString(
-        schema.get_function_with_opset_version(29)
-    )
-    evaluator = reference.ReferenceEvaluator(function)
+    schema = onnx.defs.get_schema("ReduceLogSumExp", 29)
+    function = onnx.FunctionProto.FromString(schema.get_function_with_opset_version(29))
+    evaluator = onnx.reference.ReferenceEvaluator(function)
     axes = np.array([-1], dtype=np.int64)
     for shape in ((3,), (2, 1, 3), (2, 0, 3), (1, 2, 3, 4)):
         x = np.arange(np.prod(shape), dtype=np.float64).reshape(shape) - 12
@@ -504,10 +507,10 @@ def test_activation_function_legacy_dependencies(op, inline):
 def test_cross_entropy_function_optional_output(opset, outputs):
     scores = np.array([[0, -1, -2]], dtype=np.float32)
     labels = np.array([0], dtype=np.int64)
-    model = helper.make_model(
-        helper.make_graph(
+    model = onnx.helper.make_model(
+        onnx.helper.make_graph(
             [
-                helper.make_node(
+                onnx.helper.make_node(
                     "SoftmaxCrossEntropyLoss",
                     ["scores", "labels"],
                     outputs,
@@ -516,21 +519,23 @@ def test_cross_entropy_function_optional_output(opset, outputs):
             ],
             "cross_entropy_optional_output",
             [
-                helper.make_tensor_value_info(
-                    "scores", onnx_pb.TensorProto.FLOAT, [1, 3]
+                onnx.helper.make_tensor_value_info(
+                    "scores", onnx.TensorProto.FLOAT, [1, 3]
                 ),
-                helper.make_tensor_value_info("labels", onnx_pb.TensorProto.INT64, [1]),
+                onnx.helper.make_tensor_value_info(
+                    "labels", onnx.TensorProto.INT64, [1]
+                ),
             ],
             [
-                helper.make_tensor_value_info(name, onnx_pb.TensorProto.FLOAT, shape)
+                onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
                 for name, shape in zip(outputs, [(1,), (1, 3)], strict=False)
                 if name
             ],
         ),
-        opset_imports=[helper.make_opsetid("", opset)],
+        opset_imports=[onnx.helper.make_opsetid("", opset)],
     )
-    checker.check_model(model)
-    evaluator = reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
+    onnx.checker.check_model(model)
+    evaluator = onnx.reference.ReferenceEvaluator(model, new_ops=_FUNCTION_OPS)
     actual = evaluator.run(None, {"scores": scores, "labels": labels})
     log_prob = scores.astype(np.float64) - np.logaddexp.reduce(
         scores.astype(np.float64), axis=1, keepdims=True
@@ -542,20 +547,20 @@ def test_cross_entropy_function_optional_output(opset, outputs):
 
 
 def test_context_dependent_function_selects_latest_applicable_builder():
-    schema = defs.get_schema("SoftmaxCrossEntropyLoss", 29)
-    node = helper.make_node(
+    schema = onnx.defs.get_schema("SoftmaxCrossEntropyLoss", 29)
+    node = onnx.helper.make_node(
         "SoftmaxCrossEntropyLoss", ["X", "labels"], ["loss"], reduction="none"
     )
     types = [
-        helper.make_tensor_type_proto(onnx_pb.TensorProto.FLOAT, [1, 3]),
-        helper.make_tensor_type_proto(onnx_pb.TensorProto.INT64, [1]),
+        onnx.helper.make_tensor_type_proto(onnx.TensorProto.FLOAT, [1, 3]),
+        onnx.helper.make_tensor_type_proto(onnx.TensorProto.INT64, [1]),
     ]
-    function = onnx_pb.FunctionProto.FromString(
+    function = onnx.FunctionProto.FromString(
         schema.get_context_dependent_function_with_opset_version(
             29, node.SerializeToString(), [t.SerializeToString() for t in types]
         )
     )
-    checker.check_function(function)
+    onnx.checker.check_function(function)
     assert any(node.op_type == "LogSoftmax" for node in function.node)
     assert next(o.version for o in function.opset_import if o.domain == "") == _OPSET
     assert not schema.get_context_dependent_function_with_opset_version(
