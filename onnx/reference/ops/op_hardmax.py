@@ -11,7 +11,7 @@ from onnx.reference.ops.op_softmax import _run_on_2d
 
 class Hardmax_13(OpRunUnaryNum):
     def _run(self, x, axis=None):
-        axis = axis or self.axis
+        axis = self.axis if axis is None else axis
         if x.size == 0:
             return (x,)
         x_argmax = np.argmax(x, axis=axis)

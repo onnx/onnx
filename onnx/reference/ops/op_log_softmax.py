@@ -3,20 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import numpy as np
+from onnx.reference.ops._op import OpRunUnaryNum
+from onnx.reference.ops._op_common_softmax import _log_softmax
+from onnx.reference.ops.op_softmax import _run_on_2d
 
-from onnx.reference.ops.op_softmax import Softmax_13, _run_on_2d
 
-
-class LogSoftmax_13(Softmax_13):
+class LogSoftmax_13(OpRunUnaryNum):
     def _run(self, X, axis=None):
-        if X.size == 0:
-            return (X,)
-        axis = self.axis if axis is None else axis
-        tmp = X - X.max(axis=axis, keepdims=True)
-        Y = tmp - np.log(np.exp(tmp).sum(axis=axis, keepdims=True))
-        Y = Y.astype(X.dtype)
-        return (Y,)
+        return (_log_softmax(X, self.axis if axis is None else axis),)
 
 
 class LogSoftmax_1(LogSoftmax_13):

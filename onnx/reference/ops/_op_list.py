@@ -54,7 +54,8 @@ __all__ = [
     "Cast_24",
     "CastLike_15",
     "CastLike_19",
-    "CausalConvWithState",
+    "CausalConvWithState_27",
+    "CausalConvWithState_29",
     "Ceil",
     "Celu",
     "CenterCropPad",
@@ -82,6 +83,7 @@ __all__ = [
     "DequantizeLinear_21",
     "DequantizeLinear_23",
     "DequantizeLinear_25",
+    "DequantizePacked",
     "Det",
     "DFT_17",
     "DFT_20",
@@ -94,6 +96,7 @@ __all__ = [
     "Equal",
     "Erf",
     "Exp",
+    "Expm1",
     "Expand",
     "EyeLike",
     "Flatten",
@@ -101,8 +104,10 @@ __all__ = [
     "Gather",
     "GatherElements",
     "GatherND",
+    "GeGLU",
     "Gemm_6",
     "Gemm_7",
+    "Gemm_29",
     "GlobalAveragePool",
     "GlobalLpPool",
     "GlobalMaxPool",
@@ -111,7 +116,8 @@ __all__ = [
     "GridSample_16",
     "GridSample_20",
     "GRU",
-    "HammingWindow",
+    "HammingWindow_17",
+    "HammingWindow_29",
     "HannWindow",
     "HardSigmoid",
     "Hardmax_1",
@@ -128,6 +134,8 @@ __all__ = [
     "LessOrEqual",
     "LinearAttention",
     "Log",
+    "Log1p",
+    "LogCumSumExp",
     "LogSoftmax_1",
     "LogSoftmax_13",
     "Loop",
@@ -141,6 +149,9 @@ __all__ = [
     "MaxPool",
     "MaxUnpool",
     "Mean",
+    "MeanVarianceNormalization_9",
+    "MeanVarianceNormalization_13",
+    "MeanVarianceNormalization_29",
     "MelWeightMatrix",
     "Min",
     "Mod",
@@ -155,6 +166,7 @@ __all__ = [
     "OptionalGetElement",
     "OptionalHasElement",
     "Or",
+    "Pack",
     "Pad_1",
     "Pad_2",
     "Pad_11",
@@ -262,6 +274,7 @@ __all__ = [
     "Transpose",
     "Trilu",
     "Unique",
+    "Unpack",
     "Unsqueeze_1",
     "Unsqueeze_11",
     "Unsqueeze_13",
@@ -271,6 +284,7 @@ __all__ = [
 ]
 
 import textwrap
+from collections.abc import Callable as _Callable  # noqa: TC003
 from typing import Any
 
 from onnx import FunctionProto, NodeProto, TypeProto
@@ -324,7 +338,10 @@ from onnx.reference.ops.op_bitwise_xor import BitwiseXor
 from onnx.reference.ops.op_blackman_window import BlackmanWindow
 from onnx.reference.ops.op_cast import Cast_1, Cast_19, Cast_24
 from onnx.reference.ops.op_cast_like import CastLike_15, CastLike_19
-from onnx.reference.ops.op_causal_conv_with_state import CausalConvWithState
+from onnx.reference.ops.op_causal_conv_with_state import (
+    CausalConvWithState_27,
+    CausalConvWithState_29,
+)
 from onnx.reference.ops.op_ceil import Ceil
 from onnx.reference.ops.op_celu import Celu
 from onnx.reference.ops.op_center_crop_pad import CenterCropPad
@@ -355,6 +372,7 @@ from onnx.reference.ops.op_dequantize_linear import (
     DequantizeLinear_23,
     DequantizeLinear_25,
 )
+from onnx.reference.ops.op_dequantize_packed import DequantizePacked
 from onnx.reference.ops.op_det import Det
 from onnx.reference.ops.op_dft import DFT_17, DFT_20
 from onnx.reference.ops.op_div import Div
@@ -366,13 +384,15 @@ from onnx.reference.ops.op_equal import Equal
 from onnx.reference.ops.op_erf import Erf
 from onnx.reference.ops.op_exp import Exp
 from onnx.reference.ops.op_expand import Expand
+from onnx.reference.ops.op_expm1 import Expm1
 from onnx.reference.ops.op_eyelike import EyeLike
 from onnx.reference.ops.op_flatten import Flatten
 from onnx.reference.ops.op_floor import Floor
 from onnx.reference.ops.op_gather import Gather
 from onnx.reference.ops.op_gather_elements import GatherElements
 from onnx.reference.ops.op_gathernd import GatherND
-from onnx.reference.ops.op_gemm import Gemm_6, Gemm_7
+from onnx.reference.ops.op_geglu import GeGLU
+from onnx.reference.ops.op_gemm import Gemm_6, Gemm_7, Gemm_29
 from onnx.reference.ops.op_global_average_pool import GlobalAveragePool
 from onnx.reference.ops.op_global_lp_pool import GlobalLpPool
 from onnx.reference.ops.op_global_max_pool import GlobalMaxPool
@@ -380,7 +400,7 @@ from onnx.reference.ops.op_greater import Greater
 from onnx.reference.ops.op_greater_or_equal import GreaterOrEqual
 from onnx.reference.ops.op_grid_sample import GridSample_16, GridSample_20
 from onnx.reference.ops.op_gru import GRU
-from onnx.reference.ops.op_hamming_window import HammingWindow
+from onnx.reference.ops.op_hamming_window import HammingWindow_17, HammingWindow_29
 from onnx.reference.ops.op_hann_window import HannWindow
 from onnx.reference.ops.op_hard_sigmoid import HardSigmoid
 from onnx.reference.ops.op_hardmax import Hardmax_1, Hardmax_13
@@ -396,6 +416,8 @@ from onnx.reference.ops.op_less import Less
 from onnx.reference.ops.op_less_or_equal import LessOrEqual
 from onnx.reference.ops.op_linear_attention import LinearAttention
 from onnx.reference.ops.op_log import Log
+from onnx.reference.ops.op_log1p import Log1p
+from onnx.reference.ops.op_log_cum_sum_exp import LogCumSumExp
 from onnx.reference.ops.op_log_softmax import LogSoftmax_1, LogSoftmax_13
 from onnx.reference.ops.op_loop import Loop
 from onnx.reference.ops.op_lp_normalization import LpNormalization
@@ -408,6 +430,11 @@ from onnx.reference.ops.op_max import Max
 from onnx.reference.ops.op_max_pool import MaxPool
 from onnx.reference.ops.op_max_unpool import MaxUnpool
 from onnx.reference.ops.op_mean import Mean
+from onnx.reference.ops.op_mean_variance_normalization import (
+    MeanVarianceNormalization_9,
+    MeanVarianceNormalization_13,
+    MeanVarianceNormalization_29,
+)
 from onnx.reference.ops.op_mel_weight_matrix import MelWeightMatrix
 from onnx.reference.ops.op_min import Min
 from onnx.reference.ops.op_mod import Mod
@@ -422,6 +449,7 @@ from onnx.reference.ops.op_optional import Optional
 from onnx.reference.ops.op_optional_get_element import OptionalGetElement
 from onnx.reference.ops.op_optional_has_element import OptionalHasElement
 from onnx.reference.ops.op_or import Or
+from onnx.reference.ops.op_pack import Pack
 from onnx.reference.ops.op_pad import Pad_1, Pad_2, Pad_11, Pad_18
 from onnx.reference.ops.op_pow import Pow
 from onnx.reference.ops.op_prelu import PRelu
@@ -512,6 +540,7 @@ from onnx.reference.ops.op_topk import TopK_1, TopK_10, TopK_11
 from onnx.reference.ops.op_transpose import Transpose
 from onnx.reference.ops.op_trilu import Trilu
 from onnx.reference.ops.op_unique import Unique
+from onnx.reference.ops.op_unpack import Unpack
 from onnx.reference.ops.op_unsqueeze import Unsqueeze_1, Unsqueeze_11, Unsqueeze_13
 from onnx.reference.ops.op_upsample import Upsample
 from onnx.reference.ops.op_where import Where
@@ -530,7 +559,7 @@ def load_op(
     node: NodeProto | None = None,
     input_types: list[TypeProto] | None = None,
     expand: bool = False,
-    evaluator_cls: type | None = None,
+    evaluator_cls: _Callable[[FunctionProto], Any] | None = None,
 ) -> Any:
     """Loads the implemented for a specified operator.
 
@@ -545,7 +574,7 @@ def load_op(
             operator defines a function which is context dependent
         expand: use the function implemented in the schema instead of
             its reference implementation
-        evaluator_cls: evaluator to use
+        evaluator_cls: factory for evaluating a schema-defined function
 
     Returns:
         class
@@ -573,7 +602,14 @@ def load_op(
                 f"and domain {domain!r}. Did you recompile the sources after updating the repository?"
             ) from None
         if schema.has_function:
-            body = schema.function_body
+            function_bytes = schema.get_function_with_opset_version(version)
+            if not function_bytes:
+                raise RuntimeImplementationError(
+                    f"No function body for operator {op_type!r} from domain {domain!r} "
+                    f"is available at opset {version}. Use its native implementation "
+                    f"or an opset with a function body: {schema.function_opset_versions}."
+                )
+            body = FunctionProto.FromString(function_bytes)
             assert evaluator_cls is not None, (
                 f"evaluator_cls must be specified to implement operator {op_type!r} from domain {domain!r}"
             )
@@ -586,11 +622,23 @@ def load_op(
                     f"and domain {domain!r}, the operator has a context dependent function. "
                     f"but argument node or input_types is not defined (input_types={input_types})."
                 )
-            body = schema.get_context_dependent_function(
-                node.SerializeToString(), [it.SerializeToString() for it in input_types]
+            body = schema.get_context_dependent_function_with_opset_version(
+                version,
+                node.SerializeToString(),
+                [it.SerializeToString() for it in input_types],
             )
+            if not body:
+                raise RuntimeImplementationError(
+                    f"Cannot build a context-dependent function for operator {op_type!r} "
+                    f"from domain {domain!r} at opset {version}. Provide concrete attributes "
+                    "and supported input types, or register a custom implementation."
+                )
             proto = FunctionProto()
             proto.ParseFromString(body)
+            output_count = len(node.output)
+            while output_count and not node.output[output_count - 1]:
+                output_count -= 1
+            del proto.output[output_count:]
             assert evaluator_cls is not None, (
                 f"evaluator_cls must be specified to evaluate function {proto.name!r}"
             )
