@@ -47,6 +47,7 @@
 #include "onnx/version_converter/adapters/pad_10_11.h"
 #include "onnx/version_converter/adapters/pad_18_17.h"
 #include "onnx/version_converter/adapters/pad_19_18.h"
+#include "onnx/version_converter/adapters/q_dq_13_12.h"
 #include "onnx/version_converter/adapters/q_dq_21_20.h"
 #include "onnx/version_converter/adapters/quantize_linear_28_27.h"
 #include "onnx/version_converter/adapters/range_27_26.h"
@@ -587,6 +588,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Split_13_12>());
     registerAdapter(std::make_unique<Softmax_13_12>("Softmax"));
     registerAdapter(std::make_unique<Softmax_13_12>("LogSoftmax"));
+    registerAdapter(std::make_unique<QDQ_13_12>("QuantizeLinear"));
+    registerAdapter(std::make_unique<QDQ_13_12>("DequantizeLinear"));
 
     /******** 13 -> 14 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(13), OpSetID(14)));
