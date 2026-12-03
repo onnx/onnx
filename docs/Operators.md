@@ -74,6 +74,7 @@ For an operator input/output's differentiability, it can be differentiable,
 |<a href="#Identity">Identity</a>|<a href="Changelog.md#Identity-25">25</a>, <a href="Changelog.md#Identity-24">24</a>, <a href="Changelog.md#Identity-23">23</a>, <a href="Changelog.md#Identity-21">21</a>, <a href="Changelog.md#Identity-19">19</a>, <a href="Changelog.md#Identity-16">16</a>, <a href="Changelog.md#Identity-14">14</a>, <a href="Changelog.md#Identity-13">13</a>, <a href="Changelog.md#Identity-1">1</a>|
 |<a href="#If">If</a>|<a href="Changelog.md#If-25">25</a>, <a href="Changelog.md#If-24">24</a>, <a href="Changelog.md#If-23">23</a>, <a href="Changelog.md#If-21">21</a>, <a href="Changelog.md#If-19">19</a>, <a href="Changelog.md#If-16">16</a>, <a href="Changelog.md#If-13">13</a>, <a href="Changelog.md#If-11">11</a>, <a href="Changelog.md#If-1">1</a>|
 |<a href="#ImageDecoder">ImageDecoder</a>|<a href="Changelog.md#ImageDecoder-20">20</a>|
+|<a href="#InitPRNG">InitPRNG</a>|<a href="Changelog.md#InitPRNG-29">29</a>|
 |<a href="#InstanceNormalization">InstanceNormalization</a>|<a href="Changelog.md#InstanceNormalization-22">22</a>, <a href="Changelog.md#InstanceNormalization-6">6</a>, <a href="Changelog.md#InstanceNormalization-1">1</a>|
 |<a href="#IsInf">IsInf</a>|<a href="Changelog.md#IsInf-20">20</a>, <a href="Changelog.md#IsInf-10">10</a>|
 |<a href="#IsNaN">IsNaN</a>|<a href="Changelog.md#IsNaN-20">20</a>, <a href="Changelog.md#IsNaN-13">13</a>, <a href="Changelog.md#IsNaN-9">9</a>|
@@ -112,10 +113,10 @@ For an operator input/output's differentiability, it can be differentiable,
 |<a href="#QLinearMatMul">QLinearMatMul</a>|<a href="Changelog.md#QLinearMatMul-21">21</a>, <a href="Changelog.md#QLinearMatMul-10">10</a>|
 |<a href="#QuantizeLinear">QuantizeLinear</a>|<a href="Changelog.md#QuantizeLinear-28">28</a>, <a href="Changelog.md#QuantizeLinear-25">25</a>, <a href="Changelog.md#QuantizeLinear-24">24</a>, <a href="Changelog.md#QuantizeLinear-23">23</a>, <a href="Changelog.md#QuantizeLinear-21">21</a>, <a href="Changelog.md#QuantizeLinear-19">19</a>, <a href="Changelog.md#QuantizeLinear-13">13</a>, <a href="Changelog.md#QuantizeLinear-10">10</a>|
 |<a href="#RNN">RNN</a>|<a href="Changelog.md#RNN-22">22</a>, <a href="Changelog.md#RNN-14">14</a>, <a href="Changelog.md#RNN-7">7</a>, <a href="Changelog.md#RNN-1">1</a>|
-|<a href="#RandomNormal">RandomNormal</a>|<a href="Changelog.md#RandomNormal-22">22</a>, <a href="Changelog.md#RandomNormal-1">1</a>|
-|<a href="#RandomNormalLike">RandomNormalLike</a>|<a href="Changelog.md#RandomNormalLike-22">22</a>, <a href="Changelog.md#RandomNormalLike-1">1</a>|
-|<a href="#RandomUniform">RandomUniform</a>|<a href="Changelog.md#RandomUniform-22">22</a>, <a href="Changelog.md#RandomUniform-1">1</a>|
-|<a href="#RandomUniformLike">RandomUniformLike</a>|<a href="Changelog.md#RandomUniformLike-22">22</a>, <a href="Changelog.md#RandomUniformLike-1">1</a>|
+|<a href="#RandomNormal">RandomNormal</a>|<a href="Changelog.md#RandomNormal-29">29</a>, <a href="Changelog.md#RandomNormal-22">22</a>, <a href="Changelog.md#RandomNormal-1">1</a>|
+|<a href="#RandomNormalLike">RandomNormalLike</a>|<a href="Changelog.md#RandomNormalLike-29">29</a>, <a href="Changelog.md#RandomNormalLike-22">22</a>, <a href="Changelog.md#RandomNormalLike-1">1</a>|
+|<a href="#RandomUniform">RandomUniform</a>|<a href="Changelog.md#RandomUniform-29">29</a>, <a href="Changelog.md#RandomUniform-22">22</a>, <a href="Changelog.md#RandomUniform-1">1</a>|
+|<a href="#RandomUniformLike">RandomUniformLike</a>|<a href="Changelog.md#RandomUniformLike-29">29</a>, <a href="Changelog.md#RandomUniformLike-22">22</a>, <a href="Changelog.md#RandomUniformLike-1">1</a>|
 |<a href="#Reciprocal">Reciprocal</a>|<a href="Changelog.md#Reciprocal-13">13</a>, <a href="Changelog.md#Reciprocal-6">6</a>, <a href="Changelog.md#Reciprocal-1">1</a>|
 |<a href="#ReduceMax">ReduceMax</a>|<a href="Changelog.md#ReduceMax-20">20</a>, <a href="Changelog.md#ReduceMax-18">18</a>, <a href="Changelog.md#ReduceMax-13">13</a>, <a href="Changelog.md#ReduceMax-12">12</a>, <a href="Changelog.md#ReduceMax-11">11</a>, <a href="Changelog.md#ReduceMax-1">1</a>|
 |<a href="#ReduceMean">ReduceMean</a>|<a href="Changelog.md#ReduceMean-18">18</a>, <a href="Changelog.md#ReduceMean-13">13</a>, <a href="Changelog.md#ReduceMean-11">11</a>, <a href="Changelog.md#ReduceMean-1">1</a>|
@@ -147,6 +148,7 @@ For an operator input/output's differentiability, it can be differentiable,
 |<a href="#Size">Size</a>|<a href="Changelog.md#Size-25">25</a>, <a href="Changelog.md#Size-24">24</a>, <a href="Changelog.md#Size-23">23</a>, <a href="Changelog.md#Size-21">21</a>, <a href="Changelog.md#Size-19">19</a>, <a href="Changelog.md#Size-13">13</a>, <a href="Changelog.md#Size-1">1</a>|
 |<a href="#Slice">Slice</a>|<a href="Changelog.md#Slice-13">13</a>, <a href="Changelog.md#Slice-11">11</a>, <a href="Changelog.md#Slice-10">10</a>, <a href="Changelog.md#Slice-1">1</a>|
 |<a href="#Split">Split</a>|<a href="Changelog.md#Split-18">18</a>, <a href="Changelog.md#Split-13">13</a>, <a href="Changelog.md#Split-11">11</a>, <a href="Changelog.md#Split-2">2</a>, <a href="Changelog.md#Split-1">1</a>|
+|<a href="#SplitPRNG">SplitPRNG</a>|<a href="Changelog.md#SplitPRNG-29">29</a>|
 |<a href="#SplitToSequence">SplitToSequence</a>|<a href="Changelog.md#SplitToSequence-24">24</a>, <a href="Changelog.md#SplitToSequence-11">11</a>|
 |<a href="#Sqrt">Sqrt</a>|<a href="Changelog.md#Sqrt-13">13</a>, <a href="Changelog.md#Sqrt-6">6</a>, <a href="Changelog.md#Sqrt-1">1</a>|
 |<a href="#Squeeze">Squeeze</a>|<a href="Changelog.md#Squeeze-25">25</a>, <a href="Changelog.md#Squeeze-24">24</a>, <a href="Changelog.md#Squeeze-23">23</a>, <a href="Changelog.md#Squeeze-21">21</a>, <a href="Changelog.md#Squeeze-13">13</a>, <a href="Changelog.md#Squeeze-11">11</a>, <a href="Changelog.md#Squeeze-1">1</a>|
@@ -20515,6 +20517,69 @@ expect(
 </details>
 
 
+### <a name="InitPRNG"></a><a name="initprng">**InitPRNG**</a>
+
+  Creates an initial pseudo-random number generator (PRNG) state from a
+  user-supplied seed. Given the same seed, this operator produces the same PRNG
+  state. It is a pure function and does not read or modify hidden random state.
+
+  The PRNG algorithm is Threefry2x32 with 20 rounds. A state is represented as a
+  rank-1 `tensor(int64)` of shape `[2]`. Each element stores one unsigned 32-bit
+  key word as a nonnegative int64 value. The first word contains the high 32 bits
+  of the seed and the second word contains the low 32 bits.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Inputs
+
+<dl>
+<dt><tt>seed</tt> : tensor(int64)</dt>
+<dd>Input seed value.</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>prng_state</tt> : tensor(int64)</dt>
+<dd>Initial PRNG state.</dd>
+</dl>
+
+#### Type Constraints
+
+
+
+#### Examples
+
+<details>
+<summary>initprng</summary>
+
+```python
+node = helper.make_node("InitPRNG", inputs=["seed"], outputs=["state"])
+seed = np.array(0x123456789ABCDEF, dtype=np.int64)
+state = np.array([0x01234567, 0x89ABCDEF], dtype=np.int64)
+expect(node, inputs=[seed], outputs=[state], name="test_init_prng")
+```
+
+</details>
+
+
+<details>
+<summary>negative_seed</summary>
+
+```python
+node = helper.make_node("InitPRNG", inputs=["seed"], outputs=["state"])
+seed = np.array(-1, dtype=np.int64)
+state = np.array([0xFFFFFFFF, 0xFFFFFFFF], dtype=np.int64)
+expect(
+    node, inputs=[seed], outputs=[state], name="test_init_prng_negative_seed"
+)
+```
+
+</details>
+
+
 ### <a name="InstanceNormalization"></a><a name="instancenormalization">**InstanceNormalization**</a>
 
   Carries out instance normalization as described in the paper
@@ -20835,7 +20900,7 @@ expect(node, inputs=[x], outputs=[y], name="test_isnan")
 
 ### <a name="LRN"></a><a name="lrn">**LRN**</a>
 
-  Local Response Normalization proposed in the [AlexNet paper](https://papers.nips.cc/paper/4824-imagenet-classification-with-deep-convolutional-neural-networks.pdf).
+  Local Response Normalization proposed in the [AlexNet paper](https://courses.csail.mit.edu/6.803/pdf/2012%20hinton.pdf).
   It normalizes over local input regions.
   The local region is defined across the channels. For an element `X[n, c, d1, ..., dk]` in a tensor
   of shape `(N x C x D1 x D2, ..., Dk)`, its region is
@@ -31629,11 +31694,35 @@ expect(
   be one of the data types specified in the 'DataType' enum field in the
   TensorProto message.
 
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
 #### Version
 
-This version of the operator has been available since version 22 of the default ONNX operator set.
+This version of the operator has been available since version 29 of the default ONNX operator set.
 
-Other versions of this operator: <a href="Changelog.md#RandomNormal-1">1</a>
+Other versions of this operator: <a href="Changelog.md#RandomNormal-1">1</a>, <a href="Changelog.md#RandomNormal-22">22</a>
 
 #### Attributes
 
@@ -31650,8 +31739,12 @@ Other versions of this operator: <a href="Changelog.md#RandomNormal-1">1</a>
 <dd>The shape of the output tensor.</dd>
 </dl>
 
-#### Inputs
+#### Inputs (0 - 1)
 
+<dl>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
 
 #### Outputs
 
@@ -31668,6 +31761,34 @@ Other versions of this operator: <a href="Changelog.md#RandomNormal-1">1</a>
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormal",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomnormal_keyed",
+)
+```
+
+</details>
+
+
 ### <a name="RandomNormalLike"></a><a name="randomnormallike">**RandomNormalLike**</a>
 
   Generate a tensor with random values drawn from a normal distribution.
@@ -31678,11 +31799,35 @@ Other versions of this operator: <a href="Changelog.md#RandomNormal-1">1</a>
   The 'dtype' argument must be one of the data types specified in the 'DataType' enum field in the
   TensorProto message, and be valid as an output type.
 
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
 #### Version
 
-This version of the operator has been available since version 22 of the default ONNX operator set.
+This version of the operator has been available since version 29 of the default ONNX operator set.
 
-Other versions of this operator: <a href="Changelog.md#RandomNormalLike-1">1</a>
+Other versions of this operator: <a href="Changelog.md#RandomNormalLike-1">1</a>, <a href="Changelog.md#RandomNormalLike-22">22</a>
 
 #### Attributes
 
@@ -31697,11 +31842,13 @@ Other versions of this operator: <a href="Changelog.md#RandomNormalLike-1">1</a>
 <dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
 </dl>
 
-#### Inputs
+#### Inputs (1 - 2)
 
 <dl>
 <dt><tt>input</tt> : T1</dt>
 <dd>Input tensor to copy shape and optionally type information from.</dd>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
 </dl>
 
 #### Outputs
@@ -31721,6 +31868,33 @@ Other versions of this operator: <a href="Changelog.md#RandomNormalLike-1">1</a>
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormalLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomnormallike_keyed",
+)
+```
+
+</details>
+
+
 ### <a name="RandomUniform"></a><a name="randomuniform">**RandomUniform**</a>
 
   Generate a tensor with random values drawn from a uniform distribution. The shape
@@ -31730,11 +31904,35 @@ Other versions of this operator: <a href="Changelog.md#RandomNormalLike-1">1</a>
   be one of the data types specified in the 'DataType' enum field in the
   TensorProto message.
 
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
 #### Version
 
-This version of the operator has been available since version 22 of the default ONNX operator set.
+This version of the operator has been available since version 29 of the default ONNX operator set.
 
-Other versions of this operator: <a href="Changelog.md#RandomUniform-1">1</a>
+Other versions of this operator: <a href="Changelog.md#RandomUniform-1">1</a>, <a href="Changelog.md#RandomUniform-22">22</a>
 
 #### Attributes
 
@@ -31751,8 +31949,12 @@ Other versions of this operator: <a href="Changelog.md#RandomUniform-1">1</a>
 <dd>The shape of the output tensor.</dd>
 </dl>
 
-#### Inputs
+#### Inputs (0 - 1)
 
+<dl>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
+</dl>
 
 #### Outputs
 
@@ -31769,6 +31971,34 @@ Other versions of this operator: <a href="Changelog.md#RandomUniform-1">1</a>
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniform",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomuniform_keyed",
+)
+```
+
+</details>
+
+
 ### <a name="RandomUniformLike"></a><a name="randomuniformlike">**RandomUniformLike**</a>
 
   Generate a tensor with random values drawn from a uniform distribution.
@@ -31779,11 +32009,35 @@ Other versions of this operator: <a href="Changelog.md#RandomUniform-1">1</a>
   The 'dtype' argument must be one of the data types specified in the 'DataType' enum field in the
   TensorProto message and be valid as an output type.
 
+
+  Explicit PRNG state sampling (since opset 29):
+  The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+  random state. It is an int64 tensor of shape [2], with each element storing an
+  unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+  Supplying both `seed` and `prng_state` is invalid. Without the state input,
+  legacy seed-based behavior is preserved.
+
+  For explicit-state sampling, distribution parameters must be finite. Uniform
+  bounds must satisfy `low < high` and contain at least one finite value
+  representable in the output type; samples must remain in the half-open interval
+  `[low, high)` after rounding. Normal scale must be nonnegative.
+
+  With a state input, identical inputs, shapes, types, and attributes reproduce
+  identical samples within an implementation. Sampling does not modify the key
+  or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+  reusing a key intentionally repeats its stream. Independent draws may be
+  reordered without changing their results.
+
+  The conversion of PRNG bits to distribution samples is implementation-defined,
+  including the normal-distribution transformation. Bitwise-identical samples
+  across implementations are not required. See [the reference sampling
+  implementation](PRNG.md) for an example and reproducibility demonstrations.
+
 #### Version
 
-This version of the operator has been available since version 22 of the default ONNX operator set.
+This version of the operator has been available since version 29 of the default ONNX operator set.
 
-Other versions of this operator: <a href="Changelog.md#RandomUniformLike-1">1</a>
+Other versions of this operator: <a href="Changelog.md#RandomUniformLike-1">1</a>, <a href="Changelog.md#RandomUniformLike-22">22</a>
 
 #### Attributes
 
@@ -31798,11 +32052,13 @@ Other versions of this operator: <a href="Changelog.md#RandomUniformLike-1">1</a
 <dd>(Optional) Seed to the random generator, if not specified we will auto generate one.</dd>
 </dl>
 
-#### Inputs
+#### Inputs (1 - 2)
 
 <dl>
 <dt><tt>input</tt> : T1</dt>
 <dd>Input tensor to copy shape and optionally type information from.</dd>
+<dt><tt>prng_state</tt> (optional) : tensor(int64)</dt>
+<dd>Optional Threefry key: int64[2], with words in [0, 2^32).</dd>
 </dl>
 
 #### Outputs
@@ -31820,6 +32076,33 @@ Other versions of this operator: <a href="Changelog.md#RandomUniformLike-1">1</a
 <dt><tt>T2</tt> : tensor(bfloat16), tensor(float16), tensor(float), tensor(double)</dt>
 <dd>Constrain output types to float tensors.</dd>
 </dl>
+
+
+#### Examples
+
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniformLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomuniformlike_keyed",
+)
+```
+
+</details>
 
 
 ### <a name="Range"></a><a name="range">**Range**</a>
@@ -43612,6 +43895,98 @@ expect(
     inputs=[node_input, split],
     outputs=expected_outputs,
     name="test_split_zero_size_splits_opset18",
+)
+```
+
+</details>
+
+
+### <a name="SplitPRNG"></a><a name="splitprng">**SplitPRNG**</a>
+
+  Splits a PRNG state into one or more deterministic PRNG states. The outputs are
+  an ordered sequence of derived states suitable for independent downstream
+  random computations. Given the same inputs and number of outputs, this operator
+  produces the same output states. It is a pure function and does not read or
+  modify hidden random state.
+
+  When `data` is supplied, it must be a rank-1 tensor with one element for each
+  output. Element i is used to derive output state i. Values should be unique;
+  distinct values must produce distinct states for a fixed input state.
+
+  Each output state should normally be consumed at most once unless reproducing a
+  random stream is intentional.
+
+  The PRNG algorithm is Threefry2x32 with 20 rounds. Each input and output state
+  is a rank-1 `tensor(int64)` of shape `[2]`, with each element representing one
+  unsigned 32-bit key word. Without `data`, output i is derived by applying
+  Threefry2x32 to the input state and the 64-bit counter i. With `data`, output i
+  is produced by folding `data[i]` into the input state.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Inputs (1 - 2)
+
+<dl>
+<dt><tt>prng_state</tt> : tensor(int64)</dt>
+<dd>Input PRNG state.</dd>
+<dt><tt>data</tt> (optional) : tensor(int64)</dt>
+<dd>Optional rank-1 tensor used to derive structured PRNG states.</dd>
+</dl>
+
+#### Outputs (1 - &#8734;)
+
+<dl>
+<dt><tt>split_prng_states</tt> (variadic) : tensor(int64)</dt>
+<dd>One or more deterministically derived PRNG states.</dd>
+</dl>
+
+#### Type Constraints
+
+
+
+#### Examples
+
+<details>
+<summary>splitprng</summary>
+
+```python
+node = helper.make_node(
+    "SplitPRNG", inputs=["state"], outputs=["state0", "state1"]
+)
+state = np.array([0, 0], dtype=np.int64)
+state0 = np.array([1797259609, 2579123966], dtype=np.int64)
+state1 = np.array([928981903, 3453687069], dtype=np.int64)
+expect(
+    node,
+    inputs=[state],
+    outputs=[state0, state1],
+    name="test_split_prng",
+)
+```
+
+</details>
+
+
+<details>
+<summary>with_data</summary>
+
+```python
+node = helper.make_node(
+    "SplitPRNG",
+    inputs=["state", "data"],
+    outputs=["state0", "state1"],
+)
+state = np.array([0, 0], dtype=np.int64)
+data = np.array([42, -1], dtype=np.int64)
+state0 = np.array([2814562516, 111458285], dtype=np.int64)
+state1 = np.array([145227835, 1976240827], dtype=np.int64)
+expect(
+    node,
+    inputs=[state, data],
+    outputs=[state0, state1],
+    name="test_split_prng_with_data",
 )
 ```
 

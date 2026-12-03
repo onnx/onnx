@@ -6,6 +6,64 @@
 
 namespace ONNX_NAMESPACE {
 #ifndef __ONNX_NO_DOC_STRINGS
+const char kDoc_InitPRNG_ver29[] = R"DOC(
+Creates an initial pseudo-random number generator (PRNG) state from a
+user-supplied seed. Given the same seed, this operator produces the same PRNG
+state. It is a pure function and does not read or modify hidden random state.
+
+The PRNG algorithm is Threefry2x32 with 20 rounds. A state is represented as a
+rank-1 `tensor(int64)` of shape `[2]`. Each element stores one unsigned 32-bit
+key word as a nonnegative int64 value. The first word contains the high 32 bits
+of the seed and the second word contains the low 32 bits.
+)DOC";
+
+const char kDoc_SplitPRNG_ver29[] = R"DOC(
+Splits a PRNG state into one or more deterministic PRNG states. The outputs are
+an ordered sequence of derived states suitable for independent downstream
+random computations. Given the same inputs and number of outputs, this operator
+produces the same output states. It is a pure function and does not read or
+modify hidden random state.
+
+When `data` is supplied, it must be a rank-1 tensor with one element for each
+output. Element i is used to derive output state i. Values should be unique;
+distinct values must produce distinct states for a fixed input state.
+
+Each output state should normally be consumed at most once unless reproducing a
+random stream is intentional.
+
+The PRNG algorithm is Threefry2x32 with 20 rounds. Each input and output state
+is a rank-1 `tensor(int64)` of shape `[2]`, with each element representing one
+unsigned 32-bit key word. Without `data`, output i is derived by applying
+Threefry2x32 to the input state and the 64-bit counter i. With `data`, output i
+is produced by folding `data[i]` into the input state.
+)DOC";
+
+const char kDoc_RandomSampling_ver29[] = R"DOC(
+
+Explicit PRNG state sampling (since opset 29):
+The optional `prng_state` input selects Threefry2x32-20 sampling without hidden
+random state. It is an int64 tensor of shape [2], with each element storing an
+unsigned 32-bit key word in [0, 2^32), as produced by InitPRNG or SplitPRNG.
+Supplying both `seed` and `prng_state` is invalid. Without the state input,
+legacy seed-based behavior is preserved.
+
+For explicit-state sampling, distribution parameters must be finite. Uniform
+bounds must satisfy `low < high` and contain at least one finite value
+representable in the output type; samples must remain in the half-open interval
+`[low, high)` after rounding. Normal scale must be nonnegative.
+
+With a state input, identical inputs, shapes, types, and attributes reproduce
+identical samples within an implementation. Sampling does not modify the key
+or return an updated key. Use SplitPRNG to obtain keys for separate draws;
+reusing a key intentionally repeats its stream. Independent draws may be
+reordered without changing their results.
+
+The conversion of PRNG bits to distribution samples is implementation-defined,
+including the normal-distribution transformation. Bitwise-identical samples
+across implementations are not required. See [the reference sampling
+implementation](PRNG.md) for an example and reproducibility demonstrations.
+)DOC";
+
 const char kDoc_BitShift_ver11[] = R"DOC(
 Bitwise shift operator performs element-wise operation. For each input element, if the
 attribute "direction" is "RIGHT", this operator moves its binary representation toward
@@ -3232,7 +3290,7 @@ Only one of pool_strings and pool_int64s can be set. If pool_int64s is set, the 
 If pool_strings is set, the input must be a string tensor.
 )DOC";
 const char kDoc_LRN_ver13[] = R"DOC(
-Local Response Normalization proposed in the [AlexNet paper](https://papers.nips.cc/paper/4824-imagenet-classification-with-deep-convolutional-neural-networks.pdf).
+Local Response Normalization proposed in the [AlexNet paper](https://courses.csail.mit.edu/6.803/pdf/2012%20hinton.pdf).
 It normalizes over local input regions.
 The local region is defined across the channels. For an element `X[n, c, d1, ..., dk]` in a tensor
 of shape `(N x C x D1 x D2, ..., Dk)`, its region is
@@ -3561,7 +3619,7 @@ const char kDoc_mvn_ver9[] = R"DOC(
       on the input tensor X using formula: <br/> ``` (X-EX)/sqrt(E(X-EX)^2) ```
 )DOC";
 const char kDoc_LRN_ver1[] = R"DOC(
-Local Response Normalization proposed in the [AlexNet paper](https://papers.nips.cc/paper/4824-imagenet-classification-with-deep-convolutional-neural-networks.pdf).
+Local Response Normalization proposed in the [AlexNet paper](https://courses.csail.mit.edu/6.803/pdf/2012%20hinton.pdf).
 It normalizes over local input regions.
 The local region is defined across the channels. For an element X[n, c, d1, ..., dk] in a tensor
 of shape (N x C x D1 x D2, ..., Dk), its region is
@@ -6877,6 +6935,9 @@ const char kDoc_NonZero_ver9[] = R"DOC(
     but for scalar input, NonZero produces output shape (0, N) instead of (1, N), which is different from Numpy's behavior.
 )DOC";
 #else
+const char kDoc_RandomSampling_ver29[] = "";
+const char kDoc_InitPRNG_ver29[] = "";
+const char kDoc_SplitPRNG_ver29[] = "";
 const char kDoc_BitShift_ver11[] = "";
 const char kDoc_BitShift_ver28[] = "";
 const char kDoc_SpaceToDepth_ver28[] = "";

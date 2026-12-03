@@ -6,7 +6,7 @@
 * [Overall Test Coverage](#overall-test-coverage)
 # Node Test Coverage
 ## Summary
-Node tests have covered 201/210 (95.71%, 5 generators excluded) common operators.
+Node tests have covered 207/216 (95.83%, 1 generators excluded) common operators.
 
 Node tests have covered 1/1 (100.00%, 0 generators excluded) experimental operators.
 
@@ -15330,6 +15330,34 @@ expect(
 </details>
 
 
+### InitPRNG
+There are 2 test cases, listed as following:
+<details>
+<summary>initprng</summary>
+
+```python
+node = helper.make_node("InitPRNG", inputs=["seed"], outputs=["state"])
+seed = np.array(0x123456789ABCDEF, dtype=np.int64)
+state = np.array([0x01234567, 0x89ABCDEF], dtype=np.int64)
+expect(node, inputs=[seed], outputs=[state], name="test_init_prng")
+```
+
+</details>
+<details>
+<summary>negative_seed</summary>
+
+```python
+node = helper.make_node("InitPRNG", inputs=["seed"], outputs=["state"])
+seed = np.array(-1, dtype=np.int64)
+state = np.array([0xFFFFFFFF, 0xFFFFFFFF], dtype=np.int64)
+expect(
+    node, inputs=[seed], outputs=[state], name="test_init_prng_negative_seed"
+)
+```
+
+</details>
+
+
 ### InstanceNormalization
 There are 2 test cases, listed as following:
 <details>
@@ -23179,6 +23207,116 @@ expect(
     inputs=[input, W, R, B],
     outputs=[Y_h.astype(np.float32)],
     name="test_rnn_seq_length",
+)
+```
+
+</details>
+
+
+### RandomNormal
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormal",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomnormal_keyed",
+)
+```
+
+</details>
+
+
+### RandomNormalLike
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.full(2, 2.0, dtype=np.float32)
+node = helper.make_node(
+    "RandomNormalLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    mean=2.0,
+    scale=0.0,
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomnormallike_keyed",
+)
+```
+
+</details>
+
+
+### RandomUniform
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniform",
+    ["state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    shape=[2],
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[state],
+    outputs=[output],
+    name="test_randomuniform_keyed",
+)
+```
+
+</details>
+
+
+### RandomUniformLike
+There are 1 test cases, listed as following:
+<details>
+<summary>keyed</summary>
+
+```python
+state = np.array([0, 0], dtype=np.int64)
+output = np.ones(2, dtype=np.float32)
+node = helper.make_node(
+    "RandomUniformLike",
+    ["x", "state"],
+    ["output"],
+    dtype=TensorProto.FLOAT,
+    low=1.0,
+    high=float(np.nextafter(np.float32(1.0), np.float32(2.0))),
+)
+expect(
+    node,
+    inputs=[np.zeros(2, dtype=np.float32), state],
+    outputs=[output],
+    name="test_randomuniformlike_keyed",
 )
 ```
 
@@ -31942,6 +32080,51 @@ expect(
 </details>
 
 
+### SplitPRNG
+There are 2 test cases, listed as following:
+<details>
+<summary>splitprng</summary>
+
+```python
+node = helper.make_node(
+    "SplitPRNG", inputs=["state"], outputs=["state0", "state1"]
+)
+state = np.array([0, 0], dtype=np.int64)
+state0 = np.array([1797259609, 2579123966], dtype=np.int64)
+state1 = np.array([928981903, 3453687069], dtype=np.int64)
+expect(
+    node,
+    inputs=[state],
+    outputs=[state0, state1],
+    name="test_split_prng",
+)
+```
+
+</details>
+<details>
+<summary>with_data</summary>
+
+```python
+node = helper.make_node(
+    "SplitPRNG",
+    inputs=["state", "data"],
+    outputs=["state0", "state1"],
+)
+state = np.array([0, 0], dtype=np.int64)
+data = np.array([42, -1], dtype=np.int64)
+state0 = np.array([2814562516, 111458285], dtype=np.int64)
+state1 = np.array([145227835, 1976240827], dtype=np.int64)
+expect(
+    node,
+    inputs=[state, data],
+    outputs=[state0, state1],
+    name="test_split_prng_with_data",
+)
+```
+
+</details>
+
+
 ### SplitToSequence
 There are 3 test cases, listed as following:
 <details>
@@ -34784,18 +34967,6 @@ expect(node, inputs=[x, y], outputs=[z], name="test_xor_bcast4v4d")
 
 
 ### OptionalGetElement (call for test cases)
-
-
-### RandomNormal (random generator operator)
-
-
-### RandomNormalLike (random generator operator)
-
-
-### RandomUniform (random generator operator)
-
-
-### RandomUniformLike (random generator operator)
 
 
 ### SequenceAt (call for test cases)
