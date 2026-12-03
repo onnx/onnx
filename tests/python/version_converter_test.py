@@ -8,6 +8,7 @@ import os
 import struct
 import tempfile
 
+import ml_dtypes
 import numpy as np
 import pytest
 
@@ -22,11 +23,110 @@ from onnx import (
     shape_inference,
 )
 from onnx.reference import ReferenceEvaluator
+from onnx.reference.op_run import OpRun
 
 MOD_OPSET_27 = 27
 MOD_OPSET_28 = 28
 EINSUM_OPSET_27 = 27
 EINSUM_OPSET_28 = 28
+
+_UNARY_13 = "({T}[2, 3] x) => ({T}[2, 3] y) {{ y = {op}(x) }}"
+_BINARY_13 = "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = {op}(a, b) }}"
+_COMPARE_13 = "({T}[2, 3] a, {T}[2, 3] b) => (bool[2, 3] y) {{ y = {op}(a, b) }}"
+# Single-node graphs for the operators whose opset-13 schema differs from
+# opset 12 only by adding bfloat16. {T} is the element type, {op} the operator.
+BFLOAT16_ONLY_13_GRAPHS = {
+    "Abs": _UNARY_13,
+    "Identity": _UNARY_13,
+    "Relu": _UNARY_13,
+    "Ceil": _UNARY_13,
+    "Clip": _UNARY_13,
+    "Dropout": _UNARY_13,
+    "Exp": _UNARY_13,
+    "Floor": _UNARY_13,
+    "Log": _UNARY_13,
+    "Neg": _UNARY_13,
+    "Reciprocal": _UNARY_13,
+    "Sigmoid": _UNARY_13,
+    "Sign": _UNARY_13,
+    "Sqrt": _UNARY_13,
+    "Tanh": _UNARY_13,
+    "Max": _BINARY_13,
+    "Mean": _BINARY_13,
+    "Min": _BINARY_13,
+    "Sum": _BINARY_13,
+    "Add": _BINARY_13,
+    "Sub": _BINARY_13,
+    "Mul": _BINARY_13,
+    "Div": _BINARY_13,
+    "Pow": "({T}[2, 3] a, float[2, 3] b) => ({T}[2, 3] y) {{ y = Pow(a, b) }}",
+    "Equal": _COMPARE_13,
+    "Greater": _COMPARE_13,
+    "Less": _COMPARE_13,
+    "ArgMax": "({T}[2, 3] x) => (int64[1, 3] y) {{ y = ArgMax<axis = 0>(x) }}",
+    "ArgMin": "({T}[2, 3] x) => (int64[1, 3] y) {{ y = ArgMin<axis = 0>(x) }}",
+    "Cast": "({T}[2, 3] x) => (float[2, 3] y) {{ y = Cast<to = 1>(x) }}",
+    "Concat": "({T}[2, 3] a, {T}[2, 3] b) => ({T}[4, 3] y) {{ y = Concat<axis = 0>(a, b) }}",
+    "DepthToSpace": "({T}[1, 4, 2, 2] x) => ({T}[1, 1, 4, 4] y) {{ y = DepthToSpace<blocksize = 2>(x) }}",
+    "SpaceToDepth": "({T}[1, 1, 4, 4] x) => ({T}[1, 4, 2, 2] y) {{ y = SpaceToDepth<blocksize = 2>(x) }}",
+    "Expand": "({T}[3, 1] x) => ({T}[3, 4] y) <int64[2] s = {{3, 4}}> {{ y = Expand(x, s) }}",
+    "Flatten": "({T}[2, 3, 4] x) => ({T}[2, 12] y) {{ y = Flatten<axis = 1>(x) }}",
+    "Gather": "({T}[3, 4] x, int64[2] i) => ({T}[2, 4] y) {{ y = Gather<axis = 0>(x, i) }}",
+    "GatherElements": "({T}[3, 4] x, int64[3, 4] i) => ({T}[3, 4] y) {{ y = GatherElements<axis = 0>(x, i) }}",
+    "GatherND": "({T}[3, 4] x, int64[2, 1] i) => ({T}[2, 4] y) {{ y = GatherND(x, i) }}",
+    "Gemm": "({T}[2, 3] a, {T}[3, 4] b) => ({T}[2, 4] y) {{ y = Gemm(a, b) }}",
+    "MatMul": "({T}[2, 3] a, {T}[3, 4] b) => ({T}[2, 4] y) {{ y = MatMul(a, b) }}",
+    "IsNaN": "({T}[2, 3] x) => (bool[2, 3] y) {{ y = IsNaN(x) }}",
+    "LRN": "({T}[1, 3, 2, 2] x) => ({T}[1, 3, 2, 2] y) {{ y = LRN<size = 3>(x) }}",
+    "MeanVarianceNormalization": "({T}[1, 3, 2, 2] x) => ({T}[1, 3, 2, 2] y) {{ y = MeanVarianceNormalization(x) }}",
+    "Mod": "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = Mod<fmod = 1>(a, b) }}",
+    "NonZero": "({T}[2, 3] x) => (int64[2, N] y) {{ y = NonZero(x) }}",
+    "ReduceMax": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMax<axes = [0]>(x) }}",
+    "ReduceMin": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMin<axes = [0]>(x) }}",
+    "ReduceProd": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceProd<axes = [0]>(x) }}",
+    "ReduceL1": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceL1<axes = [0]>(x) }}",
+    "ReduceL2": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceL2<axes = [0]>(x) }}",
+    "ReduceLogSum": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceLogSum<axes = [0]>(x) }}",
+    "ReduceLogSumExp": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceLogSumExp<axes = [0]>(x) }}",
+    "ReduceMean": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMean<axes = [0]>(x) }}",
+    "ReduceSumSquare": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceSumSquare<axes = [0]>(x) }}",
+    "Reshape": "({T}[2, 3] x) => ({T}[3, 2] y) <int64[2] s = {{3, 2}}> {{ y = Reshape(x, s) }}",
+    "Shape": "({T}[2, 3] x) => (int64[2] y) {{ y = Shape(x) }}",
+    "ScatterElements": "({T}[3, 3] d, int64[2, 3] i, {T}[2, 3] u) => ({T}[3, 3] y) {{ y = ScatterElements(d, i, u) }}",
+    "ScatterND": "({T}[4, 5] d, int64[2, 1] i, {T}[2, 5] u) => ({T}[4, 5] y) {{ y = ScatterND(d, i, u) }}",
+    "Size": "({T}[2, 3] x) => (int64 y) {{ y = Size(x) }}",
+    "Slice": "({T}[3, 4] x) => ({T}[2, 4] y) <int64[1] s = {{0}}, int64[1] e = {{2}}> {{ y = Slice(x, s, e) }}",
+    "SoftmaxCrossEntropyLoss": "({T}[2, 3] s, int64[2] l) => ({T} y) {{ y = SoftmaxCrossEntropyLoss(s, l) }}",
+    "Tile": "({T}[2, 3] x) => ({T}[4, 6] y) <int64[2] r = {{2, 2}}> {{ y = Tile(x, r) }}",
+    "Transpose": "({T}[2, 3] x) => ({T}[3, 2] y) {{ y = Transpose(x) }}",
+}
+
+# Downgrades from opset `from_opset` to `from_opset - 1` whose only schema change
+# was a wider type constraint. Each entry maps (op, from_opset) to a single-node
+# graph template, element types allowed at both opsets, and the element types
+# new in `from_opset`, which the downgrade must reject.
+_NEW_IN_ARITHMETIC_14 = ["uint8", "int8", "uint16", "int16"]
+TYPE_WIDENING_DOWNGRADES = {
+    ("Add", 14): (_BINARY_13, ["float", "int32"], _NEW_IN_ARITHMETIC_14),
+    ("Sub", 14): (_BINARY_13, ["float", "int64"], _NEW_IN_ARITHMETIC_14),
+    ("Div", 14): (_BINARY_13, ["double", "uint32"], _NEW_IN_ARITHMETIC_14),
+    ("Relu", 14): (
+        _UNARY_13,
+        ["float", "bfloat16"],
+        ["int8", "int16", "int32", "int64"],
+    ),
+    ("CumSum", 14): (
+        "({T}[2, 3] x, int64 axis) => ({T}[2, 3] y) {{ y = CumSum(x, axis) }}",
+        ["float", "int32"],
+        ["float16", "bfloat16"],
+    ),
+    ("Erf", 13): (_UNARY_13, ["float", "float16"], ["bfloat16"]),
+    ("GlobalMaxPool", 22): (
+        "({T}[1, 3, 4, 4] x) => ({T}[1, 3, 1, 1] y) {{ y = GlobalMaxPool(x) }}",
+        ["float", "double"],
+        ["bfloat16"],
+    ),
+}
 
 
 def _attrs(node: onnx.NodeProto) -> dict:
@@ -34,6 +134,338 @@ def _attrs(node: onnx.NodeProto) -> dict:
 
 
 class TestVersionConverter:
+    @pytest.mark.parametrize("initial_version,target_version", [(28, 29), (29, 28)])
+    @pytest.mark.parametrize("outer_mvn", [False, True])
+    def test_nested_capture_shadows_outer_type(
+        self, initial_version, target_version, outer_mvn
+    ) -> None:
+        leaf = onnx.parser.parse_graph(
+            """leaf () => (float[2] Z) {
+                Z = MeanVarianceNormalization <axes = [0]> (X)
+            }"""
+        )
+        if outer_mvn:
+            leaf = helper.make_graph(
+                [helper.make_node("Identity", ["X"], ["Z"])],
+                "leaf",
+                [],
+                [helper.make_tensor_value_info("Z", TensorProto.FLOAT, [2])],
+            )
+        body = helper.make_graph(
+            [
+                helper.make_node("Identity", ["keep_going"], ["next_condition"]),
+                helper.make_node(
+                    "If", ["keep_going"], ["next_X"], then_branch=leaf, else_branch=leaf
+                ),
+            ],
+            "body",
+            [
+                helper.make_tensor_value_info("iteration", TensorProto.INT64, []),
+                helper.make_tensor_value_info("keep_going", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+            ],
+            [
+                helper.make_tensor_value_info("next_condition", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("next_X", TensorProto.FLOAT, [2]),
+            ],
+        )
+        outer_nodes = []
+        if outer_mvn:
+            outer_nodes.append(
+                helper.make_node(
+                    "MeanVarianceNormalization", ["outer_input"], ["X"], axes=[0]
+                )
+            )
+        outer_nodes.append(
+            helper.make_node(
+                "Loop", ["trip_count", "cond", "initial"], ["Y"], body=body
+            )
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                outer_nodes,
+                "outer",
+                [
+                    helper.make_tensor_value_info(
+                        "outer_input" if outer_mvn else "X", TensorProto.DOUBLE, [3]
+                    )
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+                initializer=[
+                    onnx.numpy_helper.from_array(
+                        np.array(1, dtype=np.int64), name="trip_count"
+                    ),
+                    onnx.numpy_helper.from_array(np.array(True), name="cond"),
+                    onnx.numpy_helper.from_array(
+                        np.array([1, 3], dtype=np.float32), name="initial"
+                    ),
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", initial_version)],
+        )
+        converted = onnx.version_converter.convert_version(model, target_version)
+        checker.check_model(converted, full_check=True)
+        converted_body = next(
+            attr.g
+            for node in converted.graph.node
+            if node.op_type == "Loop"
+            for attr in node.attribute
+            if attr.name == "body"
+        )
+        output = ReferenceEvaluator(converted_body, opsets={"": target_version}).run(
+            None,
+            {
+                "iteration": np.array(0, dtype=np.int64),
+                "keep_going": np.array(True),
+                "X": np.array([1, 3], dtype=np.float32),
+            },
+        )[1]
+        assert output.dtype == np.float32
+        np.testing.assert_allclose(output, [1, 3] if outer_mvn else [-1, 1])
+
+    @pytest.mark.parametrize("initial_version,target_version", [(28, 29), (29, 28)])
+    def test_sibling_branches_without_captures(
+        self, initial_version, target_version
+    ) -> None:
+        branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant",
+                    [],
+                    ["value"],
+                    value=helper.make_tensor("v", TensorProto.FLOAT, [1], [1]),
+                )
+            ],
+            "branch",
+            [],
+            [helper.make_tensor_value_info("value", TensorProto.FLOAT, [1])],
+        )
+        count = 64
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "If",
+                        ["cond"],
+                        [f"Y{i}"],
+                        then_branch=branch,
+                        else_branch=branch,
+                    )
+                    for i in range(count)
+                ],
+                "siblings",
+                [helper.make_tensor_value_info("cond", TensorProto.BOOL, [])],
+                [
+                    helper.make_tensor_value_info(f"Y{i}", TensorProto.FLOAT, [1])
+                    for i in range(count)
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", initial_version)],
+        )
+        converted = onnx.version_converter.convert_version(model, target_version)
+        checker.check_model(converted, full_check=True)
+        outputs = ReferenceEvaluator(converted).run(None, {"cond": np.array(True)})
+        assert len(outputs) == count
+        for output in outputs:
+            np.testing.assert_array_equal(output, np.array([1], dtype=np.float32))
+
+    @pytest.mark.parametrize("initial_version,target_version", [(28, 29), (29, 28)])
+    @pytest.mark.parametrize("sparse", [False, True])
+    def test_nested_capture_local_initializer(
+        self, initial_version, target_version, sparse
+    ) -> None:
+        leaf = onnx.parser.parse_graph(
+            """leaf () => (float[2] Y) {
+                Y = MeanVarianceNormalization <axes = [0]> (X)
+            }"""
+        )
+        branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "If", ["cond"], ["Z"], then_branch=leaf, else_branch=leaf
+                )
+            ],
+            "branch",
+            [],
+            [helper.make_tensor_value_info("Z", TensorProto.FLOAT, [2])],
+        )
+        values = np.array([1, 3], dtype=np.float32)
+        if sparse:
+            branch.sparse_initializer.append(
+                helper.make_sparse_tensor(
+                    onnx.numpy_helper.from_array(values, name="X"),
+                    onnx.numpy_helper.from_array(np.array([0, 1], dtype=np.int64)),
+                    [2],
+                )
+            )
+        else:
+            branch.initializer.append(onnx.numpy_helper.from_array(values, name="X"))
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "If", ["cond"], ["Y"], then_branch=branch, else_branch=branch
+                    )
+                ],
+                "outer",
+                [
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", initial_version)],
+        )
+        if sparse:
+            with pytest.raises(
+                onnx.version_converter.ConvertError,
+                match="Sparse initializers are not supported",
+            ):
+                onnx.version_converter.convert_version(model, target_version)
+            return
+        converted = onnx.version_converter.convert_version(model, target_version)
+        checker.check_model(converted, full_check=True)
+        converted_branch = next(
+            attr.g
+            for attr in converted.graph.node[0].attribute
+            if attr.name == "then_branch"
+        )
+        np.testing.assert_array_equal(
+            onnx.numpy_helper.to_array(converted_branch.initializer[0]), values
+        )
+        output = ReferenceEvaluator(converted_branch, opsets={"": target_version}).run(
+            None, {"cond": np.array(True)}
+        )[0]
+        assert output.dtype == np.float32
+        np.testing.assert_allclose(output, [-1, 1])
+
+    @pytest.mark.parametrize("ir_version", [None, 0, 1])
+    def test_unparsable_graph_is_rejected(self, ir_version) -> None:
+        model = helper.make_model(
+            helper.make_graph([], "empty", [], []),
+            opset_imports=[helper.make_opsetid("", 28)],
+        )
+        if ir_version is None:
+            model.ClearField("ir_version")
+        else:
+            model.ir_version = ir_version
+        with pytest.raises(RuntimeError, match="unable to parse input model"):
+            onnx.version_converter.convert_version(model, 29)
+
+    @pytest.mark.parametrize(
+        ("initial_version", "target_version"), [(28, 29), (29, 28)]
+    )
+    @pytest.mark.parametrize("nested", [False, True])
+    @pytest.mark.parametrize("intermediate", [False, True])
+    @pytest.mark.parametrize("initializer", [False, True])
+    @pytest.mark.parametrize(
+        ("tensor_type", "dtype"),
+        [
+            ("float", np.float32),
+            ("float16", np.float16),
+            ("bfloat16", ml_dtypes.bfloat16),
+            ("double", np.float64),
+        ],
+    )
+    def test_mvn_captured_input(
+        self,
+        initial_version,
+        target_version,
+        nested,
+        intermediate,
+        initializer,
+        tensor_type,
+        dtype,
+    ) -> None:
+        prefix = "A = Identity (X)" if intermediate else ""
+        captured = "A" if intermediate else "X"
+        branch = onnx.parser.parse_graph(
+            f"""
+            branch () => ({tensor_type}[2] Z) {{
+                Z = MeanVarianceNormalization <axes = [0]> ({captured})
+            }}
+            """
+        )
+        if nested:
+            branch = helper.make_graph(
+                [
+                    helper.make_node(
+                        "If", ["cond"], ["Z"], then_branch=branch, else_branch=branch
+                    )
+                ],
+                "nested",
+                [],
+                [
+                    helper.make_tensor_value_info(
+                        "Z", helper.np_dtype_to_tensor_dtype(np.dtype(dtype)), [2]
+                    )
+                ],
+            )
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : {initial_version}]>
+            mvn ({tensor_type}[2] X, bool cond) => ({tensor_type}[2] Y) {{
+                {prefix}
+                Y = If (cond)
+            }}
+            """
+        )
+        model.graph.node[-1].attribute.extend(
+            [
+                helper.make_attribute("then_branch", branch),
+                helper.make_attribute("else_branch", branch),
+            ]
+        )
+        x = np.array([1.0, 3.0], dtype=dtype)
+        feeds = {"cond": np.array(True)}
+        if initializer:
+            del model.graph.input[0]
+            model.graph.initializer.append(onnx.numpy_helper.from_array(x, name="X"))
+        else:
+            feeds["X"] = x
+        checker.check_model(model)
+        expected = ReferenceEvaluator(model).run(None, feeds)[0]
+        converted = onnx.version_converter.convert_version(model, target_version)
+        checker.check_model(converted, full_check=True)
+        got = ReferenceEvaluator(converted).run(None, feeds)[0]
+        assert got.dtype == dtype
+        np.testing.assert_allclose(got.astype(np.float64), expected.astype(np.float64))
+
+    @pytest.mark.parametrize(
+        ("initial_version", "target_version"), [(28, 29), (29, 28)]
+    )
+    def test_mvn_unannotated_custom_input(
+        self, initial_version, target_version
+    ) -> None:
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : {initial_version}, "custom" : 1]>
+            mvn (float[2] X) => (float[2] Y) {{
+                A = custom.CustomIdentity (X)
+                Y = MeanVarianceNormalization <axes = [0]> (A)
+            }}
+            """
+        )
+
+        class CustomIdentity(OpRun):
+            op_domain = "custom"
+
+            def _run(self, X):
+                return (X,)
+
+        checker.check_model(model)
+        converted = onnx.version_converter.convert_version(model, target_version)
+        checker.check_model(converted, full_check=True)
+        feeds = {"X": np.array([1.0, 3.0], dtype=np.float32)}
+        expected = ReferenceEvaluator(model, new_ops=[CustomIdentity]).run(None, feeds)[
+            0
+        ]
+        got = ReferenceEvaluator(converted, new_ops=[CustomIdentity]).run(None, feeds)[
+            0
+        ]
+        assert got.dtype == expected.dtype
+        np.testing.assert_allclose(got, expected)
+
     def _converted(
         self,
         graph: GraphProto,
@@ -318,6 +750,74 @@ class TestVersionConverter:
         assert converted_model.graph.node[0].op_type == "Mul"
         assert converted_model.opset_import[0].version == 8
 
+    @staticmethod
+    def _type_widening_model(
+        op_name: str, from_opset: int, elem_type: str
+    ) -> ModelProto:
+        graph = TYPE_WIDENING_DOWNGRADES[op_name, from_opset][0].format(
+            T=elem_type, op=op_name
+        )
+        return onnx.parser.parse_model(
+            f'<ir_version: 10, opset_import: ["" : {from_opset}]>\ng {graph}'
+        )
+
+    @pytest.mark.parametrize(
+        ("op_name", "from_opset", "elem_type"),
+        [
+            (*key, elem_type)
+            for key, entry in TYPE_WIDENING_DOWNGRADES.items()
+            for elem_type in entry[1]
+        ],
+    )
+    def test_type_widening_downgrade_success(
+        self, op_name: str, from_opset: int, elem_type: str
+    ) -> None:
+        model = self._type_widening_model(op_name, from_opset, elem_type)
+        converted = onnx.version_converter.convert_version(model, from_opset - 1)
+        assert converted.opset_import[0].version == from_opset - 1
+        assert [n.op_type for n in converted.graph.node] == [op_name]
+        checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize(
+        ("op_name", "from_opset", "elem_type"),
+        [
+            (*key, elem_type)
+            for key, entry in TYPE_WIDENING_DOWNGRADES.items()
+            for elem_type in entry[2]
+        ],
+    )
+    def test_type_widening_downgrade_new_type_fails(
+        self, op_name: str, from_opset: int, elem_type: str
+    ) -> None:
+        model = self._type_widening_model(op_name, from_opset, elem_type)
+        checker.check_model(model, full_check=True)
+        with pytest.raises(
+            RuntimeError,
+            match=rf"operator '{op_name}' is unallowed for Opset Version {from_opset - 1}",
+        ):
+            onnx.version_converter.convert_version(model, from_opset - 1)
+
+    # NegativeLogLikelihoodLoss 13 -> 12: the schemas differ only in documentation
+    # formatting and in how the function body is expressed.
+    @pytest.mark.parametrize("reduction", ["none", "sum", "mean"])
+    def test_negative_log_likelihood_loss_13_12(self, reduction: str) -> None:
+        output = "float[2, 4]" if reduction == "none" else "float"
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 7, opset_import: ["" : 13]>
+            g (float[2, 3, 4] x, int64[2, 4] t, float[3] w) => ({output} y) {{
+                y = NegativeLogLikelihoodLoss<reduction = "{reduction}", ignore_index = 1>(x, t, w)
+            }}
+        """)
+        converted = onnx.version_converter.convert_version(model, 12)
+        assert converted.opset_import[0].version == 12
+        node = converted.graph.node[0]
+        assert node.op_type == "NegativeLogLikelihoodLoss"
+        assert {a.name: helper.get_attribute_value(a) for a in node.attribute} == {
+            "reduction": reduction.encode(),
+            "ignore_index": 1,
+        }
+        checker.check_model(converted, full_check=True)
+
     def test_mul_14_13_float(self) -> None:
         nodes = [helper.make_node("Mul", ["X1", "X2"], ["Y"])]
         graph = helper.make_graph(
@@ -364,6 +864,43 @@ class TestVersionConverter:
             RuntimeError, match=r"operator 'Mul' is unallowed for Opset Version 13"
         ):
             self._converted(graph, helper.make_operatorsetid("", 14), 13)
+
+    @staticmethod
+    def _reshape_14_model(allowzero: int | None) -> ModelProto:
+        attr = "" if allowzero is None else f"<allowzero = {allowzero}>"
+        return onnx.parser.parse_model(f"""
+            <ir_version: 8, opset_import: ["" : 14]>
+            g (float[2, 3, 4] x) => (float[2, 12] y)
+                <int64[2] s = {{2, -1}}>
+            {{
+                y = Reshape{attr}(x, s)
+            }}
+        """)
+
+    # Reshape 14 -> 13: allowzero (new in 14) is removed when it has its default value
+    @pytest.mark.parametrize("allowzero", [None, 0])
+    def test_reshape_14_13(self, allowzero: int | None) -> None:
+        converted = onnx.version_converter.convert_version(
+            self._reshape_14_model(allowzero), 13
+        )
+        assert converted.opset_import[0].version == 13
+        assert [n.op_type for n in converted.graph.node] == ["Reshape"]
+        assert not converted.graph.node[0].attribute
+        checker.check_model(converted, full_check=True)
+
+    def test_reshape_14_13_allowzero_fails(self) -> None:
+        with pytest.raises(RuntimeError, match="allowzero must have value 0"):
+            onnx.version_converter.convert_version(self._reshape_14_model(1), 13)
+
+    @pytest.mark.parametrize("allowzero", [None, 0])
+    def test_reshape_14_12(self, allowzero: int | None) -> None:
+        converted = onnx.version_converter.convert_version(
+            self._reshape_14_model(allowzero), 12
+        )
+        assert converted.opset_import[0].version == 12
+        assert [n.op_type for n in converted.graph.node] == ["Reshape"]
+        assert not converted.graph.node[0].attribute
+        checker.check_model(converted, full_check=True)
 
     # Test Gemm Adapter: 1 -> 8
     def test_gemm_up(self) -> None:
@@ -2595,26 +3132,17 @@ class TestVersionConverter:
         np.testing.assert_array_equal(got, expected.reshape(x.shape))
 
     def test_softmax_13_12_keeps_preceding_flatten(self) -> None:
-        # A Flatten before the op is the user's, not one added by 12 -> 13.
         graph = helper.make_graph(
             [
-                helper.make_node("Flatten", ["X"], ["F"], domain="local.test"),
+                helper.make_node("Flatten", ["X"], ["F"], axis=1),
                 helper.make_node("Hardmax", ["F"], ["Y"], axis=0),
             ],
             "test",
             [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
             [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 12))],
-            value_info=[helper.make_tensor_value_info("F", TensorProto.FLOAT, (2, 12))],
         )
-        model = helper.make_model(
-            graph,
-            opset_imports=[
-                helper.make_operatorsetid("", 13),
-                helper.make_operatorsetid("local.test", 1),
-            ],
-        )
-        converted_model = onnx.version_converter.convert_version(model, 12)
-        nodes = converted_model.graph.node
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        nodes = converted.graph.node
         assert [node.op_type for node in nodes] == [
             "Flatten",
             "Transpose",
@@ -2623,6 +3151,25 @@ class TestVersionConverter:
         ]
         assert nodes[1].input == ["F"]
         assert _attrs(nodes[2])["axis"] == 1
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    def test_softmax_12_13_12_round_trip(self, op_type: str) -> None:
+        graph = self._axis_graph(op_type, 1, (2, 3, 4))
+        upgraded = self._converted(graph, helper.make_operatorsetid("", 12), 13)
+        downgraded = onnx.version_converter.convert_version(upgraded, 12)
+        checker.check_model(downgraded)
+        nodes = downgraded.graph.node
+        assert [node.op_type for node in nodes] == [
+            "Shape",
+            "Flatten",
+            op_type,
+            "Reshape",
+        ]
+        assert _attrs(nodes[2])["axis"] == 1
+        x = np.random.default_rng(0).standard_normal((2, 3, 4)).astype(np.float32)
+        expected = ReferenceEvaluator(upgraded).run(None, {"X": x})[0]
+        actual = ReferenceEvaluator(downgraded).run(None, {"X": x})[0]
+        np.testing.assert_allclose(actual, expected, rtol=1e-6)
 
     @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
     @pytest.mark.parametrize("axis", [-1, 0])
@@ -2634,17 +3181,6 @@ class TestVersionConverter:
             [helper.make_tensor_value_info("Y", TensorProto.BFLOAT16, (2, 3))],
         )
         with pytest.raises(RuntimeError, match="BFLOAT16"):
-            self._converted(graph, helper.make_operatorsetid("", 13), 12)
-
-    @pytest.mark.parametrize("axis", [3, -4])
-    def test_softmax_13_12_rejects_out_of_range_axis(self, axis: int) -> None:
-        graph = helper.make_graph(
-            [helper.make_node("Softmax", ["X"], ["Y"], axis=axis)],
-            "test",
-            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
-            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 4))],
-        )
-        with pytest.raises((RuntimeError, shape_inference.InferenceError)):
             self._converted(graph, helper.make_operatorsetid("", 13), 12)
 
     def test_softmax_13_12_intermediate_name_is_unique(self) -> None:
@@ -2739,6 +3275,221 @@ class TestVersionConverter:
         np.testing.assert_array_equal(y, expected)
         np.testing.assert_array_equal(z[0], expected)
 
+    @staticmethod
+    def _axis_graph(
+        op_type: str, axis: int, shape: tuple[int, ...] | None
+    ) -> GraphProto:
+        """Build a graph with one `op_type` node that reads `axis` from input X.
+
+        With `shape=None`, X is produced by a Squeeze without axes on an input
+        with symbolic dimensions, so the rank of X is unknown to the converter.
+        """
+        nodes = []
+        inputs = []
+        output_shape = shape
+        if shape is None:
+            output_shape = ("a", "b")
+            nodes.append(helper.make_node("Squeeze", ["X0"], ["X"]))
+            inputs.append(
+                helper.make_tensor_value_info("X0", TensorProto.FLOAT, ("a", "b"))
+            )
+        else:
+            inputs.append(helper.make_tensor_value_info("X", TensorProto.FLOAT, shape))
+        if op_type == "Scatter":
+            nodes.append(helper.make_node(op_type, ["X", "I", "U"], ["Y"], axis=axis))
+            inputs += [
+                helper.make_tensor_value_info("I", TensorProto.INT64, (1, 2)),
+                helper.make_tensor_value_info("U", TensorProto.FLOAT, (1, 2)),
+            ]
+        else:
+            nodes.append(helper.make_node(op_type, ["X"], ["Y"], axis=axis))
+        return helper.make_graph(
+            nodes,
+            f"test_{op_type.lower()}_axis",
+            inputs,
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, output_shape)],
+        )
+
+    _AXIS_ADAPTERS = (
+        ("Softmax", 12, 13),
+        ("LogSoftmax", 12, 13),
+        ("Hardmax", 12, 13),
+        ("Softmax", 13, 12),
+        ("LogSoftmax", 13, 12),
+        ("Hardmax", 13, 12),
+        ("Scatter", 10, 11),
+    )
+
+    @pytest.mark.parametrize("op_type, from_opset, to_opset", _AXIS_ADAPTERS)
+    @pytest.mark.parametrize("axis_kind", ["2**32+1", "-(2**32)+1", "rank", "-rank-1"])
+    def test_axis_adapters_reject_out_of_range_axis(
+        self, op_type: str, from_opset: int, to_opset: int, axis_kind: str
+    ) -> None:
+        shape = (2, 3) if op_type == "Scatter" else (1, 2, 3)
+        rank = len(shape)
+        axis = {
+            # Both of these narrow to the valid axis 1 as a 32-bit int.
+            "2**32+1": 2**32 + 1,
+            "-(2**32)+1": -(2**32) + 1,
+            "rank": rank,
+            "-rank-1": -rank - 1,
+        }[axis_kind]
+        graph = self._axis_graph(op_type, axis, shape)
+        with pytest.raises(RuntimeError, match="'axis' must be in"):
+            self._converted(graph, helper.make_operatorsetid("", from_opset), to_opset)
+
+    @pytest.mark.parametrize("op_type, from_opset, to_opset", _AXIS_ADAPTERS)
+    @pytest.mark.parametrize("axis", [2**32 + 1, -(2**32) + 1, 2**31])
+    def test_axis_adapters_reject_out_of_int_range_axis_with_unknown_rank(
+        self, op_type: str, from_opset: int, to_opset: int, axis: int
+    ) -> None:
+        graph = self._axis_graph(op_type, axis, None)
+        with pytest.raises(RuntimeError, match="'axis' is out of range"):
+            self._converted(graph, helper.make_operatorsetid("", from_opset), to_opset)
+
+    @pytest.mark.parametrize(
+        "op_type, from_opset, to_opset, expected",
+        [
+            ("Softmax", 12, 13, [("Flatten", 1), ("Softmax", -1)]),
+            ("LogSoftmax", 12, 13, [("Flatten", 1), ("LogSoftmax", -1)]),
+            ("Hardmax", 12, 13, [("Flatten", 1), ("Hardmax", -1)]),
+            ("Scatter", 10, 11, [("ScatterElements", 1)]),
+        ],
+    )
+    def test_axis_adapters_keep_valid_axis_with_unknown_rank(
+        self,
+        op_type: str,
+        from_opset: int,
+        to_opset: int,
+        expected: list[tuple[str, int]],
+    ) -> None:
+        graph = self._axis_graph(op_type, 1, None)
+        converted = self._converted(
+            graph, helper.make_operatorsetid("", from_opset), to_opset
+        )
+        axes = [
+            (n.op_type, a.i)
+            for n in converted.graph.node
+            for a in n.attribute
+            if a.name == "axis"
+        ]
+        assert axes == expected
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize(
+        "axis, flatten_axis",
+        [(-3, 0), (-2, 1), (-1, None), (0, 0), (1, 1), (2, None)],
+    )
+    def test_softmax_12_13_valid_axis(
+        self, op_type: str, axis: int, flatten_axis: int | None
+    ) -> None:
+        graph = self._axis_graph(op_type, axis, (1, 2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 12), 13)
+        ops = [n.op_type for n in converted.graph.node]
+        if flatten_axis is None:
+            assert ops == [op_type]
+            assert converted.graph.node[0].attribute[0].i == -1
+        else:
+            assert ops == ["Shape", "Flatten", op_type, "Reshape"]
+            assert converted.graph.node[1].attribute[0].i == flatten_axis
+            assert converted.graph.node[2].attribute[0].i == -1
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize("axis", [-3, -2, -1, 0, 1, 2])
+    def test_softmax_13_12_valid_axis(self, op_type: str, axis: int) -> None:
+        graph = self._axis_graph(op_type, axis, (1, 2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        ops = [n.op_type for n in converted.graph.node]
+        if axis % 3 == 2:
+            assert ops == [op_type]
+            assert _attrs(converted.graph.node[0])["axis"] == 2
+        else:
+            assert ops == ["Transpose", op_type, "Transpose"]
+            assert _attrs(converted.graph.node[1])["axis"] == 2
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    def test_softmax_13_12_unknown_rank(self, op_type: str) -> None:
+        graph = self._axis_graph(op_type, -1, None)
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        node = converted.graph.node[-1]
+        assert node.op_type == op_type
+        assert _attrs(node)["axis"] == -1
+
+        graph = self._axis_graph(op_type, 1, None)
+        with pytest.raises(RuntimeError, match="needs a known input rank"):
+            self._converted(graph, helper.make_operatorsetid("", 13), 12)
+
+    @pytest.mark.parametrize("axis", [-2, -1, 0, 1])
+    def test_scatter_10_11_valid_axis(self, axis: int) -> None:
+        graph = self._axis_graph("Scatter", axis, (2, 3))
+        converted = self._converted(graph, helper.make_operatorsetid("", 10), 11)
+        assert [n.op_type for n in converted.graph.node] == ["ScatterElements"]
+        assert converted.graph.node[0].attribute[0].i == axis
+
+    @pytest.mark.parametrize(
+        "op_type, from_opset, to_opset",
+        [("ReduceSum", 13, 12), ("ReduceMean", 18, 17), ("ReduceMax", 18, 13)],
+    )
+    @pytest.mark.parametrize("has_axes", [True, False])
+    def test_reduce_drops_noop_with_empty_axes(
+        self, op_type: str, from_opset: int, to_opset: int, has_axes: bool
+    ) -> None:
+        nodes = [
+            helper.make_node(
+                op_type,
+                ["X", "axes"] if has_axes else ["X"],
+                ["Y"],
+                keepdims=1,
+                noop_with_empty_axes=0,
+            )
+        ]
+        graph = helper.make_graph(
+            nodes,
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+            [helper.make_tensor("axes", TensorProto.INT64, [1], [1])]
+            if has_axes
+            else [],
+        )
+        converted_model = self._converted(
+            graph, helper.make_operatorsetid("", from_opset), to_opset
+        )
+        node = converted_model.graph.node[0]
+        assert [a.name for a in node.attribute] == (
+            ["keepdims", "axes"] if has_axes else ["keepdims"]
+        )
+
+    @pytest.mark.parametrize("axes", [None, [], [1]])
+    def test_reduce_with_noop_with_empty_axes(self, axes: list[int] | None) -> None:
+        nodes = [
+            helper.make_node(
+                "ReduceMean",
+                ["X", "axes"] if axes is not None else ["X"],
+                ["Y"],
+                noop_with_empty_axes=1,
+            )
+        ]
+        graph = helper.make_graph(
+            nodes,
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+            [helper.make_tensor("axes", TensorProto.INT64, [len(axes)], axes)]
+            if axes is not None
+            else [],
+        )
+        if not axes:
+            with pytest.raises(RuntimeError, match="noop_with_empty_axes"):
+                self._converted(graph, helper.make_operatorsetid("", 18), 17)
+        else:
+            converted_model = self._converted(
+                graph, helper.make_operatorsetid("", 18), 17
+            )
+            node = converted_model.graph.node[0]
+            assert [a.name for a in node.attribute] == ["axes"]
+            assert list(node.attribute[0].ints) == axes
+
     @pytest.mark.parametrize(
         "op_type, attrs, from_opset, to_opset, output_type, output_shape",
         [
@@ -2811,27 +3562,19 @@ class TestVersionConverter:
         graph = helper.make_graph(
             [
                 helper.make_node("Softmax", ["X"], ["Y"], axis=-1),
-                helper.make_node("Reshape", ["Y"], [], domain="local.test"),
+                helper.make_node("Reshape", ["Y", "shape"], ["Z"]),
             ],
             "test_softmax_13_12_keeps_following_reshape",
             [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 2))],
-            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (1, 2))],
+            [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (2,))],
+            [helper.make_tensor("shape", TensorProto.INT64, [1], [2])],
         )
-        model = helper.make_model(
-            graph,
-            opset_imports=[
-                helper.make_operatorsetid("", 13),
-                helper.make_operatorsetid("local.test", 1),
-            ],
-        )
-        checker.check_model(model)
-
-        # The Reshape is the user's, so the downgrade leaves it in place.
-        converted_model = onnx.version_converter.convert_version(model, 12)
-        softmax, reshape = converted_model.graph.node
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        softmax, reshape = converted.graph.node
         assert _attrs(softmax)["axis"] == 1
         assert reshape.op_type == "Reshape"
-        assert reshape.input == ["Y"]
+        assert list(reshape.input) == ["Y", "shape"]
+        assert list(reshape.output) == ["Z"]
 
     @pytest.mark.parametrize(
         "x_shape, scale_shape, axis, block_size, output_dtype, zero_point_dtype, compatible",
@@ -3314,6 +4057,31 @@ class TestVersionConverter:
             assert external_data_dict["location"] == data_filename
             assert external_data_dict["offset"] == "0"
             assert external_data_dict["length"] == "24"
+
+    @staticmethod
+    def _bfloat16_only_13_model(op_name: str, elem_type: str) -> ModelProto:
+        graph = BFLOAT16_ONLY_13_GRAPHS[op_name].format(T=elem_type, op=op_name)
+        return onnx.parser.parse_model(
+            f'<ir_version: 8, opset_import: ["" : 13]>\ng {graph}'
+        )
+
+    # 13 -> 12: TypeRestriction rejects bfloat16, the only type these ops added in 13
+    @pytest.mark.parametrize("op_name", sorted(BFLOAT16_ONLY_13_GRAPHS))
+    def test_bfloat16_only_13_12_success(self, op_name: str) -> None:
+        model = self._bfloat16_only_13_model(op_name, "float")
+        converted = onnx.version_converter.convert_version(model, 12)
+        assert converted.opset_import[0].version == 12
+        assert [n.op_type for n in converted.graph.node] == [op_name]
+        checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize("op_name", sorted(BFLOAT16_ONLY_13_GRAPHS))
+    def test_bfloat16_only_13_12_bfloat16_fails(self, op_name: str) -> None:
+        model = self._bfloat16_only_13_model(op_name, "bfloat16")
+        # Strict inference of the MeanVarianceNormalization-13 function body
+        # fails for every input type, so only run the basic check for it.
+        checker.check_model(model, full_check=op_name != "MeanVarianceNormalization")
+        with pytest.raises(RuntimeError, match="unallowed for Opset Version 12"):
+            onnx.version_converter.convert_version(model, 12)
 
     # Where 16 -> 15: TypeRestriction rejects bfloat16
     def test_where_16_15_success(self) -> None:

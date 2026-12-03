@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -22,26 +23,25 @@ class Softmax_13_12 final : public Adapter {
 
   void adapt_softmax_13_12(const std::shared_ptr<Graph>& graph, Node* node) const {
     ONNX_ASSERTM(node->inputs().size() >= 1, "Softmax node must have at least 1 input")
+    auto* input = node->inputs()[0];
     // Opset 13 added bfloat16 to these operators.
     ONNX_ASSERTM(
-        node->inputs()[0]->elemType() != TensorProto_DataType_BFLOAT16,
+        input->elemType() != TensorProto_DataType_BFLOAT16,
         "BFLOAT16 input of operator '",
         name(),
         "' is unallowed for Opset Version 12.")
 
-    const int input_rank = static_cast<int>(node->inputs()[0]->sizes().size());
-    const int64_t axis = node->hasAttribute(kaxis) ? node->i(kaxis) : -1;
-    if (axis == -1) {
-      // Last axis (the opset 13 default). With an unknown rank this stays -1, which
-      // opset 12 also reads as the last axis.
-      node->i_(kaxis, input_rank > 0 ? input_rank - 1 : -1);
+    const int64_t axis = getValidatedAxis(node, input, -1);
+    if (!input->has_sizes()) {
+      // An unknown rank is safe only for the last axis, which both opsets interpret alike.
+      ONNX_ASSERTM(axis == -1, name(), " with a non-last axis needs a known input rank")
+      node->i_(kaxis, -1);
       return;
     }
-    ONNX_ASSERTM(input_rank > 0, name(), " with a non-last axis needs a known input rank")
-    ONNX_ASSERTM(
-        axis >= -input_rank && axis < input_rank, name(), " axis ", axis, " is out of range for rank ", input_rank)
-    const int new_axis = static_cast<int>(axis < 0 ? axis + input_rank : axis);
-    node->i_(kaxis, new_axis);
+
+    const auto input_rank = static_cast<int64_t>(input->sizes().size());
+    const int64_t new_axis = axis < 0 ? input_rank + axis : axis;
+    node->i_(kaxis, input_rank - 1);
     if (new_axis == input_rank - 1) {
       return;
     }
@@ -53,11 +53,10 @@ class Softmax_13_12 final : public Adapter {
     std::swap(perm[new_axis], perm[input_rank - 1]);
 
     Node* transpose_in = graph->create(Symbol("Transpose"));
-    transpose_in->addInput(node->inputs()[0]);
+    transpose_in->addInput(input);
     transpose_in->is_(kperm, std::vector<int64_t>(perm));
     transpose_in->insertBefore(node);
     node->replaceInput(0, transpose_in->output());
-    node->i_(kaxis, input_rank - 1);
 
     Node* transpose_out = graph->create(Symbol("Transpose"));
     transpose_out->is_(kperm, std::move(perm));
