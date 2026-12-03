@@ -32,6 +32,9 @@ class HammingWindow_29(_CommonWindow):
     """
 
     def _run(self, size, output_datatype=None, periodic=None, alpha=None, beta=None):
-        ni, N_1 = self._begin(size, periodic, output_datatype)
-        res = alpha - np.cos(ni * np.pi * 2 / N_1) * beta
+        # Match the function body: float32 intermediates in the same operation order.
+        size_fp = np.float32(size if periodic == 1 else size - 1)
+        increment = np.float32(6.2831853) / size_fp
+        angles = np.arange(size, dtype=np.float32) * increment
+        res = np.float32(alpha) - np.float32(beta) * np.cos(angles)
         return self._end(size, res, output_datatype)
