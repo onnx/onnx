@@ -130,17 +130,17 @@ def test_output_type_follows_input_type_constraint(
         inferred = shape_inference.infer_shapes(model, strict_mode=True)
     except shape_inference.InferenceError as error:
         pytest.skip(f"Generated node is rejected: {error}")
-
-    types = {value.name: value.type for value in inferred.graph.value_info}
-    for i, name in enumerate(outputs):
-        param = schema.outputs[min(i, len(schema.outputs) - 1)]
-        if not param.is_homogeneous or not any(
-            p.type_str == param.type_str for p in schema.inputs[:n_inputs]
-        ):
-            continue
-        if name not in types:
-            continue
-        inferred_type = _type_to_str(types[name])
-        expected = bound[param.type_str]
-        if inferred_type is not None:
-            assert inferred_type == expected, (param.name, inferred_type, expected)
+    else:
+        types = {value.name: value.type for value in inferred.graph.value_info}
+        for i, name in enumerate(outputs):
+            param = schema.outputs[min(i, len(schema.outputs) - 1)]
+            if not param.is_homogeneous or not any(
+                p.type_str == param.type_str for p in schema.inputs[:n_inputs]
+            ):
+                continue
+            if name not in types:
+                continue
+            inferred_type = _type_to_str(types[name])
+            expected = bound[param.type_str]
+            if inferred_type is not None:
+                assert inferred_type == expected, (param.name, inferred_type, expected)
