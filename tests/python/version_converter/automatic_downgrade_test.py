@@ -886,6 +886,18 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                 """,
         )
 
+    def test_Reshape(self) -> None:
+        self._test_op_downgrade(
+            "Reshape",
+            12,
+            [[3, 4, 5], [3]],
+            [[3, 10, 2]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+            initializer=[
+                helper.make_tensor("b", onnx.TensorProto.INT64, [3], [3, 10, 2])
+            ],
+        )
+
     def test_depth_to_space(self) -> None:
         self._test_op_downgrade(
             "DepthToSpace",

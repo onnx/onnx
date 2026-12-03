@@ -37,6 +37,8 @@ _COMPARE_13 = "({T}[2, 3] a, {T}[2, 3] b) => (bool[2, 3] y) {{ y = {op}(a, b) }}
 # opset 12 only by adding bfloat16. {T} is the element type, {op} the operator.
 BFLOAT16_ONLY_13_GRAPHS = {
     "Abs": _UNARY_13,
+    "Identity": _UNARY_13,
+    "Relu": _UNARY_13,
     "Ceil": _UNARY_13,
     "Clip": _UNARY_13,
     "Dropout": _UNARY_13,
@@ -53,6 +55,11 @@ BFLOAT16_ONLY_13_GRAPHS = {
     "Mean": _BINARY_13,
     "Min": _BINARY_13,
     "Sum": _BINARY_13,
+    "Add": _BINARY_13,
+    "Sub": _BINARY_13,
+    "Mul": _BINARY_13,
+    "Div": _BINARY_13,
+    "Pow": "({T}[2, 3] a, float[2, 3] b) => ({T}[2, 3] y) {{ y = Pow(a, b) }}",
     "Equal": _COMPARE_13,
     "Greater": _COMPARE_13,
     "Less": _COMPARE_13,
@@ -71,11 +78,20 @@ BFLOAT16_ONLY_13_GRAPHS = {
     "MatMul": "({T}[2, 3] a, {T}[3, 4] b) => ({T}[2, 4] y) {{ y = MatMul(a, b) }}",
     "IsNaN": "({T}[2, 3] x) => (bool[2, 3] y) {{ y = IsNaN(x) }}",
     "LRN": "({T}[1, 3, 2, 2] x) => ({T}[1, 3, 2, 2] y) {{ y = LRN<size = 3>(x) }}",
+    "MeanVarianceNormalization": "({T}[1, 3, 2, 2] x) => ({T}[1, 3, 2, 2] y) {{ y = MeanVarianceNormalization(x) }}",
     "Mod": "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = Mod<fmod = 1>(a, b) }}",
     "NonZero": "({T}[2, 3] x) => (int64[2, N] y) {{ y = NonZero(x) }}",
     "ReduceMax": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMax<axes = [0]>(x) }}",
     "ReduceMin": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMin<axes = [0]>(x) }}",
     "ReduceProd": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceProd<axes = [0]>(x) }}",
+    "ReduceL1": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceL1<axes = [0]>(x) }}",
+    "ReduceL2": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceL2<axes = [0]>(x) }}",
+    "ReduceLogSum": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceLogSum<axes = [0]>(x) }}",
+    "ReduceLogSumExp": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceLogSumExp<axes = [0]>(x) }}",
+    "ReduceMean": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceMean<axes = [0]>(x) }}",
+    "ReduceSumSquare": "({T}[2, 3] x) => ({T}[1, 3] y) {{ y = ReduceSumSquare<axes = [0]>(x) }}",
+    "Reshape": "({T}[2, 3] x) => ({T}[3, 2] y) <int64[2] s = {{3, 2}}> {{ y = Reshape(x, s) }}",
+    "Shape": "({T}[2, 3] x) => (int64[2] y) {{ y = Shape(x) }}",
     "ScatterElements": "({T}[3, 3] d, int64[2, 3] i, {T}[2, 3] u) => ({T}[3, 3] y) {{ y = ScatterElements(d, i, u) }}",
     "ScatterND": "({T}[4, 5] d, int64[2, 1] i, {T}[2, 5] u) => ({T}[4, 5] y) {{ y = ScatterND(d, i, u) }}",
     "Size": "({T}[2, 3] x) => (int64 y) {{ y = Size(x) }}",
@@ -844,6 +860,43 @@ class TestVersionConverter:
             RuntimeError, match=r"operator 'Mul' is unallowed for Opset Version 13"
         ):
             self._converted(graph, helper.make_operatorsetid("", 14), 13)
+
+    @staticmethod
+    def _reshape_14_model(allowzero: int | None) -> ModelProto:
+        attr = "" if allowzero is None else f"<allowzero = {allowzero}>"
+        return onnx.parser.parse_model(f"""
+            <ir_version: 8, opset_import: ["" : 14]>
+            g (float[2, 3, 4] x) => (float[2, 12] y)
+                <int64[2] s = {{2, -1}}>
+            {{
+                y = Reshape{attr}(x, s)
+            }}
+        """)
+
+    # Reshape 14 -> 13: allowzero (new in 14) is removed when it has its default value
+    @pytest.mark.parametrize("allowzero", [None, 0])
+    def test_reshape_14_13(self, allowzero: int | None) -> None:
+        converted = onnx.version_converter.convert_version(
+            self._reshape_14_model(allowzero), 13
+        )
+        assert converted.opset_import[0].version == 13
+        assert [n.op_type for n in converted.graph.node] == ["Reshape"]
+        assert not converted.graph.node[0].attribute
+        checker.check_model(converted, full_check=True)
+
+    def test_reshape_14_13_allowzero_fails(self) -> None:
+        with pytest.raises(RuntimeError, match="allowzero must have value 0"):
+            onnx.version_converter.convert_version(self._reshape_14_model(1), 13)
+
+    @pytest.mark.parametrize("allowzero", [None, 0])
+    def test_reshape_14_12(self, allowzero: int | None) -> None:
+        converted = onnx.version_converter.convert_version(
+            self._reshape_14_model(allowzero), 12
+        )
+        assert converted.opset_import[0].version == 12
+        assert [n.op_type for n in converted.graph.node] == ["Reshape"]
+        assert not converted.graph.node[0].attribute
+        checker.check_model(converted, full_check=True)
 
     # Test Gemm Adapter: 1 -> 8
     def test_gemm_up(self) -> None:
@@ -3820,7 +3873,9 @@ class TestVersionConverter:
     @pytest.mark.parametrize("op_name", sorted(BFLOAT16_ONLY_13_GRAPHS))
     def test_bfloat16_only_13_12_bfloat16_fails(self, op_name: str) -> None:
         model = self._bfloat16_only_13_model(op_name, "bfloat16")
-        checker.check_model(model, full_check=True)
+        # Strict inference of the MeanVarianceNormalization-13 function body
+        # fails for every input type, so only run the basic check for it.
+        checker.check_model(model, full_check=op_name != "MeanVarianceNormalization")
         with pytest.raises(RuntimeError, match="unallowed for Opset Version 12"):
             onnx.version_converter.convert_version(model, 12)
 
