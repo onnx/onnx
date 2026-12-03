@@ -233,7 +233,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(6), OpSetID(5)));
 
     /******** 6 -> 7 ********/
-    // Missing in this group: And, Equal, Greater, GRU, Less, LSTM, Or, RNN, Upsample, Xor
+    // Missing in this group: And, Equal, Greater, GRU, Less, LSTM, Or, RNN, Xor
     registerAdapter(std::make_unique<BroadcastForwardCompatibility>("Add", OpSetID(6), OpSetID(7)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(6), OpSetID(7)));
     registerAdapter(std::make_unique<BroadcastForwardCompatibility>("Div", OpSetID(6), OpSetID(7)));
@@ -509,6 +509,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
     const std::vector<std::string> bfloat16_new_in_opset_13 = {
         "Abs",
+        "Add",
         "ArgMax",
         "ArgMin",
         "Cast",
@@ -516,6 +517,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "Clip",
         "Concat",
         "DepthToSpace",
+        "Div",
         "Dropout",
         "Equal",
         "Exp",
@@ -527,6 +529,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "GatherND",
         "Gemm",
         "Greater",
+        "Identity",
         "IsNaN",
         "LRN",
         "Less",
@@ -534,16 +537,28 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "MatMul",
         "Max",
         "Mean",
+        "MeanVarianceNormalization",
         "Min",
         "Mod",
+        "Mul",
         "Neg",
         "NonZero",
+        "Pow",
         "Reciprocal",
+        "ReduceL1",
+        "ReduceL2",
+        "ReduceLogSum",
+        "ReduceLogSumExp",
         "ReduceMax",
+        "ReduceMean",
         "ReduceMin",
         "ReduceProd",
+        "ReduceSumSquare",
+        "Relu",
+        "Reshape",
         "ScatterElements",
         "ScatterND",
+        "Shape",
         "Sigmoid",
         "Sign",
         "Size",
@@ -551,6 +566,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         "SoftmaxCrossEntropyLoss",
         "SpaceToDepth",
         "Sqrt",
+        "Sub",
         "Sum",
         "Tanh",
         "Tile",
@@ -560,6 +576,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
       registerAdapter(std::make_unique<TypeRestriction>(op_name, OpSetID(13), OpSetID(12), bfloat16_not_allowed));
     }
     registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(13), OpSetID(12), pad_11_unallowed_types));
+    // Erf-13 added bfloat16 and dropped the integer types of Erf-9. Integer inputs
+    // are already invalid at opset 13, so only bfloat16 has to be rejected.
+    registerAdapter(std::make_unique<TypeRestriction>("Erf", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    // NegativeLogLikelihoodLoss-13 only reformatted the documentation and rebuilt the
+    // function body with the opset-13 forms of Squeeze/Unsqueeze.
+    registerAdapter(std::make_unique<CompatibleAdapter>("NegativeLogLikelihoodLoss", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("ReduceSum", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Squeeze", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Unsqueeze", OpSetID(13), OpSetID(12)));
@@ -585,9 +607,20 @@ class DefaultVersionConverter : public BaseVersionConverter {
     const std::vector<TensorProto_DataType> mul_14_unallowed_types = {
         TensorProto_DataType_UINT8, TensorProto_DataType_INT8, TensorProto_DataType_UINT16, TensorProto_DataType_INT16};
     registerAdapter(std::make_unique<TypeRestriction>("Mul", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    // Add, Div and Sub added the same types as Mul in opset 14.
+    registerAdapter(std::make_unique<TypeRestriction>("Add", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Div", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Sub", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    const std::vector<TensorProto_DataType> relu_13_unallowed_types = {
+        TensorProto_DataType_INT8, TensorProto_DataType_INT16, TensorProto_DataType_INT32, TensorProto_DataType_INT64};
+    registerAdapter(std::make_unique<TypeRestriction>("Relu", OpSetID(14), OpSetID(13), relu_13_unallowed_types));
+    const std::vector<TensorProto_DataType> cumsum_11_unallowed_types = {
+        TensorProto_DataType_FLOAT16, TensorProto_DataType_BFLOAT16};
+    registerAdapter(std::make_unique<TypeRestriction>("CumSum", OpSetID(14), OpSetID(13), cumsum_11_unallowed_types));
     registerAdapter("GRU", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("LSTM", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("RNN", 14, 13, RemoveAttribute(klayout, 0));
+    registerAdapter("Reshape", 14, 13, RemoveAttribute(Symbol("allowzero"), 0));
 
     /******** 14 -> 15 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(14), OpSetID(15)));
@@ -902,6 +935,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(
         std::make_unique<TypeRestriction>("GlobalAveragePool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("GlobalLpPool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
+    registerAdapter(std::make_unique<TypeRestriction>("GlobalMaxPool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(
         std::make_unique<TypeRestriction>("InstanceNormalization", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(
