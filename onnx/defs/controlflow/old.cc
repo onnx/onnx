@@ -1425,6 +1425,18 @@ static void LoopInferenceFunction_opset11(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
+
   std::vector<const TypeProto*> subgraph_input_types;
 
   std::vector<TypeProto> temporary_type_protos;
@@ -1953,6 +1965,18 @@ static void LoopInferenceFunction_opset13(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
   assert(num_inputs >= 2);
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
+
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
 
   std::vector<const TypeProto*> subgraph_input_types;
   subgraph_input_types.reserve(num_inputs);
