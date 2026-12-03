@@ -437,10 +437,6 @@ def test_generated_control_flow_reaches_body_inference(harness, op) -> None:
 def test_schema_body_matches_owner_arity(harness, op) -> None:
     schema = defs.get_schema(op, 16)
     # One carried state plus one scan output; two scan inputs for Scan.
-    n_inputs = 3
-    schema_inputs = [
-        helper.make_empty_tensor_value_info(f"X{i}") for i in range(n_inputs)
-    ]
     # Use typed inputs so successful inference must visit the body.
     input_types = (
         [
@@ -455,8 +451,10 @@ def test_schema_body_matches_owner_arity(harness, op) -> None:
             (onnx.TensorProto.FLOAT, [3, 2]),
         ]
     )
-    for value, (dtype, shape) in zip(schema_inputs, input_types, strict=True):
-        value.type.CopyFrom(helper.make_tensor_type_proto(dtype, shape))
+    schema_inputs = [
+        helper.make_tensor_value_info(f"X{i}", dtype, shape)
+        for i, (dtype, shape) in enumerate(input_types)
+    ]
     body = harness["_make_graph_attribute"](_ScriptedFDP(bools=[True]), "body")
     outputs = ["state", "scan"]
     attrs = {"body": body}

@@ -267,11 +267,10 @@ def _make_string(fdp, default):
     return _STRINGS[fdp.ConsumeIntInRange(0, len(_STRINGS) - 1)]
 
 
-def _make_graph_attribute(fdp, name, depth=0, max_depth=2):
-    # Generates a non-empty or empty subgraph to exercise recursive graph inference
-    # in control-flow and function operators.
-    if depth < max_depth and fdp.ConsumeBool():
-        return _build_branch(fdp, depth=depth, max_depth=max_depth)
+def _make_graph_attribute(fdp, name):
+    # Bound attribute subgraphs to two levels, retaining empty-graph cases.
+    if fdp.ConsumeBool():
+        return _build_branch(fdp, depth=0, max_depth=2)
     return helper.make_graph([], name, [], [])
 
 
@@ -444,10 +443,7 @@ def _match_body_signature(body, node, opset):
             helper.make_tensor_value_info("body_iteration", TensorProto.INT64, []),
             helper.make_tensor_value_info("body_condition", TensorProto.BOOL, []),
         ]
-        body.node.append(
-            helper.make_node("Identity", ["body_condition"], ["body_condition_out"])
-        )
-        outputs = [helper.make_empty_tensor_value_info("body_condition_out")]
+        outputs = [("body_condition", "body_condition_out")]
         n_scan_inputs = 0
     else:
         n_scan_inputs = next(
@@ -460,22 +456,22 @@ def _match_body_signature(body, node, opset):
         outputs = []
     if n_state < 0 or len(node.output) < n_state:
         return
-    for i in range(n_state):
-        name = f"body_state_{i}"
-        inputs.append(helper.make_empty_tensor_value_info(name))
-        body.node.append(helper.make_node("Identity", [name], [f"{name}_out"]))
-        outputs.append(helper.make_empty_tensor_value_info(f"{name}_out"))
-    for i in range(n_scan_inputs):
-        inputs.append(helper.make_empty_tensor_value_info(f"body_scan_{i}"))
+    states = [f"body_state_{i}" for i in range(n_state)]
+    inputs.extend(helper.make_empty_tensor_value_info(name) for name in states)
+    inputs.extend(
+        helper.make_empty_tensor_value_info(f"body_scan_{i}")
+        for i in range(n_scan_inputs)
+    )
+    outputs.extend((name, f"{name}_out") for name in states)
     source = body.output[0].name
-    for i in range(len(node.output) - n_state):
-        name = f"body_scan_out_{i}"
-        body.node.append(helper.make_node("Identity", [source], [name]))
-        outputs.append(helper.make_empty_tensor_value_info(name))
+    outputs.extend(
+        (source, f"body_scan_out_{i}") for i in range(len(node.output) - n_state)
+    )
+    body.node.extend(helper.make_node("Identity", [src], [dst]) for src, dst in outputs)
     del body.input[:]
     body.input.extend(inputs)
     del body.output[:]
-    body.output.extend(outputs)
+    body.output.extend(helper.make_empty_tensor_value_info(dst) for _, dst in outputs)
 
 
 def _build_branch(fdp, depth, max_depth):
@@ -500,43 +496,26 @@ def _build_branch(fdp, depth, max_depth):
         if sub_op == "If":
             cond = f"c_{depth}"
             nodes.append(_const_bool(cond))
-            else_body = _build_branch(fdp, depth + 1, max_depth)
-            nodes.append(
-                helper.make_node(
-                    "If",
-                    [cond],
-                    [out],
-                    then_branch=body,
-                    else_branch=else_body,
-                )
-            )
+            inputs = [cond]
+            attrs: dict[str, Any] = {
+                "then_branch": body,
+                "else_branch": _build_branch(fdp, depth + 1, max_depth),
+            }
         elif sub_op == "Loop":
             trip = f"M_{depth}"
             trip_t = helper.make_tensor(trip, TensorProto.INT64, [], [1])
             nodes.append(helper.make_node("Constant", [], [trip], value=trip_t))
             cond = f"c_{depth}"
             nodes.append(_const_bool(cond))
-            nodes.append(
-                helper.make_node(
-                    "Loop",
-                    [trip, cond],
-                    [out],
-                    body=body,
-                )
-            )
+            inputs = [trip, cond]
+            attrs = {"body": body}
         else:  # Scan
-            nodes.append(
-                helper.make_node(
-                    "Scan",
-                    [start],
-                    [out],
-                    body=body,
-                    num_scan_inputs=1,
-                )
-            )
+            inputs = [start]
+            attrs = {"body": body, "num_scan_inputs": 1}
+        owner = helper.make_node(sub_op, inputs, [out], **attrs)
         if sub_op in ("Loop", "Scan") and not fdp.ConsumeBool():
-            owner = nodes[-1]
             _match_body_signature(owner.attribute[0].g, owner, 9)
+        nodes.append(owner)
         last = out
     else:
         last = start
