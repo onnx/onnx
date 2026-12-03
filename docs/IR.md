@@ -78,7 +78,7 @@ Each model has the following components:
 |---|---|---|
 |ir_version|int64|The ONNX version assumed by the model.|
 |opset_import|OperatorSetId|A collection of operator set identifiers made available to the model. An implementation must support all operators in the set or reject the model.|
-|producer_name|string|The name of the tool used to generate the model. When several tools process a model, this is the tool that wrote it; earlier tools can be recorded in the `onnx.lineage` metadata property.|
+|producer_name|string|The name of the tool used to generate the model.|
 |producer_version|string|The version of the generating tool.|
 |domain|string|A reverse-DNS name to indicate the model namespace or domain, for example, 'org.onnx'|
 |model_version|int64|The version of the model itself, encoded in an integer.|
@@ -117,7 +117,6 @@ Name|Type|Format|Description
 |---|---|---|---|
 model_author|string|A comma-separated list of names.|The personal name of the author(s) of the model, and/or their organizations.
 model_license|string|Name or URL.|The well-known name or URL of the license under which the model is made available.
-onnx.lineage|string|JSON array.|The tools that produced and processed the model, oldest first. See [Model lineage](MetadataProps.md#model-lineage).
 
 ### Operator Set Identifiers
 

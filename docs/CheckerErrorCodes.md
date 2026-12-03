@@ -28,7 +28,6 @@ Not every rule has a code yet. Errors from rules without one have `code` set to 
 | `ir-version-unsupported` | The model's `ir_version` is newer than this version of ONNX supports. |
 | `ir-version-invalid` | The model's `ir_version` is negative. |
 | `metadata-props-duplicate-key` | Two `metadata_props` entries of the model have the same key. |
-| `metadata-lineage-invalid` | The model's `onnx.lineage` metadata property is not a JSON array of valid lineage entries (see [Model lineage](MetadataProps.md#model-lineage)). Checked by `onnx.checker.check_model` in Python only. |
 | `required-field-missing` | A field the specification requires is not set. |
 | `required-field-empty` | A field the specification requires to be non-empty is empty, such as a graph or initializer name. |
 | `data-type-requires-newer-ir-version` | A tensor or type uses a data type that was introduced after the model's `ir_version`. |

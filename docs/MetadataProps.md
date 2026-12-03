@@ -36,9 +36,9 @@ Specifically, we define here the following set image metadata:
 
 ## Model lineage
 
-A model file often passes through several tools: an exporter, then for example a quantizer, an optimizer and a compiler. `producer_name` and `producer_version` hold only one of them. The `onnx.lineage` property records all of them, so that runtimes, model hubs, SBOM generators and auditors can tell how a file was made.
+A model file often passes through several tools: an exporter, then for example a quantizer, an optimizer and a compiler. `producer_name` and `producer_version` hold only one of them. The `onnx.lineage` property is a convention for recording all of them, so that runtimes, model hubs, SBOM generators and auditors can tell how a file was made. It is optional, and tools that do not use it are unaffected.
 
-The value of `onnx.lineage` in `ModelProto.metadata_props` is a JSON array of objects, one per tool, oldest first. A tool that writes a model appends its own entry and keeps the existing ones; it does not rewrite or remove earlier entries.
+The value of `onnx.lineage` in `ModelProto.metadata_props` is a JSON array of objects, one per tool, oldest first. A tool that writes a model should append its own entry and keep the existing ones, without rewriting or removing earlier entries.
 
 ```json
 [
@@ -57,10 +57,12 @@ The value of `onnx.lineage` in `ModelProto.metadata_props` is a JSON array of ob
 |`details`|no|JSON object|Tool-defined information, such as the options used.|
 |`input_sha256`|no|string|The SHA-256 digest of the input model file as 64 lowercase hexadecimal digits, to link a file to the one it was made from.|
 
-Consumers must ignore fields they do not know. The value must be strict JSON: `NaN` and `Infinity` are not allowed.
+Consumers should ignore fields they do not know. The value should be strict JSON: `NaN` and `Infinity` are not JSON.
 
-`producer_name` and `producer_version` name the tool that wrote the file, which is normally the tool of the last lineage entry. Tools should set them to themselves and must not clear them; earlier tools remain in the lineage.
+`producer_name` and `producer_version` name the tool that wrote the file, which is normally the tool of the last lineage entry. Tools should set them to themselves rather than clear them; earlier tools remain in the lineage.
 
-Entries must not contain local file paths, user names, host names or other personal data.
+Entries should not contain local file paths, user names, host names or other personal data.
 
-In Python, use `onnx.helper.append_lineage` to add an entry and `onnx.helper.get_lineage` to read the lineage. `onnx.checker.check_model` rejects a model whose `onnx.lineage` value does not follow this format, with the error code `metadata-lineage-invalid`.
+`onnx.checker` does not validate this property, and a consumer that cannot parse the value should ignore it: the lineage is informational and does not affect how a model is loaded or run.
+
+In Python, use `onnx.helper.append_lineage` to add an entry and `onnx.helper.get_lineage` to read the lineage. Both raise `ValueError` if the existing value does not follow this format.
