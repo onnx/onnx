@@ -68,30 +68,34 @@ SPDX-License-Identifier: Apache-2.0
 
 **Lead(s):** G. Ramalingam, Michal Karzynski
 
-**Last updated:** 2026-06-08
+**Last updated:** 2026-12-03
 
 Note: The items below may be reprioritized as needed. It may be better to view the following as
 an unprioritized list of items for the next year.
 
 #### Q3 2026:
 - ~~Attention op (fix causal-mask position-anchoring issue)~~ (landing in [#8068](https://github.com/onnx/onnx/pull/8068))
-- Attention op (add support for local window)
-- Attention op (add support for pre-softcap additive bias)
-- Support symbolic shape inference
+- Attention op (add support for local window) (completed via PR 8108)
+- Activation function SwiGLU added
+- Improve bloat16 support in ops
+- New FP6 type added
 
 #### Q4 2026:
-- Variable length scan support
-- LinearAttention (support for Gated DeltaNet-2)
-- Support quantized formats defined by the GGUF format
-- Better MoE model support
+- Support Mixture-of-Experts (via Grouped MatMul operator) (completed)
+- Support quantized formats defined by the GGUF format (completed via DequantizePacked)
+- Support for ternary-value quantization and single-bit quantization (completed via Pack/Unpack)
+- New ops Expm1 and Log1p for accuracy near zero
+- New op GeGLU
 
 #### Q1 2027:
-- Support Mixture-of-Experts (possibly via Grouped MatMul operator)
+- LinearAttention (support for Gated DeltaNet-2)
 - RotaryEmbedding for visual models (2D)
 
 #### Q2 2027:
-- Support for ternary-value quantization and single-bit quantization
-- FlexAttention
+
+- Attention op (add support for pre-softcap additive bias)
+- Variable length scan support
+- Support symbolic shape inference
 
 ---
 
