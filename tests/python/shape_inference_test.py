@@ -15760,6 +15760,86 @@ class TestShapeInference(TestShapeInferenceHelper):
         ):
             onnx.shape_inference.infer_shapes(Path("model.onnx"))
 
+    _OPSET_RANGE_MODEL = """
+        <ir_version: 8, opset_import: ["" : 18, "local" : 1]>
+        agraph (float[2, 3] X) => (Y, Z) {
+            Y = Identity(X)
+            Z = local.F(X)
+        }
+        <domain: "local", opset_import: ["" : 18]>
+        F (x) => (y) { y = Identity(x) }
+        """
+
+    # 2**32 + 18 reads as opset 18 if narrowed to int.
+    _OUT_OF_RANGE_OPSETS = (2**32 + 18, 2**31, 2**63 - 1, -1, -(2**63))
+
+    @staticmethod
+    def _infer_shapes_both_ways(
+        model: onnx.ModelProto, tmp_path: Path
+    ) -> onnx.ModelProto:
+        inferred = onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        onnx.shape_inference.infer_shapes_path(model_path)
+        assert onnx.load(model_path) == inferred
+        return inferred
+
+    def test_opset_version_in_range(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        inferred = self._infer_shapes_both_ways(model, tmp_path)
+        for output in inferred.graph.output:
+            assert output.type.tensor_type.elem_type == TensorProto.FLOAT
+            dims = [d.dim_value for d in output.type.tensor_type.shape.dim]
+            assert dims == [2, 3]
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_model_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_function_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.functions[0].opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_infer_function_output_types_opset_version_out_of_range(
+        self, version: int
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        function = model.functions[0]
+        function.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_function_output_types(
+                function, [helper.make_tensor_type_proto(TensorProto.FLOAT, [2, 3])], []
+            )
+
 
 class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
     custom_op_type: str = "CustomOp"
