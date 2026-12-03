@@ -232,7 +232,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(6), OpSetID(5)));
 
     /******** 6 -> 7 ********/
-    // Missing in this group: And, Equal, Greater, GRU, Less, LSTM, Or, RNN, Upsample, Xor
+    // Missing in this group: And, Equal, Greater, GRU, Less, LSTM, Or, RNN, Xor
     registerAdapter(std::make_unique<BroadcastForwardCompatibility>("Add", OpSetID(6), OpSetID(7)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(6), OpSetID(7)));
     registerAdapter(std::make_unique<BroadcastForwardCompatibility>("Div", OpSetID(6), OpSetID(7)));
@@ -440,7 +440,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("GatherND", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Gemm", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Greater", OpSetID(12), OpSetID(13)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Hardmax", OpSetID(12), OpSetID(13)));
+    registerAdapter(std::make_unique<Softmax_12_13>("Hardmax"));
     registerAdapter(std::make_unique<CompatibleAdapter>("Identity", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("If", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("IsNaN", OpSetID(12), OpSetID(13)));
@@ -504,7 +504,83 @@ class DefaultVersionConverter : public BaseVersionConverter {
         TensorProto_DataType_COMPLEX128,
         TensorProto_DataType_STRING};
     registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(13), OpSetID(12)));
+    // These operators only added bfloat16 to their type constraints in opset 13.
+    const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
+    const std::vector<std::string> bfloat16_new_in_opset_13 = {
+        "Abs",
+        "Add",
+        "ArgMax",
+        "ArgMin",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "DepthToSpace",
+        "Div",
+        "Dropout",
+        "Equal",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "GatherND",
+        "Gemm",
+        "Greater",
+        "Identity",
+        "IsNaN",
+        "LRN",
+        "Less",
+        "Log",
+        "MatMul",
+        "Max",
+        "Mean",
+        "MeanVarianceNormalization",
+        "Min",
+        "Mod",
+        "Mul",
+        "Neg",
+        "NonZero",
+        "Pow",
+        "Reciprocal",
+        "ReduceL1",
+        "ReduceL2",
+        "ReduceLogSum",
+        "ReduceLogSumExp",
+        "ReduceMax",
+        "ReduceMean",
+        "ReduceMin",
+        "ReduceProd",
+        "ReduceSumSquare",
+        "Relu",
+        "Reshape",
+        "ScatterElements",
+        "ScatterND",
+        "Shape",
+        "Sigmoid",
+        "Sign",
+        "Size",
+        "Slice",
+        "SoftmaxCrossEntropyLoss",
+        "SpaceToDepth",
+        "Sqrt",
+        "Sub",
+        "Sum",
+        "Tanh",
+        "Tile",
+        "Transpose",
+    };
+    for (const auto& op_name : bfloat16_new_in_opset_13) {
+      registerAdapter(std::make_unique<TypeRestriction>(op_name, OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    }
     registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(13), OpSetID(12), pad_11_unallowed_types));
+    // Erf-13 added bfloat16 and dropped the integer types of Erf-9. Integer inputs
+    // are already invalid at opset 13, so only bfloat16 has to be rejected.
+    registerAdapter(std::make_unique<TypeRestriction>("Erf", OpSetID(13), OpSetID(12), bfloat16_not_allowed));
+    // NegativeLogLikelihoodLoss-13 only reformatted the documentation and rebuilt the
+    // function body with the opset-13 forms of Squeeze/Unsqueeze.
+    registerAdapter(std::make_unique<CompatibleAdapter>("NegativeLogLikelihoodLoss", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("ReduceSum", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Squeeze", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Unsqueeze", OpSetID(13), OpSetID(12)));
@@ -530,9 +606,20 @@ class DefaultVersionConverter : public BaseVersionConverter {
     const std::vector<TensorProto_DataType> mul_14_unallowed_types = {
         TensorProto_DataType_UINT8, TensorProto_DataType_INT8, TensorProto_DataType_UINT16, TensorProto_DataType_INT16};
     registerAdapter(std::make_unique<TypeRestriction>("Mul", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    // Add, Div and Sub added the same types as Mul in opset 14.
+    registerAdapter(std::make_unique<TypeRestriction>("Add", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Div", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Sub", OpSetID(14), OpSetID(13), mul_14_unallowed_types));
+    const std::vector<TensorProto_DataType> relu_13_unallowed_types = {
+        TensorProto_DataType_INT8, TensorProto_DataType_INT16, TensorProto_DataType_INT32, TensorProto_DataType_INT64};
+    registerAdapter(std::make_unique<TypeRestriction>("Relu", OpSetID(14), OpSetID(13), relu_13_unallowed_types));
+    const std::vector<TensorProto_DataType> cumsum_11_unallowed_types = {
+        TensorProto_DataType_FLOAT16, TensorProto_DataType_BFLOAT16};
+    registerAdapter(std::make_unique<TypeRestriction>("CumSum", OpSetID(14), OpSetID(13), cumsum_11_unallowed_types));
     registerAdapter("GRU", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("LSTM", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("RNN", 14, 13, RemoveAttribute(klayout, 0));
+    registerAdapter("Reshape", 14, 13, RemoveAttribute(Symbol("allowzero"), 0));
 
     /******** 14 -> 15 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(14), OpSetID(15)));
@@ -554,7 +641,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("PRelu", OpSetID(15), OpSetID(16)));
 
     /******** 16 -> 15 ********/
-    const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
     registerAdapter(std::make_unique<TypeRestriction>("Where", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
     registerAdapter(std::make_unique<Scatter_16_15>("ScatterElements", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
     registerAdapter(std::make_unique<Scatter_16_15>("ScatterND", OpSetID(16), OpSetID(15), bfloat16_not_allowed));
@@ -848,6 +934,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(
         std::make_unique<TypeRestriction>("GlobalAveragePool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(std::make_unique<TypeRestriction>("GlobalLpPool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
+    registerAdapter(std::make_unique<TypeRestriction>("GlobalMaxPool", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(
         std::make_unique<TypeRestriction>("InstanceNormalization", OpSetID(22), OpSetID(21), bfloat16_not_allowed));
     registerAdapter(
@@ -1123,18 +1210,80 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSumExp", OpSetID(28), OpSetID(27)));
 
     /******** 28 -> 29 ********/
+    registerAdapter(std::make_unique<CompatibleAdapter>("CausalConvWithState", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<MeanVarianceNormalization_28_29>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Gemm", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<CompatibleAdapter>("GatherND", OpSetID(28), OpSetID(29)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("ScatterElements", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ScatterND", OpSetID(28), OpSetID(29)));
 
     /******** 29 -> 28 ********/
+    registerAdapter("CausalConvWithState", 29, 28, RemoveAttribute(Symbol("dilation"), int64_t{1}));
     registerAdapter(std::make_unique<MeanVarianceNormalization_29_28>());
     registerAdapter(std::make_unique<Gemm_29_28>());
     registerAdapter(std::make_unique<NDIndices_29_28>("GatherND"));
     registerAdapter(std::make_unique<NDIndices_29_28>("ScatterND"));
+    registerAdapter("ScatterElements", 29, 28, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const Symbol reduction{"reduction"};
+      ONNX_ASSERTM(
+          !node->hasAttribute(reduction) || node->s(reduction) != "mean",
+          "Scatter reduction 'mean' cannot be downgraded to opset 28. "
+          "Keep opset 29 or decompose the mean into scatter sums and counts.")
+      return node;
+    });
+    registerLinearAttentionAdapters();
   }
 
+ private:
+  void registerLinearAttentionAdapters() {
+    registerAdapter("LinearAttention", 28, 29, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const auto& inputs = node->inputs();
+      for (size_t i = 0; i < inputs.size() && i < 5; ++i) {
+        const auto* input = inputs[i];
+        const size_t rank = i == 3 ? 4 : 3;
+        if (!input->has_sizes() || input->sizes().size() != rank) {
+          continue;
+        }
+        const auto& sizes = input->sizes();
+        for (size_t axis = 2; axis < rank; ++axis) {
+          ONNX_ASSERTM(
+              !sizes[axis].is_int || sizes[axis].dim != 0,
+              "LinearAttention input %zu has a zero-width head dimension at axis %zu and cannot be upgraded "
+              "to opset 29, which requires positive key, value and decay widths. Retain opset 28.",
+              i,
+              axis);
+        }
+      }
+      return node;
+    });
+
+    // The default mode and an explicit equal value-head count retain v27 semantics.
+    registerAdapter("LinearAttention", 29, 28, [](const std::shared_ptr<Graph>& graph, Node* node) {
+      ONNX_ASSERTM(
+          node->outputs().size() <= 2 || node->outputs()[2]->uniqueName().empty(),
+          "LinearAttention state trajectories cannot be downgraded to opset 28. "
+          "Omit the states output or retain opset 29.");
+      const Symbol v_heads{"v_num_heads"};
+      if (node->hasAttribute(v_heads)) {
+        const int64_t count = node->i(v_heads);
+        const int64_t key_heads = node->i(Symbol{"kv_num_heads"});
+        ONNX_ASSERTM(
+            count == 0 || count == key_heads,
+            "LinearAttention with expanded value/state heads cannot be downgraded to opset 28.");
+        node->removeAttribute(v_heads);
+      }
+      if (node->outputs().size() > 2) {
+        // The importer can bind omitted input slots to this empty-named output.
+        auto* undefined = graph->create(kUndefined);
+        undefined->insertBefore(node);
+        node->outputs()[2]->replaceAllUsesWith(undefined->output());
+        node->eraseOutput(2);
+      }
+      return node;
+    });
+  }
+
+ public:
   ModelProto convert_version(const ModelProto& mp_in, const OpSetID& initial_version, const OpSetID& target_version)
       const override;
 };
