@@ -5,7 +5,11 @@
 #include "onnx/defs/math/utils.h"
 
 #include <algorithm>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <map>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -17,6 +21,14 @@
 #include "onnx/defs/type_builders.h"
 
 namespace ONNX_NAMESPACE::defs::math::utils {
+
+std::string FloatConstantNode(std::string_view name, double value) {
+  std::ostringstream text;
+  text.imbue(std::locale::classic());
+  text << std::setprecision(std::numeric_limits<double>::max_digits10) << name << " = Constant <value = float {"
+       << value << "}>()";
+  return text.str();
+}
 
 std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_types) {
   return [allowed_types = std::move(allowed_types)](OpSchema& schema) {

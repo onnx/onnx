@@ -3480,7 +3480,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Hamming"))
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value = float {0.54347826087}>()
           A1 = Constant <value = float {0.45652173913}>()
@@ -3488,7 +3488,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
           Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3509,6 +3510,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           Temp1 = Add (Temp0, A2_Component)
           output = Cast <to : int = @output_datatype> (Temp1)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 } // namespace ONNX_NAMESPACE

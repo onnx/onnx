@@ -531,12 +531,15 @@ static bool BuildContextDependentFunctionBodyGelu(
   FunctionBuilder builder(functionProto);
 
   if (approximate == "tanh") {
-    builder.Add(R"(
+    builder
+        .Add(R"(
               Half = Constant <value = float {0.5}>()
               HalfCast = CastLike (Half, X)
               One = Constant <value = float {1.0}>()
               OneCast = CastLike (One, X)
-              TwoOverPi = Constant <value = float {0.63661977236}>()
+              )")
+        .Add(defs::math::utils::FloatConstantNode("TwoOverPi", 2.0 / defs::math::utils::kPi).c_str())
+        .Add(R"(
               TwoOverPiCast = CastLike (TwoOverPi, X)
               C0 = Constant <value = float {0.044715}>()
               C0Cast = CastLike (C0, X)
@@ -2970,7 +2973,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Hann"))
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value = float {0.5}>()
           A1 = Constant <value = float {0.5}>()
@@ -2978,7 +2981,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
           Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -2999,7 +3003,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Temp1 = Add (Temp0, A2_Component)
           output = Cast <to : int = @output_datatype> (Temp1)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     HammingWindow,
@@ -3039,13 +3044,14 @@ HammingWindow-17.
             0.46f)
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value_float : float = @alpha>()
           A1 = Constant <value_float : float = @beta>()
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3062,7 +3068,8 @@ HammingWindow-17.
           Window = Sub (A0, A1_Component)
           output = Cast <to : int = @output_datatype> (Window)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     BlackmanWindow,
@@ -3071,7 +3078,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Blackman"))
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value = float {0.42}>()
           A1 = Constant <value = float {0.5}>()
@@ -3079,7 +3086,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
           Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3100,7 +3108,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Temp1 = Add (Temp0, A2_Component)
           output = Cast <to : int = @output_datatype> (Temp1)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     MelWeightMatrix,
