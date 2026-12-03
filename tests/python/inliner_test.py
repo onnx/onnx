@@ -649,3 +649,61 @@ class TestInlinerAttributeDefaults:
         assert helper.get_attribute_value(nodes[0].attribute[0]) == 3.0
         x = feeds["X"] * 3.0
         np.testing.assert_allclose(result, np.where(x < 0, 0.5 * x, x), rtol=1e-6)
+
+    def test_local_function_rejects_recursive_graph_default(self):
+        def identity_graph(name: str, output: str):
+            return helper.make_graph(
+                [helper.make_node("Identity", ["x"], [output])],
+                name,
+                [],
+                [helper.make_tensor_value_info(output, TensorProto.FLOAT, [1])],
+            )
+
+        recursive_default = helper.make_graph(
+            [helper.make_node("recursive", ["cond", "x"], ["then_y"], domain="local")],
+            "recursive_default",
+            [],
+            [helper.make_tensor_value_info("then_y", TensorProto.FLOAT, [1])],
+        )
+        if_node = helper.make_node("If", ["cond"], ["y"])
+        if_node.attribute.extend(
+            [
+                helper.make_attribute_ref(
+                    "then_branch", AttributeProto.GRAPH, ref_attr_name="branch"
+                ),
+                helper.make_attribute(
+                    "else_branch", identity_graph("else_branch", "else_y")
+                ),
+            ]
+        )
+        function = helper.make_function(
+            "local",
+            "recursive",
+            ["cond", "x"],
+            ["y"],
+            [if_node],
+            [helper.make_opsetid("", 21), helper.make_opsetid("local", 1)],
+            attribute_protos=[helper.make_attribute("branch", recursive_default)],
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("recursive", ["cond", "x"], ["y"], domain="local")],
+                "g",
+                [
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("x", TensorProto.FLOAT, [1]),
+                ],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            ),
+            functions=[function],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("local", 1),
+            ],
+        )
+
+        with pytest.raises(
+            checker.ValidationError,
+            match="Cycle detected in model-local function references",
+        ):
+            inliner.inline_local_functions(model)

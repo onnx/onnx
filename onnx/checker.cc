@@ -1759,6 +1759,17 @@ void check_function_call_cycles(const ModelProto& model) {
   for (const auto& entry : func_by_key) {
     const auto* func = entry.second;
     CollectCalleeEdges(func->node(), func_by_key, call_graph[func]);
+    // Graph-valued defaults are substituted into the function body when the
+    // caller omits the corresponding attribute. Include their calls here so a
+    // recursive default is rejected before the inliner expands it indefinitely.
+    for (const auto& attr : func->attribute_proto()) {
+      if (attr.has_g()) {
+        CollectCalleeEdges(attr.g().node(), func_by_key, call_graph[func]);
+      }
+      for (const auto& graph : attr.graphs()) {
+        CollectCalleeEdges(graph.node(), func_by_key, call_graph[func]);
+      }
+    }
   }
 
   std::unordered_map<FuncPtr, VisitState> state;
