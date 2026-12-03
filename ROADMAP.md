@@ -96,7 +96,7 @@ an unprioritized list of items for the next year.
 - Attention op (add support for pre-softcap additive bias)
 - Variable length scan support
 - Support symbolic shape inference
-  
+
 ---
 
 ### SONNX Working Group
