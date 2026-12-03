@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 import onnx.defs
 import onnx.onnx_cpp2py_export.checker as C  # noqa: N812
+from onnx import _lineage
 from onnx.onnx_pb import IR_VERSION
 
 if TYPE_CHECKING:
@@ -130,6 +131,11 @@ def check_model(
     properly or is higher than checker's ir_version, or if the model
     has duplicate keys in metadata_props.
 
+    If the model has an ``onnx.lineage`` metadata property, its value must be
+    a valid tool lineage (see docs/MetadataProps.md#model-lineage). This rule
+    is checked in Python, so it applies to ``onnx.checker.check_model`` but not
+    to the C++ checker, and it is skipped for model files larger than 2GiB.
+
     If IR version >= 3, the model must specify opset_import.
     If IR version < 3, the model cannot have any opset_import specified.
 
@@ -169,13 +175,18 @@ def check_model(
     """
     # If model is a path instead of ModelProto
     if isinstance(model, (str, os.PathLike)):
+        path = os.fspath(model)
         C.check_model_path(
-            os.fspath(model),
+            path,
             full_check,
             skip_opset_compatibility_check,
             check_custom_domain,
             check_external_data_files,
         )
+        if os.path.getsize(path) <= MAXIMUM_PROTOBUF and _file_contains(
+            path, _LINEAGE_KEY_BYTES
+        ):
+            _check_lineage(onnx.load_model(path, load_external_data=False))
     else:
         protobuf_string = (
             model if isinstance(model, bytes) else model.SerializeToString()
@@ -193,6 +204,39 @@ def check_model(
             check_custom_domain,
             check_external_data_files,
         )
+        if isinstance(model, bytes):
+            if _LINEAGE_KEY_BYTES in model:
+                _check_lineage(onnx.ModelProto.FromString(model))
+        else:
+            _check_lineage(model)
+
+
+# The lineage rule is checked in Python only when the serialized model contains
+# the key, so models without a lineage are not parsed a second time.
+_LINEAGE_KEY_BYTES = _lineage.LINEAGE_KEY.encode()
+_FILE_SCAN_CHUNK_SIZE = 1 << 24
+
+
+def _file_contains(path: str, needle: bytes) -> bool:
+    overlap = len(needle) - 1
+    with open(path, "rb") as f:
+        tail = b""
+        while chunk := f.read(_FILE_SCAN_CHUNK_SIZE):
+            if needle in tail + chunk:
+                return True
+            tail = chunk[-overlap:]
+    return False
+
+
+def _check_lineage(model: onnx.ModelProto) -> None:
+    for entry in model.metadata_props:
+        if entry.key == _lineage.LINEAGE_KEY:
+            try:
+                _lineage.parse(entry.value)
+            except ValueError as e:
+                error = ValidationError(str(e))
+                error.code = "metadata-lineage-invalid"
+                raise error from None
 
 
 ValidationError = C.ValidationError

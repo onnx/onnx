@@ -33,3 +33,34 @@ Specifically, we define here the following set image metadata:
 |`Image.BitmapPixelFormat`|__string__|Specifies the format of pixel data. Each enumeration value defines a channel ordering and bit depth. Possible values: <ul><li>`Gray8`: 1 channel image, the pixel data is 8 bpp grayscale.</li><li>`Rgb8`: 3 channel image, channel order is RGB, pixel data is 8bpp (No alpha)</li><li>`Bgr8`: 3 channel image, channel order is BGR, pixel data is 8bpp (No alpha)</li><li>`Rgba8`: 4 channel image, channel order is RGBA, pixel data is 8bpp (Straight alpha)</li><li>`Bgra8`: 4 channel image, channel order is BGRA, pixel data is 8bpp (Straight alpha)</li></ul>|
 |`Image.ColorSpaceGamma`|__string__|Specifies the gamma color space used. Possible values:<ul><li>`Linear`: Linear color space, gamma == 1.0</li><li>`SRGB`: sRGB color space, gamma == 2.2</li></ul>|
 |`Image.NominalPixelRange`|__string__|Specifies the range that pixel values are stored. Possible values: <ul><li>`NominalRange_0_255`:  [0...255] for 8bpp samples</li><li>`Normalized_0_1`: [0...1] pixel data is stored normalized</li><li>`Normalized_1_1`: [-1...1] pixel data is stored normalized</li><li>`NominalRange_16_235`: [16...235] for 8bpp samples</li></ul>|
+
+## Model lineage
+
+A model file often passes through several tools: an exporter, then for example a quantizer, an optimizer and a compiler. `producer_name` and `producer_version` hold only one of them. The `onnx.lineage` property records all of them, so that runtimes, model hubs, SBOM generators and auditors can tell how a file was made.
+
+The value of `onnx.lineage` in `ModelProto.metadata_props` is a JSON array of objects, one per tool, oldest first. A tool that writes a model appends its own entry and keeps the existing ones; it does not rewrite or remove earlier entries.
+
+```json
+[
+  {"tool": "example-exporter", "version": "2.1.0", "action": "export"},
+  {"tool": "example-quantizer", "version": "1.4.0", "action": "quantize", "details": {"format": "QDQ", "bits": 4}},
+  {"tool": "onnx.version_converter", "version": "1.24.0", "action": "convert", "details": {"target_opset": 21}}
+]
+```
+
+|Field|Required|Value|Description|
+|-----|--------|-----|-----------|
+|`tool`|yes|non-empty string|The name of the tool.|
+|`version`|yes|non-empty string|The version of the tool.|
+|`action`|yes|non-empty string|What the tool did. Suggested values: `export`, `convert`, `optimize`, `quantize`, `compile`, `edit`, `package`.|
+|`timestamp`|no|string|The time of processing, preferably ISO 8601 in UTC. Omit it when the output should be reproducible.|
+|`details`|no|JSON object|Tool-defined information, such as the options used.|
+|`input_sha256`|no|string|The SHA-256 digest of the input model file as 64 lowercase hexadecimal digits, to link a file to the one it was made from.|
+
+Consumers must ignore fields they do not know. The value must be strict JSON: `NaN` and `Infinity` are not allowed.
+
+`producer_name` and `producer_version` name the tool that wrote the file, which is normally the tool of the last lineage entry. Tools should set them to themselves and must not clear them; earlier tools remain in the lineage.
+
+Entries must not contain local file paths, user names, host names or other personal data.
+
+In Python, use `onnx.helper.append_lineage` to add an entry and `onnx.helper.get_lineage` to read the lineage. `onnx.checker.check_model` rejects a model whose `onnx.lineage` value does not follow this format, with the error code `metadata-lineage-invalid`.

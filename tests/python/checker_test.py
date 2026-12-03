@@ -2733,6 +2733,12 @@ def _model_with_duplicate_metadata_key() -> ModelProto:
     return model
 
 
+def _model_with_invalid_lineage() -> ModelProto:
+    model = onnx.parser.parse_model(_IDENTITY_MODEL)
+    model.metadata_props.add(key="onnx.lineage", value='[{"tool": "t"}]')
+    return model
+
+
 def _model_with_duplicate_attribute() -> ModelProto:
     model = onnx.parser.parse_model(_IDENTITY_MODEL)
     for _ in range(2):
@@ -2932,6 +2938,7 @@ class TestValidationErrorCode:
                 "ir-version-unsupported",
             ),
             (_model_with_duplicate_metadata_key, "metadata-props-duplicate-key"),
+            (_model_with_invalid_lineage, "metadata-lineage-invalid"),
             (_model_without_opset_import, "opset-import-missing"),
             (_model_without_graph_name, "required-field-empty"),
             (_model_with_untyped_initializer, "required-field-missing"),
@@ -2946,6 +2953,7 @@ class TestValidationErrorCode:
             "ir_version_int64_min",
             "ir_version_unsupported",
             "metadata_props_duplicate_key",
+            "metadata_lineage_invalid",
             "no_opset_import",
             "graph_name_empty",
             "initializer_data_type_missing",
@@ -3064,3 +3072,51 @@ class TestValidationErrorCode:
                 {"x": helper.make_tensor_type_proto(TensorProto.FLOAT, [2])},
             )
         assert excinfo.value.code == "node-schema-mismatch"
+
+
+class TestLineageCheck:
+    @staticmethod
+    def _model(lineage: str) -> ModelProto:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.metadata_props.add(key="onnx.lineage", value=lineage)
+        return model
+
+    @pytest.mark.parametrize(
+        "lineage",
+        [
+            "[]",
+            '[{"tool": "t", "version": "1", "action": "export"}]',
+            '[{"tool": "t", "version": "1", "action": "export", "unknown": {}}]',
+        ],
+    )
+    def test_valid(self, lineage: str, tmp_path: Path) -> None:
+        model = self._model(lineage)
+        checker.check_model(model)
+        checker.check_model(model.SerializeToString())
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        checker.check_model(model_path)
+
+    @pytest.mark.parametrize(
+        "lineage",
+        [
+            "",
+            "{}",
+            '[{"tool": "t", "version": "1", "action": ""}]',
+            '[{"tool": "t", "version": "1", "action": "export", "details": 1}]',
+        ],
+    )
+    def test_invalid(self, lineage: str, tmp_path: Path) -> None:
+        model = self._model(lineage)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        for checked in (model, model.SerializeToString(), model_path):
+            with pytest.raises(checker.ValidationError) as excinfo:
+                checker.check_model(checked)
+            assert excinfo.value.code == "metadata-lineage-invalid"
+
+    def test_other_key_is_not_checked(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.metadata_props.add(key="onnx.lineage.note", value="not json")
+        checker.check_model(model)
+        checker.check_model(model.SerializeToString())
