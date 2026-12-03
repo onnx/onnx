@@ -1177,7 +1177,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSumExp", OpSetID(28), OpSetID(27)));
 
     /******** 28 -> 29 ********/
-    registerAdapter(std::make_unique<HammingWindowAdapter>(OpSetID(28), OpSetID(29)));
+    registerAdapter(std::make_unique<HammingWindow_28_29>());
     registerAdapter(std::make_unique<CompatibleAdapter>("CausalConvWithState", OpSetID(28), OpSetID(29)));
     registerAdapter(std::make_unique<MeanVarianceNormalization_28_29>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Gemm", OpSetID(28), OpSetID(29)));
@@ -1186,7 +1186,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ScatterND", OpSetID(28), OpSetID(29)));
 
     /******** 29 -> 28 ********/
-    registerAdapter(std::make_unique<HammingWindowAdapter>(OpSetID(29), OpSetID(28)));
+    registerAdapter(std::make_unique<HammingWindow_29_28>());
     registerAdapter("CausalConvWithState", 29, 28, RemoveAttribute(Symbol("dilation"), int64_t{1}));
     registerAdapter(std::make_unique<MeanVarianceNormalization_29_28>());
     registerAdapter(std::make_unique<Gemm_29_28>());
@@ -1258,7 +1258,4 @@ class DefaultVersionConverter : public BaseVersionConverter {
 };
 
 ONNX_API ModelProto ConvertVersion(const ModelProto& mp_in, int target_version);
-// Same as above, but sends adapter warnings to `warning_handler` instead of std::cerr.
-ONNX_API ModelProto
-ConvertVersion(const ModelProto& mp_in, int target_version, const ConversionWarningHandler& warning_handler);
 } // namespace ONNX_NAMESPACE::version_conversion

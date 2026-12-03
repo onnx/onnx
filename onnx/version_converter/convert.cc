@@ -82,12 +82,6 @@ void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const Cap
 
 } // namespace
 
-ModelProto
-ConvertVersion(const ModelProto& mp_in, int target_version, const ConversionWarningHandler& warning_handler) {
-  ScopedConversionWarningHandler scoped_handler(warning_handler);
-  return ConvertVersion(mp_in, target_version);
-}
-
 ModelProto ConvertVersion(const ModelProto& mp_in, int target_version) {
   ModelProto inferred_model = mp_in;
   shape_inference::InferShapes(inferred_model);

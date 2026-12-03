@@ -13,43 +13,68 @@ from onnx import TensorProto, helper, version_converter
 from onnx.reference import ReferenceEvaluator
 from onnx.reference.op_run import OpRunExpand
 
+LEGACY_ALPHA = 25 / 46
+LEGACY_BETA = 21 / 46
+
 
 class HammingWindow(OpRunExpand):
     op_domain = ""
 
 
-def make_window_model(opset, periodic, dtype, size=None):
-    attributes = {"periodic": periodic, "output_datatype": dtype}
+def make_window_model(opset, size=None, **attributes):
     attributes = {
         name: value for name, value in attributes.items() if value is not None
     }
     node = helper.make_node("HammingWindow", ["size"], ["y"], **attributes)
+    dtype = attributes.get("output_datatype", TensorProto.FLOAT)
     return helper.make_model(
         helper.make_graph(
             [node],
             "hamming",
             [helper.make_tensor_value_info("size", TensorProto.INT64, [])],
-            [helper.make_tensor_value_info("y", dtype or TensorProto.FLOAT, [size])],
+            [helper.make_tensor_value_info("y", dtype, [size])],
         ),
         opset_imports=[helper.make_opsetid("", opset)],
     )
 
 
-@pytest.mark.parametrize("opset", [17, 28, 29])
+def run_window(model, size, expand=False):
+    runtime = ReferenceEvaluator(model, new_ops=[HammingWindow] if expand else None)
+    return runtime.run(None, {"size": np.array(size, dtype=np.int64)})[0]
+
+
+def expected_window(size, periodic, alpha, beta):
+    denominator = size if periodic else size - 1
+    return alpha - beta * np.cos(2 * np.pi * np.arange(size) / denominator)
+
+
+@pytest.mark.parametrize(
+    "opset,alpha,beta,expected_alpha,expected_beta",
+    [
+        (17, None, None, LEGACY_ALPHA, LEGACY_BETA),
+        (28, None, None, LEGACY_ALPHA, LEGACY_BETA),
+        (29, None, None, 0.54, 0.46),
+        (29, 0.5, 0.5, 0.5, 0.5),
+        (29, 0.5, None, 0.5, 0.46),
+        (29, None, 0.25, 0.54, 0.25),
+        (29, LEGACY_ALPHA, LEGACY_BETA, LEGACY_ALPHA, LEGACY_BETA),
+    ],
+)
 @pytest.mark.parametrize("periodic", [0, 1])
 @pytest.mark.parametrize(
     "dtype", [TensorProto.FLOAT16, TensorProto.FLOAT, TensorProto.DOUBLE]
 )
 @pytest.mark.parametrize("size", [2, 11])
 @pytest.mark.parametrize("expand", [False, True])
-def test_hamming_coefficients_by_opset(opset, periodic, dtype, size, expand):
-    model = make_window_model(opset, periodic, dtype, size)
+def test_hamming_coefficients(
+    opset, alpha, beta, expected_alpha, expected_beta, periodic, dtype, size, expand
+):
+    model = make_window_model(
+        opset, size, periodic=periodic, output_datatype=dtype, alpha=alpha, beta=beta
+    )
     onnx.checker.check_model(model, full_check=True)
-    runtime = ReferenceEvaluator(model, new_ops=[HammingWindow] if expand else None)
-    actual = runtime.run(None, {"size": np.array(size, dtype=np.int64)})[0]
-    alpha, beta = (0.54, 0.46) if opset >= 29 else (25 / 46, 21 / 46)
-    denominator = size if periodic else size - 1
-    expected = alpha - beta * np.cos(2 * np.pi * np.arange(size) / denominator)
+    actual = run_window(model, size, expand)
+    expected = expected_window(size, periodic, expected_alpha, expected_beta)
     output_dtype = helper.tensor_dtype_to_np_dtype(dtype)
     assert actual.dtype == output_dtype
     assert_allclose(
@@ -60,260 +85,128 @@ def test_hamming_coefficients_by_opset(opset, periodic, dtype, size, expand):
     )
 
 
-@pytest.mark.parametrize("source,target", [(28, 29), (29, 28), (17, 29), (29, 17)])
-@pytest.mark.parametrize("periodic", [0, 1, None])
-@pytest.mark.parametrize(
-    "dtype", [None, TensorProto.FLOAT, TensorProto.DOUBLE, TensorProto.INT32]
-)
-def test_hamming_conversion_uses_target_coefficients(
-    source, target, periodic, dtype, capfd
-):
-    model = make_window_model(source, periodic, dtype)
-    with pytest.warns(UserWarning) as record:
-        converted = version_converter.convert_version(model, target)
-    assert capfd.readouterr().err == ""
-    assert len(record) == 1
-    assert record[0].filename == __file__
-    warning = str(record[0].message)
-    initial, final = (28, 29) if target >= 29 else (29, 28)
-    coefficients = (
-        "25/46, 21/46 to 0.54, 0.46" if target >= 29 else "0.54, 0.46 to 25/46, 21/46"
-    )
-    assert warning.startswith(
-        f"converting HammingWindow from opset {initial} to opset {final}"
-    )
-    assert f"changes its coefficients from {coefficients}" in warning
-    assert "Expand the source HammingWindow function before conversion" in warning
-    onnx.checker.check_model(converted, full_check=True)
-    assert converted.opset_import[0].version == target
-    assert converted.graph.node == model.graph.node
-    model.opset_import[0].version = target
-    expected_runtime = ReferenceEvaluator(model)
-    after = ReferenceEvaluator(converted)
-    for size in (2, 7, 16):
-        feeds = {"size": np.array(size, dtype=np.int64)}
-        expected = expected_runtime.run(None, feeds)[0]
-        actual = after.run(None, feeds)[0]
-        np.testing.assert_array_equal(actual, expected)
-
-
-@pytest.mark.parametrize("source,target", [(17, 28), (28, 17), (29, 29)])
-def test_hamming_conversion_without_coefficient_change(source, target):
-    model = make_window_model(source, None, None)
+def convert_without_warnings(model, target):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        converted = version_converter.convert_version(model, target)
-    assert converted.opset_import[0].version == target
-    assert converted.graph.node == model.graph.node
+        return version_converter.convert_version(model, target)
 
 
-@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
-def test_hamming_conversion_warning_follows_python_filters(source, target, capfd):
-    model = make_window_model(source, None, None)
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="converting HammingWindow")
-        warnings.simplefilter("error", append=True)
-        converted = version_converter.convert_version(model, target)
-    assert capfd.readouterr().err == ""
-    assert converted.graph.node == model.graph.node
-
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="converting HammingWindow")
-        with pytest.raises(UserWarning, match="converting HammingWindow"):
-            version_converter.convert_version(model, target)
-
-
-@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
-@pytest.mark.parametrize("placement", ["inside", "before", "both"])
-def test_hamming_conversion_in_subgraphs(source, target, placement):
-    window = make_window_model(source, 0, TensorProto.FLOAT)
-    inputs = [
-        *window.graph.input,
-        helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
-    ]
-    if placement == "before":
-        # A downstream If captures the retained window's output.
-        branch = helper.make_graph(
-            [helper.make_node("Identity", ["y"], ["branch_output"])],
-            "capture",
-            [],
-            [helper.make_tensor_value_info("branch_output", TensorProto.FLOAT, [None])],
-        )
-        nodes = [*window.graph.node]
-    else:
-        # A HammingWindow inside If captures the outer graph's scalar size.
-        branch = helper.make_graph(
-            [*window.graph.node], "window", [], [*window.graph.output]
-        )
-        nodes = (
-            [helper.make_node("HammingWindow", ["size"], ["outer_window"])]
-            if placement == "both"
-            else []
-        )
-    nodes.append(
-        helper.make_node(
-            "If", ["condition"], ["result"], then_branch=branch, else_branch=branch
-        )
-    )
-    model = helper.make_model(
-        helper.make_graph(
-            nodes,
-            "nested",
-            inputs,
-            [helper.make_tensor_value_info("result", TensorProto.FLOAT, [None])],
-        ),
-        opset_imports=[helper.make_opsetid("", source)],
-    )
-    with pytest.warns(UserWarning, match="converting HammingWindow"):
-        converted = version_converter.convert_version(model, target)
+@pytest.mark.parametrize("source", [17, 28])
+@pytest.mark.parametrize("periodic", [0, 1, None])
+@pytest.mark.parametrize("dtype", [None, TensorProto.FLOAT, TensorProto.DOUBLE])
+def test_hamming_upgrade_preserves_legacy_coefficients(source, periodic, dtype):
+    model = make_window_model(source, periodic=periodic, output_datatype=dtype)
+    converted = convert_without_warnings(model, 29)
     onnx.checker.check_model(converted, full_check=True)
-    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
-    model.opset_import[0].version = target
-    expected_runtime = ReferenceEvaluator(model)
-    after = ReferenceEvaluator(converted)
-    for condition in (False, True):
-        feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(condition)}
-        np.testing.assert_array_equal(
-            after.run(None, feeds)[0], expected_runtime.run(None, feeds)[0]
+    assert converted.opset_import[0].version == 29
+    (node,) = converted.graph.node
+    attributes = {
+        attr.name: helper.get_attribute_value(attr) for attr in node.attribute
+    }
+    assert attributes["alpha"] == np.float32(LEGACY_ALPHA)
+    assert attributes["beta"] == np.float32(LEGACY_BETA)
+    for size in (2, 7, 16):
+        for expand in (False, True):
+            # The attributes are FLOAT, so they round 25/46 and 21/46 slightly.
+            assert_allclose(
+                run_window(converted, size, expand),
+                run_window(model, size, expand),
+                rtol=1e-6,
+                atol=1e-7,
+            )
+
+
+@pytest.mark.parametrize("target", [17, 28])
+def test_hamming_round_trip_through_opset_29(target):
+    model = make_window_model(target, periodic=0)
+    upgraded = convert_without_warnings(model, 29)
+    downgraded = convert_without_warnings(upgraded, target)
+    onnx.checker.check_model(downgraded, full_check=True)
+    assert downgraded.graph.node == model.graph.node
+
+
+@pytest.mark.parametrize("target", [17, 28])
+def test_hamming_downgrade_accepts_legacy_coefficients(target):
+    model = make_window_model(
+        29, periodic=1, alpha=LEGACY_ALPHA, beta=LEGACY_BETA, output_datatype=11
+    )
+    converted = convert_without_warnings(model, target)
+    onnx.checker.check_model(converted, full_check=True)
+    assert converted.opset_import[0].version == target
+    (node,) = converted.graph.node
+    assert {attr.name for attr in node.attribute} == {"periodic", "output_datatype"}
+    for size in (2, 7, 16):
+        assert_allclose(
+            run_window(converted, size), run_window(model, size), rtol=1e-6, atol=1e-7
         )
 
 
+@pytest.mark.parametrize(
+    "alpha,beta",
+    [
+        (None, None),
+        (LEGACY_ALPHA, None),
+        (None, LEGACY_BETA),
+        (0.54, 0.46),
+        (0.5, 0.5),
+        (LEGACY_ALPHA, 0.46),
+    ],
+)
+def test_hamming_downgrade_rejects_other_coefficients(alpha, beta):
+    model = make_window_model(29, alpha=alpha, beta=beta)
+    model.graph.node[0].name = "window"
+    with pytest.raises(
+        RuntimeError,
+        match=r"HammingWindow 29->28 downgrade: node 'window' has alpha=.*"
+        r"opset 28 only supports alpha=25/46 and beta=21/46",
+    ):
+        version_converter.convert_version(model, 28)
+
+
 @pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
-@pytest.mark.parametrize("binding", ["input", "initializer", "intermediate"])
-@pytest.mark.parametrize("depth", [1, 2])
-def test_hamming_conversion_avoids_unused_enclosing_names(
-    source, target, binding, depth
-):
-    window = make_window_model(source, 0, TensorProto.FLOAT)
+def test_hamming_conversion_in_subgraph(source, target):
+    legacy = {} if source < 29 else {"alpha": LEGACY_ALPHA, "beta": LEGACY_BETA}
+    window = make_window_model(source, periodic=0, **legacy)
     branch = helper.make_graph(
         [*window.graph.node], "window", [], [*window.graph.output]
     )
-    for level in range(1, depth):
-        output = f"nested_result_{level}"
-        branch = helper.make_graph(
+    model = helper.make_model(
+        helper.make_graph(
             [
                 helper.make_node(
                     "If",
                     ["condition"],
-                    [output],
+                    ["result"],
                     then_branch=branch,
                     else_branch=branch,
                 )
             ],
-            f"level_{level}",
-            [],
-            [helper.make_tensor_value_info(output, TensorProto.FLOAT, [None])],
-        )
-    inputs = [
-        *window.graph.input,
-        helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
-    ]
-    nodes, initializers = [], []
-    feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(True)}
-    # These names are visible to the branch but never captured by it.
-    for index in range(1, 65):
-        name = f"_v_{index}"
-        value = helper.make_tensor(name, TensorProto.FLOAT, [], [0.0])
-        if binding == "input":
-            inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, []))
-            feeds[name] = np.array(0.0, dtype=np.float32)
-        elif binding == "initializer":
-            initializers.append(value)
-        else:
-            nodes.append(helper.make_node("Constant", [], [name], value=value))
-    nodes.append(
-        helper.make_node(
-            "If", ["condition"], ["result"], then_branch=branch, else_branch=branch
-        )
-    )
-    model = helper.make_model(
-        helper.make_graph(
-            nodes,
-            "enclosing",
-            inputs,
-            [helper.make_tensor_value_info("result", TensorProto.FLOAT, [None])],
-            initializer=initializers,
-        ),
-        opset_imports=[helper.make_opsetid("", source)],
-    )
-    onnx.checker.check_model(model, full_check=True)
-    with pytest.warns(UserWarning, match="converting HammingWindow"):
-        converted = version_converter.convert_version(model, target)
-    onnx.checker.check_model(converted, full_check=True)
-    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
-    model.opset_import[0].version = target
-    expected = ReferenceEvaluator(model).run(None, feeds)[0]
-    np.testing.assert_array_equal(
-        ReferenceEvaluator(converted).run(None, feeds)[0], expected
-    )
-
-
-@pytest.mark.parametrize("source,target", [(28, 29), (29, 28)])
-def test_hamming_conversion_keeps_shadowed_descendant_capture(source, target):
-    leaf = helper.make_graph(
-        [helper.make_node("Identity", ["y"], ["leaf_output"])],
-        "leaf",
-        [],
-        [helper.make_tensor_value_info("leaf_output", TensorProto.FLOAT, [2])],
-    )
-    shadow = helper.make_graph(
-        [
-            helper.make_node(
-                "Constant",
-                [],
-                ["y"],
-                value=helper.make_tensor("local", TensorProto.FLOAT, [2], [2.0, 3.0]),
-            ),
-            helper.make_node(
-                "If",
-                ["condition"],
-                ["nested_output"],
-                then_branch=leaf,
-                else_branch=leaf,
-            ),
-        ],
-        "shadow",
-        [],
-        [helper.make_tensor_value_info("nested_output", TensorProto.FLOAT, [2])],
-    )
-    # The local y is defined before, and is unrelated to, the outer window's y.
-    nodes = [
-        helper.make_node(
-            "If",
-            ["condition"],
-            ["shadow_output"],
-            then_branch=shadow,
-            else_branch=shadow,
-        ),
-        helper.make_node("HammingWindow", ["size"], ["y"]),
-        helper.make_node("Identity", ["y"], ["window_output"]),
-    ]
-    model = helper.make_model(
-        helper.make_graph(
-            nodes,
-            "shadowed",
+            "nested",
             [
-                helper.make_tensor_value_info("size", TensorProto.INT64, []),
+                *window.graph.input,
                 helper.make_tensor_value_info("condition", TensorProto.BOOL, []),
             ],
-            [
-                helper.make_tensor_value_info("shadow_output", TensorProto.FLOAT, [2]),
-                helper.make_tensor_value_info(
-                    "window_output", TensorProto.FLOAT, [None]
-                ),
-            ],
+            [helper.make_tensor_value_info("result", TensorProto.FLOAT, [None])],
         ),
         opset_imports=[helper.make_opsetid("", source)],
     )
-    onnx.checker.check_model(model, full_check=True)
-    with pytest.warns(UserWarning, match="converting HammingWindow"):
-        converted = version_converter.convert_version(model, target)
+    converted = convert_without_warnings(model, target)
     onnx.checker.check_model(converted, full_check=True)
-    assert converted.graph.node == onnx.shape_inference.infer_shapes(model).graph.node
-    model.opset_import[0].version = target
-    for condition in (False, True):
-        feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(condition)}
-        expected = ReferenceEvaluator(model).run(None, feeds)
-        actual = ReferenceEvaluator(converted).run(None, feeds)
-        for result, original in zip(actual, expected, strict=False):
-            np.testing.assert_array_equal(result, original)
+    for branch_name in ("then_branch", "else_branch"):
+        (window_node,) = helper.get_attribute_value(
+            next(
+                attr
+                for attr in converted.graph.node[0].attribute
+                if attr.name == branch_name
+            )
+        ).node
+        assert window_node.op_type == "HammingWindow"
+        names = {attr.name for attr in window_node.attribute}
+        assert ({"alpha", "beta"} <= names) == (target >= 29)
+    feeds = {"size": np.array(7, dtype=np.int64), "condition": np.array(True)}
+    assert_allclose(
+        ReferenceEvaluator(converted).run(None, feeds)[0],
+        ReferenceEvaluator(model).run(None, feeds)[0],
+        rtol=1e-6,
+        atol=1e-7,
+    )

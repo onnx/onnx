@@ -34996,7 +34996,7 @@ This version of the operator has been available since version 29 of the default 
   For each integer index `n` with `0 <= n < N`, the window value is
 
   ```
-  w[n] = 0.54 - 0.46 * cos(2 * pi * n / D)
+  w[n] = alpha - beta * cos(2 * pi * n / D)
   ```
 
   where `D = N` when `periodic = 1`, and `D = N - 1` when `periodic = 0`.
@@ -35005,8 +35005,10 @@ This version of the operator has been available since version 29 of the default 
 
   The window values are cast to `output_datatype`. The output tensor has shape `[N]`.
 
-  The coefficients `0.54` and `0.46` follow equation (30b), Section V-D of
-  [Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+  The default coefficients `alpha = 0.54` and `beta = 0.46` follow equation (30b),
+  Section V-D of [Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+  Setting `alpha = 25/46` and `beta = 21/46` gives the coefficients used by
+  HammingWindow-17.
 
 #### Version
 
@@ -35015,6 +35017,10 @@ This version of the operator has been available since version 29 of the default 
 #### Attributes
 
 <dl>
+<dt><tt>alpha</tt> : float (default is 0.54)</dt>
+<dd>The constant coefficient `alpha` of the window. The default value is 0.54.</dd>
+<dt><tt>beta</tt> : float (default is 0.46)</dt>
+<dd>The cosine coefficient `beta` of the window. The default value is 0.46.</dd>
 <dt><tt>output_datatype</tt> : int (default is 1)</dt>
 <dd>The data type of the output tensor. Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. The default value is 1 = FLOAT. </dd>
 <dt><tt>periodic</tt> : int (default is 1)</dt>

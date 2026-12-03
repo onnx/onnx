@@ -24,8 +24,14 @@ class HammingWindow_17(_CommonWindow):
         return self._end(size, res, output_datatype)
 
 
-class HammingWindow_29(HammingWindow_17):
-    """Hamming window from Harris (1978), equation (30b)."""
+class HammingWindow_29(_CommonWindow):
+    r"""Window :math:`\alpha - \beta \cos(2\pi n / D)` with configurable coefficients.
 
-    _alpha = 0.54
-    _beta = 0.46
+    The defaults :math:`\alpha=0.54` and :math:`\beta=0.46` follow Harris (1978),
+    equation (30b).
+    """
+
+    def _run(self, size, output_datatype=None, periodic=None, alpha=None, beta=None):
+        ni, N_1 = self._begin(size, periodic, output_datatype)
+        res = alpha - np.cos(ni * np.pi * 2 / N_1) * beta
+        return self._end(size, res, output_datatype)

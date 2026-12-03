@@ -14586,7 +14586,28 @@ expect(
 
 
 ### HammingWindow
-There are 2 test cases, listed as following:
+There are 3 test cases, listed as following:
+<details>
+<summary>alpha_beta</summary>
+
+```python
+# Test custom coefficients
+node = onnx.helper.make_node(
+    "HammingWindow", inputs=["x"], outputs=["y"], alpha=0.5, beta=0.5
+)
+size = np.int32(10)
+y = 0.5 - 0.5 * np.cos(
+    2 * np.pi * np.arange(0, size, 1, dtype=np.float32) / size
+)
+expect(
+    node,
+    inputs=[size],
+    outputs=[y.astype(np.float32)],
+    name="test_hammingwindow_alpha_beta",
+)
+```
+
+</details>
 <details>
 <summary>hammingwindow</summary>
 

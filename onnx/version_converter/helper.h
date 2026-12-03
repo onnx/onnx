@@ -7,8 +7,6 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
-#include <string>
 #include <vector>
 
 #include "onnx/common/assertions.h"
@@ -16,23 +14,6 @@
 #include "onnx/defs/tensor_util.h"
 
 namespace ONNX_NAMESPACE::version_conversion {
-using ConversionWarningHandler = std::function<void(const std::string&)>;
-
-// Routes EmitConversionWarning() calls on the current thread to `handler` for
-// this object's lifetime. Without an active handler, warnings go to std::cerr.
-class ScopedConversionWarningHandler {
- public:
-  explicit ScopedConversionWarningHandler(ConversionWarningHandler handler);
-  ~ScopedConversionWarningHandler();
-  ScopedConversionWarningHandler(const ScopedConversionWarningHandler&) = delete;
-  ScopedConversionWarningHandler& operator=(const ScopedConversionWarningHandler&) = delete;
-
- private:
-  ConversionWarningHandler previous_;
-};
-
-void EmitConversionWarning(const std::string& message);
-
 int check_numpy_unibroadcastable_and_require_broadcast(
     const std::vector<Dimension>& input1_sizes,
     const std::vector<Dimension>& input2_sizes);

@@ -3013,7 +3013,7 @@ positive integer specified by the scalar input `size`.
 For each integer index `n` with `0 <= n < N`, the window value is
 
 ```
-w[n] = 0.54 - 0.46 * cos(2 * pi * n / D)
+w[n] = alpha - beta * cos(2 * pi * n / D)
 ```
 
 where `D = N` when `periodic = 1`, and `D = N - 1` when `periodic = 0`.
@@ -3022,19 +3022,29 @@ of length `N + 1`.
 
 The window values are cast to `output_datatype`. The output tensor has shape `[N]`.
 
-The coefficients `0.54` and `0.46` follow equation (30b), Section V-D of
-[Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+The default coefficients `alpha = 0.54` and `beta = 0.46` follow equation (30b),
+Section V-D of [Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+Setting `alpha = 25/46` and `beta = 21/46` gives the coefficients used by
+HammingWindow-17.
 )DOC")
+        .Attr(
+            "alpha",
+            "The constant coefficient `alpha` of the window. The default value is 0.54.",
+            AttributeProto::FLOAT,
+            0.54f)
+        .Attr(
+            "beta",
+            "The cosine coefficient `beta` of the window. The default value is 0.46.",
+            AttributeProto::FLOAT,
+            0.46f)
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
         .FunctionBody(R"ONNX(
         {
-          A0 = Constant <value = float {0.54}>()
-          A1 = Constant <value = float {0.46}>()
-          A2 = Constant <value = float {0.0}>()
+          A0 = Constant <value_float : float = @alpha>()
+          A1 = Constant <value_float : float = @beta>()
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
-          Two = Constant <value = float {2.0}>()
           Tau = Constant <value = float {6.2831853}>()
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
@@ -3047,14 +3057,10 @@ The coefficients `0.54` and `0.46` follow equation (30b), Section V-D of
           AngularIncrement = Div (Tau, Size_FP)
           Range = Range (Zero, Periodic_Size_FP, One)
           RangeAngular = Mul (Range, AngularIncrement)
-          TwoRangeAngular = Mul (RangeAngular, Two)
-          CosTwoRangeAngular = Cos (TwoRangeAngular)
-          A2_Component = Mul (A2, CosTwoRangeAngular)
           CosRangeAngular = Cos (RangeAngular)
           A1_Component = Mul (A1, CosRangeAngular)
-          Temp0 = Sub (A0, A1_Component)
-          Temp1 = Add (Temp0, A2_Component)
-          output = Cast <to : int = @output_datatype> (Temp1)
+          Window = Sub (A0, A1_Component)
+          output = Cast <to : int = @output_datatype> (Window)
         }
         )ONNX"));
 
