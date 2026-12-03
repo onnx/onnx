@@ -115,6 +115,128 @@ class TestUtilityFunctions:
             numpy_helper.to_array(extracted.graph.initializer[0]), expected
         )
 
+    @staticmethod
+    def _save_model_with_sidecar(input_path) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("Add", ["X", "W"], ["Y"])],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+            [numpy_helper.from_array(np.array([2.0, 3.0], dtype=np.float32), "W")],
+        )
+        onnx.save_model(
+            helper.make_model(graph),
+            input_path,
+            save_as_external_data=True,
+            location="weights.bin",
+            size_threshold=0,
+        )
+
+    @staticmethod
+    def _pretend_input_is_oversized(monkeypatch, input_path) -> None:
+        # Take the infer_shapes_path branch used for inputs larger than 2GB.
+        original_getsize = os.path.getsize
+
+        def oversized_input(path):
+            if os.fspath(path) == os.fspath(input_path):
+                return onnx.checker.MAXIMUM_PROTOBUF + 1
+            return original_getsize(path)
+
+        monkeypatch.setattr(os.path, "getsize", oversized_input)
+
+    @staticmethod
+    def _snapshot(directory) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in sorted(directory.iterdir())}
+
+    @pytest.mark.parametrize(
+        "large_input", [False, True], ids=["small_input", "large_input"]
+    )
+    def test_extract_model_leaves_only_the_output(
+        self, tmp_path, monkeypatch, large_input: bool
+    ) -> None:
+        input_dir = tmp_path / "input"
+        output_dir = tmp_path / "output"
+        input_dir.mkdir()
+        output_dir.mkdir()
+        input_path = input_dir / "model.onnx"
+        output_path = output_dir / "extracted.onnx"
+        self._save_model_with_sidecar(input_path)
+        input_files = self._snapshot(input_dir)
+        if large_input:
+            self._pretend_input_is_oversized(monkeypatch, input_path)
+
+        onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
+
+        # No intermediate inferred model is left behind next to the output.
+        assert [p.name for p in output_dir.iterdir()] == ["extracted.onnx"]
+        assert self._snapshot(input_dir) == input_files
+        extracted = onnx.load(output_path)
+        np.testing.assert_array_equal(
+            numpy_helper.to_array(extracted.graph.initializer[0]),
+            np.array([2.0, 3.0], dtype=np.float32),
+        )
+
+    @pytest.mark.parametrize(
+        "large_input", [False, True], ids=["small_input", "large_input"]
+    )
+    @pytest.mark.parametrize(
+        "output_exists", [False, True], ids=["new_output", "existing_output"]
+    )
+    def test_extract_model_failure_leaves_output_path_untouched(
+        self, tmp_path, monkeypatch, large_input: bool, output_exists: bool
+    ) -> None:
+        input_dir = tmp_path / "input"
+        output_dir = tmp_path / "output"
+        input_dir.mkdir()
+        output_dir.mkdir()
+        input_path = input_dir / "model.onnx"
+        output_path = output_dir / "extracted.onnx"
+        self._save_model_with_sidecar(input_path)
+        if output_exists:
+            output_path.write_bytes(b"previous output")
+        input_files = self._snapshot(input_dir)
+        output_files = self._snapshot(output_dir)
+        if large_input:
+            self._pretend_input_is_oversized(monkeypatch, input_path)
+
+        with pytest.raises(ValueError, match="not found"):
+            onnx.utils.extract_model(input_path, output_path, ["X"], ["missing"])
+
+        # Neither a partial model at output_path nor a temporary file is left.
+        assert self._snapshot(output_dir) == output_files
+        assert self._snapshot(input_dir) == input_files
+
+    @pytest.mark.parametrize(
+        "large_input", [False, True], ids=["small_input", "large_input"]
+    )
+    @pytest.mark.parametrize("spelling", ["same", "dotdot", "symlink"])
+    def test_extract_model_rejects_output_path_equal_to_input_path(
+        self, tmp_path, monkeypatch, large_input: bool, spelling: str
+    ) -> None:
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        input_path = input_dir / "model.onnx"
+        self._save_model_with_sidecar(input_path)
+        if spelling == "same":
+            output_path = input_path
+        elif spelling == "dotdot":
+            output_path = input_dir / ".." / "input" / "model.onnx"
+        else:
+            output_path = tmp_path / "link.onnx"
+            try:
+                output_path.symlink_to(input_path)
+            except (NotImplementedError, OSError):
+                pytest.skip("symlinks are not supported here")
+        input_files = self._snapshot(input_dir)
+        if large_input:
+            self._pretend_input_is_oversized(monkeypatch, input_path)
+
+        with pytest.raises(ValueError, match="shall not refer to the input model"):
+            onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
+
+        # The input model and its sidecar are untouched.
+        assert self._snapshot(input_dir) == input_files
+
     def test_tar_members_filter_rejects_sibling_prefix_escape(self) -> None:
         with tempfile.TemporaryDirectory() as tdir:
             base = os.path.join(tdir, "model")
