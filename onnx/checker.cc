@@ -1930,6 +1930,13 @@ static void check_model(const ModelProto& model, CheckerContext& ctx) {
   if (!model.ir_version()) {
     fail_check_with_code(error_code::kIrVersionMissing, "The model does not have an ir_version set properly.");
   }
+  if (model.ir_version() < 0) {
+    fail_check_with_code(
+        error_code::kIrVersionInvalid,
+        "Your model ir_version ",
+        model.ir_version(),
+        " is invalid; ir_version must be a positive integer.");
+  }
   if (model.ir_version() > IR_VERSION) {
     fail_check_with_code(
         error_code::kIrVersionUnsupported,
