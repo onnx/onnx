@@ -3008,6 +3008,17 @@ class TestReferenceEvaluator:
         got = ReferenceEvaluator(onnx_model).run(None, {"X": x})[0]
         assert_allclose(got, expected.reshape(x.shape), rtol=1e-5)
 
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize("opset", [12, 13])
+    def test_softmax_family_empty_input(self, op_type, opset):
+        x = np.empty((0, 2, 3), dtype=np.float32)
+        op = load_op("", op_type, version=opset)
+
+        result = op.eval(x, axis=1)
+
+        assert result.shape == x.shape
+        assert result.dtype == x.dtype
+
     @pytest.mark.parametrize("opset", [11, 19, onnx_opset_version()])
     @pytest.mark.parametrize(
         ("count_include_pad", "pads", "expected_shape"),
