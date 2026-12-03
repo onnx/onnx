@@ -68,7 +68,7 @@ SPDX-License-Identifier: Apache-2.0
 
 **Lead(s):** G. Ramalingam, Michal Karzynski
 
-**Last updated:** 2026-06-08
+**Last updated:** 2026-12-03
 
 Note: The items below may be reprioritized as needed. It may be better to view the following as
 an unprioritized list of items for the next year.
