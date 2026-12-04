@@ -24649,6 +24649,29 @@ expect(node, inputs=[a, b], outputs=[c], name="test_matmul_1d_1d")
 </details>
 
 
+<details>
+<summary>zero_contraction</summary>
+
+```python
+node = onnx.helper.make_node("MatMul", inputs=["a", "b"], outputs=["c"])
+
+# An empty sum gives zero, but the output still has two rows and three columns.
+a = np.empty((2, 0), dtype=np.float32)
+b = np.empty((0, 3), dtype=np.float32)
+c = np.zeros((2, 3), dtype=np.float32)
+expect(
+    node,
+    inputs=[a, b],
+    outputs=[c],
+    name="test_matmul_zero_contraction",
+    rtol=0,
+    atol=0,
+)
+```
+
+</details>
+
+
 ### <a name="MatMulInteger"></a><a name="matmulinteger">**MatMulInteger**</a>
 
   Matrix product that behaves like [numpy.matmul](https://numpy.org/doc/stable/reference/generated/numpy.matmul.html).
