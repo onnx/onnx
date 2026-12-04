@@ -26,12 +26,14 @@ target_sources(onnx PRIVATE
     mean_variance_normalization_29_28.h
     no_previous_version.h
     pad_10_11.h
+    q_dq_13_12.h
     q_dq_21_20.h
     remove_consumed_inputs.h
     reshape_4_5.h
     reshape_5_4.h
     resize_10_11.h
     resize_12_13.h
+    resize_13_12.h
     resize_18_17.h
     scan_8_9.h
     scan_9_8.h

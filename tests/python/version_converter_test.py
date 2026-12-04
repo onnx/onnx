@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import os
 import struct
 import tempfile
@@ -29,6 +30,10 @@ MOD_OPSET_27 = 27
 MOD_OPSET_28 = 28
 EINSUM_OPSET_27 = 27
 EINSUM_OPSET_28 = 28
+
+skip_if_no_onnxruntime = pytest.mark.skipif(
+    importlib.util.find_spec("onnxruntime") is None, reason="onnxruntime not installed"
+)
 
 _UNARY_13 = "({T}[2, 3] x) => ({T}[2, 3] y) {{ y = {op}(x) }}"
 _BINARY_13 = "({T}[2, 3] a, {T}[2, 3] b) => ({T}[2, 3] y) {{ y = {op}(a, b) }}"
@@ -2547,6 +2552,105 @@ class TestVersionConverter:
             ReferenceEvaluator(model).run(None, feeds)[0],
         )
 
+    @staticmethod
+    def _resize_13_model(
+        mode: str, use_sizes: bool
+    ) -> tuple[ModelProto, dict[str, np.ndarray]]:
+        inputs = ["X", "roi", "scales"] if not use_sizes else ["X", "roi", "", "sizes"]
+        initializers = [
+            helper.make_tensor("roi", TensorProto.FLOAT, [8], [0, 0, 0, 0, 1, 1, 1, 1]),
+            helper.make_tensor("scales", TensorProto.FLOAT, [4], [1, 1, 2, 2])
+            if not use_sizes
+            else helper.make_tensor("sizes", TensorProto.INT64, [4], [1, 1, 4, 4]),
+        ]
+        graph = helper.make_graph(
+            [helper.make_node("Resize", inputs, ["Y"], mode=mode)],
+            "test_resize_13_12",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 2, 2))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (1, 1, 4, 4))],
+            initializers,
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        feeds = {"X": np.arange(4, dtype=np.float32).reshape(1, 1, 2, 2)}
+        return model, feeds
+
+    @pytest.mark.parametrize("mode", ["nearest", "linear"])
+    def test_resize_13_12_scales(self, mode: str) -> None:
+        model, feeds = self._resize_13_model(mode, use_sizes=False)
+        converted = self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+        resize = next(n for n in converted.graph.node if n.op_type == "Resize")
+        assert list(resize.input) == ["X", "roi", "scales"]
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+        )
+
+    @pytest.mark.parametrize("mode", ["nearest", "linear"])
+    def test_resize_13_12_sizes_inserts_empty_scales(self, mode: str) -> None:
+        model, feeds = self._resize_13_model(mode, use_sizes=True)
+        converted = self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+        resize = next(n for n in converted.graph.node if n.op_type == "Resize")
+        assert resize.input[0] == "X"
+        assert resize.input[1] == "roi"
+        assert resize.input[3] == "sizes"
+        # The inserted scales input is an empty float tensor Constant.
+        constant = next(
+            n
+            for n in converted.graph.node
+            if n.op_type == "Constant" and n.output[0] == resize.input[2]
+        )
+        value = constant.attribute[0].t
+        assert value.data_type == TensorProto.FLOAT
+        assert list(value.dims) == [0]
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+        )
+
+    def test_resize_13_12_rejects_bfloat16(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("Resize", ["X", "roi", "scales"], ["Y"], mode="nearest")],
+            "test_resize_13_12_bfloat16",
+            [
+                helper.make_tensor_value_info("X", TensorProto.BFLOAT16, (1, 1, 2, 2)),
+                helper.make_tensor_value_info("scales", TensorProto.FLOAT, (4,)),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.BFLOAT16, (1, 1, 4, 4))],
+            [
+                helper.make_tensor(
+                    "roi", TensorProto.FLOAT, [8], [0, 0, 0, 0, 1, 1, 1, 1]
+                ),
+                helper.make_tensor("scales", TensorProto.FLOAT, [4], [1, 1, 2, 2]),
+            ],
+        )
+        with pytest.raises(RuntimeError, match="unallowed"):
+            self._converted(graph, helper.make_operatorsetid("", 13), 12)
+
+    def test_resize_13_12_rejects_scales_and_sizes(self) -> None:
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Resize", ["X", "roi", "scales", "sizes"], ["Y"], mode="nearest"
+                )
+            ],
+            "test_resize_13_12_both",
+            [
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 2, 2)),
+                helper.make_tensor_value_info("scales", TensorProto.FLOAT, (4,)),
+                helper.make_tensor_value_info("sizes", TensorProto.INT64, (4,)),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (1, 1, 4, 4))],
+            [
+                helper.make_tensor(
+                    "roi", TensorProto.FLOAT, [8], [0, 0, 0, 0, 1, 1, 1, 1]
+                ),
+                helper.make_tensor("scales", TensorProto.FLOAT, [4], [1, 1, 2, 2]),
+                helper.make_tensor("sizes", TensorProto.INT64, [4], [1, 1, 4, 4]),
+            ],
+        )
+        with pytest.raises(RuntimeError, match="exactly one of 'scales' and 'sizes'"):
+            self._converted(graph, helper.make_operatorsetid("", 13), 12)
+
     # Test Scatter Adapter: 10 -> 11
     def test_scatter_10_11_bounds_check(self) -> None:
         """Test Scatter 10->11 conversion with proper bounds checking."""
@@ -3372,6 +3476,107 @@ class TestVersionConverter:
         ):
             onnx.version_converter.convert_version(model, 12)
 
+    @staticmethod
+    def _hardmax_model(axis: int | None, shape: tuple[int, ...]) -> ModelProto:
+        attrs = {} if axis is None else {"axis": axis}
+        graph = helper.make_graph(
+            [helper.make_node("Hardmax", ["X"], ["Y"], **attrs)],
+            "test_hardmax_13_12",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, shape)],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, shape)],
+        )
+        return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    @pytest.mark.parametrize(
+        "axis, expected", [(None, 2), (-1, 2), (0, 0), (1, 1), (2, 2)]
+    )
+    def test_hardmax_13_12(self, axis: int | None, expected: int) -> None:
+        values = np.arange(1, 25, dtype=np.float32).reshape(2, 3, 4)
+        model = self._hardmax_model(axis, (2, 3, 4))
+        converted = self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+        assert [n.op_type for n in converted.graph.node] == ["Hardmax"]
+        assert converted.graph.node[0].attribute[0].i == expected
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, {"X": values})[0],
+            ReferenceEvaluator(model).run(None, {"X": values})[0],
+        )
+
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_hardmax_13_12_flatten_reshape_roundtrip(self, axis: int) -> None:
+        values = np.arange(1, 121, dtype=np.float32).reshape(2, 3, 4, 5)
+        graph = helper.make_graph(
+            [helper.make_node("Hardmax", ["X"], ["Y"], axis=axis)],
+            "test_hardmax_13_12_roundtrip",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4, 5))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 4, 5))],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)])
+        upgraded = onnx.version_converter.convert_version(model, 13)
+        assert [n.op_type for n in upgraded.graph.node] == [
+            "Shape",
+            "Flatten",
+            "Hardmax",
+            "Reshape",
+        ]
+        downgraded = onnx.version_converter.convert_version(upgraded, 12)
+        checker.check_model(downgraded)
+        assert [n.op_type for n in downgraded.graph.node] == ["Hardmax"]
+        assert downgraded.graph.node[0].attribute[0].i == axis
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(downgraded).run(None, {"X": values})[0],
+            ReferenceEvaluator(model).run(None, {"X": values})[0],
+        )
+
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_softmax_13_12_flatten_reshape_roundtrip(self, axis: int) -> None:
+        values = np.arange(1, 121, dtype=np.float32).reshape(2, 3, 4, 5)
+        graph = helper.make_graph(
+            [helper.make_node("Softmax", ["X"], ["Y"], axis=axis)],
+            "test_softmax_13_12_roundtrip",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4, 5))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 4, 5))],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)])
+        upgraded = onnx.version_converter.convert_version(model, 13)
+        assert [n.op_type for n in upgraded.graph.node] == [
+            "Shape",
+            "Flatten",
+            "Softmax",
+            "Reshape",
+        ]
+        downgraded = onnx.version_converter.convert_version(upgraded, 12)
+        checker.check_model(downgraded)
+        assert [n.op_type for n in downgraded.graph.node] == ["Softmax"]
+        assert downgraded.graph.node[0].attribute[0].i == axis
+        np.testing.assert_allclose(
+            ReferenceEvaluator(downgraded).run(None, {"X": values})[0],
+            ReferenceEvaluator(model).run(None, {"X": values})[0],
+            rtol=1e-6,
+            atol=1e-6,
+        )
+
+    def test_softmax_13_12_keeps_lone_flatten(self) -> None:
+        values = np.arange(1, 121, dtype=np.float32).reshape(2, 3, 4, 5)
+        graph = helper.make_graph(
+            [
+                helper.make_node("Flatten", ["X"], ["F"], axis=2),
+                helper.make_node("Softmax", ["F"], ["Y"], axis=-1),
+            ],
+            "test_softmax_13_12_lone_flatten",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4, 5))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (6, 20))],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        assert [n.op_type for n in converted.graph.node] == ["Flatten", "Softmax"]
+        assert converted.graph.node[1].attribute[0].i == 1
+        np.testing.assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"X": values})[0],
+            ReferenceEvaluator(model).run(None, {"X": values})[0],
+            rtol=1e-6,
+            atol=1e-6,
+        )
+
     @pytest.mark.parametrize(
         "x_shape, scale_shape, axis, block_size, output_dtype, zero_point_dtype, compatible",
         [
@@ -3499,6 +3704,120 @@ class TestVersionConverter:
         )
         with context_manager:
             test(x_shape, scale_shape, axis, block_size, output_dtype, zero_point_dtype)
+
+    @staticmethod
+    def _q_dq_13_model(
+        op: str,
+        axis: int | None,
+        scale_shape: tuple[int, ...],
+        scale_as_initializer: bool,
+    ) -> tuple[ModelProto, dict[str, np.ndarray]]:
+        x_type, zp_type, y_type = (
+            (TensorProto.FLOAT, TensorProto.UINT8, TensorProto.UINT8)
+            if op == "QuantizeLinear"
+            else (TensorProto.INT8, TensorProto.INT8, TensorProto.FLOAT)
+        )
+        attrs = {} if axis is None else {"axis": axis}
+        nodes = [helper.make_node(op, ["X", "S", "ZP"], ["Y"], **attrs)]
+        inputs = [
+            helper.make_tensor_value_info("X", x_type, (2, 3)),
+            helper.make_tensor_value_info("S", TensorProto.FLOAT, scale_shape),
+            helper.make_tensor_value_info("ZP", zp_type, scale_shape),
+        ]
+        initializers = []
+        feeds: dict[str, np.ndarray] = {
+            "X": np.arange(6, dtype=np.float32).reshape(2, 3)
+            if op == "QuantizeLinear"
+            else np.arange(6, dtype=np.int8).reshape(2, 3),
+        }
+        if scale_as_initializer:
+            initializers = [
+                helper.make_tensor(
+                    "S",
+                    TensorProto.FLOAT,
+                    scale_shape,
+                    [0.5] * max(1, int(np.prod(scale_shape))),
+                ),
+                helper.make_tensor(
+                    "ZP", zp_type, scale_shape, [0] * max(1, int(np.prod(scale_shape)))
+                ),
+            ]
+        else:
+            feeds["S"] = np.full(scale_shape, 0.5, dtype=np.float32)
+            feeds["ZP"] = np.zeros(
+                scale_shape, dtype=np.int8 if zp_type == TensorProto.INT8 else np.uint8
+            )
+        graph = helper.make_graph(
+            nodes,
+            "test_q_dq_13_12",
+            inputs,
+            [helper.make_tensor_value_info("Y", y_type, (2, 3))],
+            initializers,
+        )
+        return helper.make_model(
+            graph, opset_imports=[helper.make_opsetid("", 13)]
+        ), feeds
+
+    @pytest.mark.parametrize("axis", [None, 1])
+    @pytest.mark.parametrize("scale_as_initializer", [True, False])
+    def test_quantize_13_12(self, axis: int | None, scale_as_initializer: bool) -> None:
+        model, feeds = self._q_dq_13_model(
+            "QuantizeLinear", axis, (), scale_as_initializer
+        )
+        converted = self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+        node = converted.graph.node[0]
+        assert node.op_type == "QuantizeLinear"
+        assert not [a for a in node.attribute if a.name == "axis"]
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+        )
+
+    # The reference evaluator has no DequantizeLinear implementation for
+    # opset 12 or 13 (its implementations start at version 19), so compare
+    # the downgraded model against the original with onnxruntime instead.
+    @skip_if_no_onnxruntime
+    @pytest.mark.parametrize("axis", [None, 1])
+    @pytest.mark.parametrize("scale_as_initializer", [True, False])
+    def test_dequantize_13_12(
+        self, axis: int | None, scale_as_initializer: bool
+    ) -> None:
+        import onnxruntime as ort  # noqa: PLC0415
+
+        model, feeds = self._q_dq_13_model(
+            "DequantizeLinear", axis, (), scale_as_initializer
+        )
+        converted = self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+        node = converted.graph.node[0]
+        assert node.op_type == "DequantizeLinear"
+        assert not [a for a in node.attribute if a.name == "axis"]
+        expected = ort.InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        ).run(None, feeds)[0]
+        actual = ort.InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        ).run(None, feeds)[0]
+        np.testing.assert_array_equal(actual, expected)
+
+    @pytest.mark.parametrize("op", ["QuantizeLinear", "DequantizeLinear"])
+    def test_quantize_dequantize_13_12_rejects_per_axis(self, op: str) -> None:
+        model, _ = self._q_dq_13_model(op, 0, (2,), True)
+        with pytest.raises(RuntimeError, match="Per-axis quantization"):
+            self._converted(model.graph, helper.make_operatorsetid("", 13), 12)
+
+    def test_quantize_13_12_rejects_unknown_rank_scale(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S", "ZP"], ["Y"])],
+            "test_q_13_12_unknown_rank",
+            [
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3)),
+                helper.make_tensor_value_info("S", TensorProto.FLOAT, None),
+                helper.make_tensor_value_info("ZP", TensorProto.UINT8, None),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, (2, 3))],
+        )
+        with pytest.raises(RuntimeError, match="Cannot determine whether the scale"):
+            self._converted(graph, helper.make_operatorsetid("", 13), 12)
 
     @staticmethod
     def _group_normalization_model(
