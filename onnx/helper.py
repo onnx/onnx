@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import collections.abc
 import functools
+import json
 import math
 import numbers
 import typing
@@ -14,7 +15,7 @@ import google.protobuf.message
 import numpy as np
 
 import onnx
-from onnx import _mapping, defs
+from onnx import _lineage, _mapping, defs
 from onnx._deprecated import deprecated
 from onnx.onnx_data_pb import MapProto, OptionalProto, SequenceProto
 from onnx.onnx_pb import (
@@ -361,6 +362,98 @@ def set_metadata_props(
 
 def set_model_props(model: ModelProto, dict_value: dict[str, str]) -> None:
     set_metadata_props(model, dict_value)
+
+
+def get_lineage(model: ModelProto) -> list[dict[str, Any]]:
+    """Return the tool lineage recorded in the model's ``onnx.lineage`` metadata.
+
+    The lineage lists the tools that produced and processed the model, oldest
+    first. See docs/MetadataProps.md#model-lineage.
+
+    Args:
+        model: The model to read.
+
+    Returns:
+        The lineage entries, or an empty list if the model has no lineage.
+
+    Raises:
+        ValueError: If the ``onnx.lineage`` value is not valid, or the key
+            occurs more than once.
+    """
+    values = [
+        entry.value
+        for entry in model.metadata_props
+        if entry.key == _lineage.LINEAGE_KEY
+    ]
+    if not values:
+        return []
+    if len(values) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    return _lineage.parse(values[0])
+
+
+def append_lineage(
+    model: ModelProto,
+    tool: str,
+    version: str,
+    action: str,
+    *,
+    details: dict[str, Any] | None = None,
+    timestamp: str | None = None,
+    input_sha256: str | None = None,
+    set_producer: bool = True,
+) -> None:
+    """Record that a tool processed the model, in its ``onnx.lineage`` metadata.
+
+    Appends an entry to the JSON array stored under the ``onnx.lineage`` key of
+    ``model.metadata_props``, creating the key if needed. Existing entries are
+    kept. See docs/MetadataProps.md#model-lineage.
+
+    Entries must not contain local file paths, user names, host names or other
+    personal data.
+
+    Args:
+        model: The model to update in place.
+        tool: The name of the tool, for example ``"onnx.version_converter"``.
+        version: The version of the tool.
+        action: What the tool did, for example ``"export"``, ``"convert"``,
+            ``"quantize"``, ``"optimize"`` or ``"compile"``.
+        details: Optional tool-defined information, such as the options used.
+            Must be serializable to a JSON object.
+        timestamp: Optional time of processing, preferably in ISO 8601 format
+            in UTC. Omit it for reproducible output.
+        input_sha256: Optional SHA-256 digest of the input model file, as 64
+            lowercase hexadecimal digits.
+        set_producer: If True, also set ``producer_name`` and
+            ``producer_version`` to ``tool`` and ``version``, since they name
+            the tool that wrote the model.
+
+    Raises:
+        ValueError: If an argument is invalid, or the model already has an
+            invalid lineage.
+        TypeError: If ``details`` cannot be serialized to JSON.
+    """
+    entry: dict[str, Any] = {"tool": tool, "version": version, "action": action}
+    if timestamp is not None:
+        entry["timestamp"] = timestamp
+    if details is not None:
+        entry["details"] = details
+    if input_sha256 is not None:
+        entry["input_sha256"] = input_sha256
+    entries = get_lineage(model)
+    _lineage.check_entry(entry, len(entries))
+    entries.append(entry)
+    value = json.dumps(entries, allow_nan=False, separators=(",", ":"))
+
+    for prop in model.metadata_props:
+        if prop.key == _lineage.LINEAGE_KEY:
+            prop.value = value
+            break
+    else:
+        model.metadata_props.add(key=_lineage.LINEAGE_KEY, value=value)
+    if set_producer:
+        model.producer_name = tool
+        model.producer_version = version
 
 
 def make_tensor(
