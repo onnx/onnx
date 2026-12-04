@@ -415,7 +415,7 @@ def TestOneInput(data: bytes) -> None:
             except Exception as error:
                 raise AssertionError(
                     f"Converting a valid model to opset {target_version} "
-                    "produced an invalid model"
+                    f"produced an invalid model: {error}"
                 ) from error
 
 

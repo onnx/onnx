@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "onnx/checker.h"
 #include "onnx/common/ir_pb_converter.h"
 #include "onnx/shape_inference/implementation.h"
 
@@ -83,6 +84,20 @@ void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const Cap
 } // namespace
 
 ModelProto ConvertVersion(const ModelProto& mp_in, int target_version) {
+#ifndef ONNX_NO_EXCEPTIONS
+  bool input_valid = true;
+  try {
+    checker::check_model(
+        mp_in,
+        /*full_check=*/true,
+        /*skip_opset_compatibility_check=*/false,
+        /*check_custom_domain=*/false,
+        /*check_external_data_files=*/false);
+  } catch (const std::exception&) {
+    input_valid = false;
+  }
+#endif
+
   ModelProto inferred_model = mp_in;
   shape_inference::InferShapes(inferred_model);
 
@@ -96,7 +111,23 @@ ModelProto ConvertVersion(const ModelProto& mp_in, int target_version) {
   }
   OpSetID target_struct = OpSetID(target_version);
   DefaultVersionConverter v;
-  return v.convert_version(inferred_model, initial_struct, target_struct);
+  ModelProto mp_out = v.convert_version(inferred_model, initial_struct, target_struct);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  if (input_valid) {
+    try {
+      checker::check_model(
+          mp_out,
+          /*full_check=*/true,
+          /*skip_opset_compatibility_check=*/false,
+          /*check_custom_domain=*/false,
+          /*check_external_data_files=*/false);
+    } catch (const std::exception& e) {
+      fail_convert("Converted model failed validation for target opset ", target_version, ": ", e.what());
+    }
+  }
+#endif
+  return mp_out;
 }
 
 void DefaultVersionConverter::convert_graph(
