@@ -168,20 +168,24 @@ class ModelContainer:
             modified main model proto
         """
 
-        def _clean_name(prefix: str, name: str, unique_names: dict[str, int]) -> str:
+        def _clean_name(prefix: str, name: str, unique_names: set[str]) -> str:
             if prefix:
                 name = f"{prefix}-{name}"
             for c in ":/\\;,!":
                 name = name.replace(c, "")
-            base_name = name
-            if name in unique_names:
-                i = unique_names[name] + 1
-                unique_names[name] = i
-                return f"{base_name}_{i}"
-            unique_names[name] = 1
-            return name
+            # A returned name must differ from every earlier one, suffixed ones
+            # included, or a later tensor overwrites the file of an earlier one.
+            # Compare case-insensitively: file names are not case-sensitive on
+            # every platform.
+            candidate = name
+            i = 1
+            while candidate.casefold() in unique_names:
+                i += 1
+                candidate = f"{name}_{i}"
+            unique_names.add(candidate.casefold())
+            return candidate
 
-        unique_names: dict[str, int] = {}
+        unique_names: set[str] = set()
         folder = os.path.dirname(file_path)
         if not os.path.exists(folder):
             raise FileNotFoundError(f"Folder {folder!r} does not exist.")
