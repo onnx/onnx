@@ -104,7 +104,7 @@ def test_structured_fallback_builds_and_converts(harness, monkeypatch) -> None:
         for i, schema in enumerate(harness["_SCHEMAS"])
         if schema.name == "Relu" and schema.since_version == 14
     )
-    fdp = _ScriptedFDP(ints=[relu_idx, 1, 1, 0, 0, 1, 2, 1, 2, 10])
+    fdp = _ScriptedFDP(ints=[relu_idx, 1, 1, 0, 0, 1, 0, 2, 10])
     harness["atheris"].FuzzedDataProvider = Mock(return_value=fdp)
 
     convert = Mock(wraps=version_converter.convert_version)

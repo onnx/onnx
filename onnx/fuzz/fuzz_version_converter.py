@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 with atheris.instrument_imports():
     import onnx
-    from onnx import TensorProto, defs, helper, version_converter
+    from onnx import TensorProto, defs, helper, shape_inference, version_converter
 
 # Default-domain schemas across all historical opsets drive version_converter's
 # upgrade and downgrade adapters.
@@ -320,7 +320,7 @@ def _build_model(fdp) -> onnx.ModelProto:
             for i, out_name in enumerate(outputs):
                 if schema.outputs:
                     param = schema.outputs[min(i, len(schema.outputs) - 1)]
-                    out_type = _make_schema_type(fdp, param, bound)
+                    out_type = _type_from_str(_pick_type_str(fdp, param, bound))
                 else:
                     out_type = helper.make_tensor_type_proto(TensorProto.FLOAT, None)
                 graph_outputs.append(helper.make_value_info(out_name, out_type))
@@ -338,10 +338,16 @@ def _build_model(fdp) -> onnx.ModelProto:
         graph_outputs,
         initializer=initializers,
     )
-    return helper.make_model(
+    model = helper.make_model(
         graph,
         opset_imports=[helper.make_opsetid("", opset)],
     )
+    # Populate output shapes via shape inference so old opsets without shape
+    # inference do not pass check_model with contradictory random output shapes.
+    try:
+        return shape_inference.infer_shapes(model)
+    except Exception:
+        return model
 
 
 def _default_opset_version(model) -> int | None:

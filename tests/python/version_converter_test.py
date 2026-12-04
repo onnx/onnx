@@ -4607,3 +4607,104 @@ class TestVersionConverter:
     def test_mod_float_fmod_0_28_27_fails(self, dtype: int) -> None:
         with pytest.raises(RuntimeError):
             self._mod_converted(dtype, 0, MOD_OPSET_28, MOD_OPSET_27)
+
+    @pytest.mark.parametrize("saturate", [0, 1])
+    def test_cast_and_castlike_19_18_strips_saturate(self, saturate: int) -> None:
+        cast_graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Cast", ["X"], ["Y"], to=TensorProto.FLOAT, saturate=saturate
+                )
+            ],
+            "cast_19_18",
+            [helper.make_tensor_value_info("X", TensorProto.INT64, [2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+        )
+        converted = self._converted(cast_graph, helper.make_operatorsetid("", 19), 18)
+        assert not any(
+            attr.name == "saturate" for attr in converted.graph.node[0].attribute
+        )
+
+        castlike_graph = helper.make_graph(
+            [helper.make_node("CastLike", ["X", "T"], ["Y"], saturate=saturate)],
+            "castlike_19_18",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT64, [2]),
+                helper.make_tensor_value_info("T", TensorProto.FLOAT, [2]),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+        )
+        converted_like = self._converted(
+            castlike_graph, helper.make_operatorsetid("", 19), 18
+        )
+        assert not any(
+            attr.name == "saturate" for attr in converted_like.graph.node[0].attribute
+        )
+
+    def test_cast_19_18_rejects_float8_to_attr(self) -> None:
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Cast", ["X"], ["Y"], to=TensorProto.FLOAT8E4M3FN, saturate=1
+                )
+            ],
+            "cast_fp8",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT8E4M3FN, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 19), 18)
+
+    def test_quantize_linear_19_18_strips_saturate(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"], saturate=0)],
+            "ql_19_18",
+            [
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                helper.make_tensor_value_info("S", TensorProto.FLOAT, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        converted = self._converted(graph, helper.make_operatorsetid("", 19), 18)
+        assert not any(
+            attr.name == "saturate" for attr in converted.graph.node[0].attribute
+        )
+
+    @pytest.mark.parametrize("dtype", [TensorProto.FLOAT16, TensorProto.BFLOAT16])
+    def test_q_dq_19_18_rejects_float16_and_bfloat16(self, dtype: int) -> None:
+        ql_graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_19_18_fail",
+            [
+                helper.make_tensor_value_info("X", dtype, [2]),
+                helper.make_tensor_value_info("S", dtype, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(ql_graph, helper.make_operatorsetid("", 19), 18)
+
+        dql_graph = helper.make_graph(
+            [helper.make_node("DequantizeLinear", ["X", "S"], ["Y"])],
+            "dql_19_18_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.UINT8, [2]),
+                helper.make_tensor_value_info("S", dtype, []),
+            ],
+            [helper.make_tensor_value_info("Y", dtype, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(dql_graph, helper.make_operatorsetid("", 19), 18)
+
+    def test_quantize_linear_18_19_rejects_int32_x_with_float_scale(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_18_19_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT32, [2]),
+                helper.make_tensor_value_info("S", TensorProto.FLOAT, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 18), 19)
