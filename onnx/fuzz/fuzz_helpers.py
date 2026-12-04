@@ -17,9 +17,10 @@ that applications call directly on untrusted or generated input:
   generated models with fuzzer-chosen names, dimensions and thresholds.
 
 The first byte selects the target and the rest feeds FuzzedDataProvider, which
-also supplies the bytes parsed by the serialization targets. These APIs raise ordinary Python exceptions for invalid input,
-so the harness ignores Exception: a report means a hang, an out-of-memory
-condition or an interpreter-level fault. All sizes are small to bound each run.
+also supplies the bytes parsed by the serialization targets. These APIs raise
+ordinary Python exceptions for invalid input, so the harness ignores Exception:
+a report means a hang, an out-of-memory condition or an interpreter-level
+fault. All sizes are small to bound each run.
 """
 
 from __future__ import annotations
@@ -56,15 +57,6 @@ with atheris.instrument_imports():
 _MAX_DIM = 4
 _MAX_RANK = 3
 _FORMATS = ("protobuf", "textproto", "json", "onnxtxt")
-_PROTO_TYPES = (
-    TensorProto,
-    ModelProto,
-    GraphProto,
-    NodeProto,
-    AttributeProto,
-    ValueInfoProto,
-    TypeProto,
-)
 _TENSOR_DTYPES = tuple(sorted(helper.get_all_tensor_dtypes()))
 
 
@@ -89,7 +81,12 @@ def _tensor_values(fdp, dtype: int, count: int) -> Any:
     if dtype == TensorProto.BOOL:
         return [fdp.ConsumeBool() for _ in range(count)]
     if dtype in (TensorProto.COMPLEX64, TensorProto.COMPLEX128):
-        return [fdp.ConsumeFloatInRange(-4.0, 4.0) for _ in range(2 * count)]
+        return [
+            complex(
+                fdp.ConsumeFloatInRange(-4.0, 4.0), fdp.ConsumeFloatInRange(-4.0, 4.0)
+            )
+            for _ in range(count)
+        ]
     if dtype in (
         TensorProto.FLOAT,
         TensorProto.DOUBLE,
