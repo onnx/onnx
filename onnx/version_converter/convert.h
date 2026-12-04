@@ -410,6 +410,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("ArgMin", 12, 11, RemoveAttribute(kselect_last_index, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(12), OpSetID(11)));
     registerAdapter(std::make_unique<TypeRestriction>("Clip", OpSetID(12), OpSetID(11), int_unallowed_types));
+    registerAdapter("GatherND", 12, 11, RemoveAttribute(Symbol("batch_dims"), 0));
     registerAdapter(std::make_unique<TypeRestriction>("Min", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("Max", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
