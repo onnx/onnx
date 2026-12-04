@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -1901,6 +1902,99 @@ ONNX_OPERATOR_SET_SCHEMA(
           }
         }));
 
+// Compare an integer tensor to a floating attribute without rounding the input.
+// When the cutoff is outside the integer domain the comparison is constant.
+template <typename T>
+static void ShrinkCompare(FunctionBuilder& b, const std::string& name, double cutoff, bool less) {
+  const double upper = std::ldexp(1.0, std::numeric_limits<T>::digits);
+  const double lower = std::numeric_limits<T>::is_signed ? -upper : 0.0;
+  cutoff = less ? std::ceil(cutoff) : std::floor(cutoff);
+  if (!(cutoff >= lower && cutoff < upper)) {
+    b.Const(name, less ? cutoff >= upper : cutoff < lower);
+    return;
+  }
+  b.Const(name + "Limit", static_cast<T>(cutoff));
+  b.Add((name + " = " + (less ? "Less" : "Greater") + "(x, " + name + "Limit)").c_str());
+}
+
+// Represent an integral offset by its low 64 bits, including negative offsets.
+// Unsigned addition/subtraction then preserves every representable integer result.
+static uint64_t ShrinkOffset(double value) {
+  const auto magnitude = static_cast<uint64_t>(std::fmod(std::abs(value), std::ldexp(1.0, 64)));
+  return value < 0 ? uint64_t{0} - magnitude : magnitude;
+}
+
+template <typename T>
+static void BuildIntegerShrink(FunctionBuilder& b, double lambda, double bias) {
+  b.Add(
+      "x = Cast(input)",
+      "to",
+      static_cast<int64_t>(std::numeric_limits<T>::is_signed ? TensorProto::INT64 : TensorProto::UINT64));
+  ShrinkCompare<T>(b, "negative", -lambda, true);
+  ShrinkCompare<T>(b, "positive", lambda, false);
+  b.Add("bits = Cast(input)", "to", static_cast<int64_t>(TensorProto::UINT64));
+  b.Const("floorBias", ShrinkOffset(std::floor(bias)));
+  if (std::floor(bias) == bias) {
+    b.Add("plus = Add(bits, floorBias) minus = Sub(bits, floorBias)");
+  } else {
+    // Truncating x +/- bias toward zero selects floor or ceil according to
+    // the sign of the exact result, even if the bias crosses zero.
+    ShrinkCompare<T>(b, "sumNegative", -bias, true);
+    ShrinkCompare<T>(b, "differencePositive", bias, false);
+    b.Add("addUnit = Cast(sumNegative)", "to", static_cast<int64_t>(TensorProto::UINT64));
+    b.Add("addend = Add(floorBias, addUnit) plus = Add(bits, addend)");
+    b.Add("subtractUnit = Cast(differencePositive)", "to", static_cast<int64_t>(TensorProto::UINT64));
+    b.Add("subtrahend = Add(floorBias, subtractUnit) minus = Sub(bits, subtrahend)");
+  }
+  b.Const("zero", int64_t{0});
+  b.Add("plusSigned = Cast(plus)", "to", static_cast<int64_t>(TensorProto::INT64));
+  b.Add("minusSigned = Cast(minus)", "to", static_cast<int64_t>(TensorProto::INT64));
+  b.Add(
+      "tail = Where(positive, minusSigned, zero) selected = Where(negative, plusSigned, tail) output = CastLike(selected, input)");
+}
+
+static bool BuildShrink(const FunctionBodyBuildContext& ctx, const OpSchema& schema, FunctionProto& function) {
+  const auto* input = ctx.getInputType(0);
+  if (!input || !input->has_tensor_type())
+    return false;
+  const auto* threshold = ctx.getAttribute("lambd");
+  const auto* offset = ctx.getAttribute("bias");
+  const float lambda = threshold ? threshold->f() : 0.5f;
+  const float bias = offset ? offset->f() : 0.0f;
+  FunctionBuilder b(function);
+  switch (input->tensor_type().elem_type()) {
+    case TensorProto::FLOAT16:
+    case TensorProto::FLOAT:
+    case TensorProto::DOUBLE:
+      b.Const("lambdaAttr", lambda).Const("biasAttr", bias).Const("zeroAttr", 0.0f);
+      b.Add("lambda = CastLike(lambdaAttr, input) bias = CastLike(biasAttr, input) zero = CastLike(zeroAttr, input)");
+      b.Add("negLambda = Neg(lambda) negative = Less(input, negLambda) positive = Greater(input, lambda)");
+      b.Add("plus = Add(input, bias) minus = Sub(input, bias) tail = Where(positive, minus, zero)");
+      b.Add("output = Where(negative, plus, tail)");
+      break;
+    case TensorProto::INT8:
+    case TensorProto::INT16:
+    case TensorProto::INT32:
+    case TensorProto::INT64:
+      if (!std::isfinite(bias))
+        return false;
+      BuildIntegerShrink<int64_t>(b, lambda, bias);
+      break;
+    case TensorProto::UINT8:
+    case TensorProto::UINT16:
+    case TensorProto::UINT32:
+    case TensorProto::UINT64:
+      if (!std::isfinite(bias))
+        return false;
+      BuildIntegerShrink<uint64_t>(b, lambda, bias);
+      break;
+    default:
+      return false;
+  }
+  schema.BuildFunction(function);
+  return true;
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     Shrink,
     9,
@@ -1912,25 +2006,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .Output(0, "output", "The output.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
         .TypeConstraint("T", OpSchema::all_numeric_types(), "Constrain input to only numeric types.")
         .TypeAndShapeInferenceFunction(propagateShapeAndTypeFromFirstInput)
-        .FunctionBody(
-            R"ONNX(
-          {
-            Lambd = Constant <value_float: float = @lambd>()
-            LambdCast = CastLike (Lambd, input)
-            Bias = Constant <value_float: float = @bias>()
-            BiasCast = CastLike (Bias, input)
-            Zero = Constant <value = float {0.0}>()
-            ZeroCast = CastLike (Zero, input)
-            NegLmbda = Neg (LambdCast)
-            InputLessThanNegLambda = Less (input, NegLmbda)
-            InputAddBias = Add (input, BiasCast)
-            InputSubBias = Sub (input, BiasCast)
-            LambdaLessThanInput = Less (LambdCast, input)
-            InputSubBiasOrZero = Where (LambdaLessThanInput, InputSubBias, ZeroCast)
-            output = Where(InputLessThanNegLambda, InputAddBias, InputSubBiasOrZero)
-          }
-        )ONNX",
-            18));
+        .SetContextDependentFunctionBodyBuilder(BuildShrink, 18));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Flatten,

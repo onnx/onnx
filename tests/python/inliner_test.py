@@ -11,6 +11,42 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestInliner:
+    @pytest.mark.parametrize(
+        ("dtype", "values", "bias", "threshold", "expected"),
+        [
+            (np.int32, [-4, -1, 0, 1, 4], 0.5, 1.0, [-3, 0, 0, 0, 3]),
+            (np.uint32, [0, 1, 2, 4], 0.0, 1.0, [0, 0, 2, 4]),
+            (np.uint64, [1, 2**63 + 3], 0.5, 1.0, [0, 2**63 + 2]),
+            (np.int64, [-(2**53 + 3), 2**53 + 3], 0.5, 1.0, [-(2**53 + 2), 2**53 + 2]),
+            (np.int64, [-2, 2], 3.5, 1.0, [1, -1]),
+            (np.int64, [-2, 2], -0.5, 1.0, [-2, 2]),
+            (np.uint64, [2**63, 2**63 + 1], 0.0, float(2**63), [0, 2**63 + 1]),
+            (np.int64, [-(2**63), 2**63 - 1], 0.0, float(2**63), [0, 0]),
+            (np.float32, [-2, 0, 2], 0.5, 1.0, [-1.5, 0, 1.5]),
+        ],
+    )
+    def test_shrink_expansion(self, dtype, values, bias, threshold, expected):
+        x = np.array(values, dtype=dtype)
+        elem_type = helper.np_dtype_to_tensor_dtype(x.dtype)
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("Shrink", ["x"], ["y"], lambd=threshold, bias=bias)],
+                "shrink",
+                [helper.make_tensor_value_info("x", elem_type, x.shape)],
+                [helper.make_tensor_value_info("y", elem_type, x.shape)],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "Shrink")], inline_schema_functions=True
+        )
+        assert all(node.op_type != "Shrink" for node in expanded.graph.node)
+        checker.check_model(expanded, full_check=True)
+        (actual,) = ReferenceEvaluator(expanded).run(None, {"x": x})
+        np.testing.assert_array_equal(
+            actual, np.array(expected, dtype=dtype), strict=True
+        )
+
     def test_nested_sparse_initializer_collision(self):
         model = parser.parse_model(
             """
