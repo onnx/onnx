@@ -35,8 +35,6 @@ with atheris.instrument_imports():
     import onnx
     from onnx import TensorProto, defs, helper, shape_inference, version_converter
 
-# Default-domain schemas across all historical opsets drive version_converter's
-# upgrade and downgrade adapters.
 _SCHEMAS = tuple(
     schema for schema in defs.get_all_schemas_with_history() if schema.domain == ""
 )
@@ -170,8 +168,6 @@ def _make_initializer(fdp, name: str, param, bound: dict[str, str]) -> TensorPro
         elem_type = _DTYPE_VALUES.get(dtype_name, TensorProto.FLOAT)
     else:
         elem_type = _ELEM_TYPES[fdp.ConsumeIntInRange(0, len(_ELEM_TYPES) - 1)]
-    # Helper.make_tensor supports standard numeric/bool/string types; fall back
-    # to FLOAT if a sub-byte or exotic dtype cannot be packed from ints.
     try:
         return _make_tensor_for_dtype(fdp, name, elem_type)
     except Exception:
@@ -337,8 +333,6 @@ def _build_model(fdp) -> onnx.ModelProto:
         graph,
         opset_imports=[helper.make_opsetid("", opset)],
     )
-    # Populate output shapes via shape inference so old opsets without shape
-    # inference do not pass check_model with contradictory random output shapes.
     try:
         return shape_inference.infer_shapes(model)
     except Exception:
@@ -384,14 +378,11 @@ def _is_valid(model) -> bool:
 
 
 def TestOneInput(data: bytes) -> None:
-    # Preserve complete protobuf seeds, regardless of their final byte.
-    # The structured fallback only applies when the raw bytes cannot be parsed.
     if len(data) < 2:
         return
     toggles = data[-1]
     use_extra_target = bool(toggles & 0x01)
     use_structured = bool(toggles & 0x04)
-    # bits 0x02, 0x08..0x80 are reserved for future toggles.
 
     extra_target: int | None = None
     try:

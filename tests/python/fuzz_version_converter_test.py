@@ -36,7 +36,6 @@ class _ScriptedFDP:
 
 @pytest.fixture
 def harness(monkeypatch):
-    # The harness dispatch can be checked on platforms without Atheris wheels.
     atheris = SimpleNamespace(
         instrument_imports=contextlib.nullcontext, FuzzedDataProvider=Mock()
     )
@@ -110,7 +109,6 @@ def test_structured_fallback_builds_and_converts(harness, monkeypatch) -> None:
     convert = Mock(wraps=version_converter.convert_version)
     monkeypatch.setattr(version_converter, "convert_version", convert)
 
-    # Invalid protobuf bytes with structured (0x04) + extra target (0x01) bits.
     harness["TestOneInput"](b"\xff\xff\xff\x05")
 
     assert convert.called
@@ -129,7 +127,6 @@ def test_candidate_target_versions(harness) -> None:
         latest,
         7,
     ]
-    # Duplicate or current version is not repeated.
     assert harness["_candidate_target_versions"](model, extra_target=12) == [
         11,
         13,
