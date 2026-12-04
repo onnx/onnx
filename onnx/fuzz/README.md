@@ -18,7 +18,7 @@ for crashes, hangs, and sanitizer violations.
 | `fuzz_model_loader.py` | `load_model_from_string` + `checker.check_model` | Raw bytes → protobuf parser |
 | `fuzz_parser.py` | `parser.parse_model`, `parse_graph`, `parse_function`, `parse_node` | UTF-8 text (ONNX text format) |
 | `fuzz_shape_inference.py` | `shape_inference.infer_shapes` | Raw bytes **and** structured model (toggle byte) |
-| `fuzz_version_converter.py` | `version_converter.convert_version` | Raw bytes → protobuf parser |
+| `fuzz_version_converter.py` | `version_converter.convert_version` | Raw bytes **and** structured model (toggle byte) |
 | `make_seed_corpus.py` | *(seed generator, not a fuzzer)* | Produces seed zips for OSS-Fuzz |
 
 ## CI regression check
@@ -89,7 +89,7 @@ the outcome of every successful call:
 | `fuzz_checker.py` | A model accepted by `check_model(full_check=True)` has a string field that is not valid UTF-8 |
 | `fuzz_model_loader.py` | The printed text of a valid model does not parse, or parses to different text |
 | `fuzz_parser.py` | Printing a parsed model, graph, function, or node does not round-trip through the same parser entry point |
-| `fuzz_version_converter.py` | Converting a model that passes `check_model(full_check=True)` succeeds but produces a model that does not |
+| `fuzz_version_converter.py` | Converting a model that passes `check_model(full_check=True)` succeeds but produces a model that fails `check_model(full_check=True)` or does not carry the target opset |
 
 The parser harness ignores only invalid UTF-8 and `parser.ParseError`; other
 exceptions are findings. Decimal literals must parse as float and double
@@ -153,6 +153,22 @@ The compose harness drives two ModelProtos plus an io_map into
 `merge_models` transitively exercises `merge_graphs`, `check_overlapping_names`,
 the recursive `connect_io` subgraph rewrite, `add_prefix`, and a final
 `checker.check_model` on the merged result.
+
+### `fuzz_version_converter.py` toggle byte
+
+The harness first attempts to load the complete input as a serialized model.
+Valid models always take the raw path, irrespective of the final byte. If
+loading fails, the final byte controls the structured fallback:
+
+| Bit | Meaning |
+|---|---|
+| `0x01` | Sample an additional fuzzer-chosen target opset in `[1, latest]` alongside adjacent/latest targets |
+| `0x04` | Allow the structured fallback if the serialized model cannot be loaded |
+
+The structured builder samples a short chain of default-domain operator schemas
+across all historical opset versions, with typed inputs, constant initializers,
+optional/omitted inputs, and schema-derived attributes, to reach upgrade and
+downgrade adapters in `onnx/version_converter/adapters/`.
 
 ### `fuzz_external_data.py` filesystem boundary
 
