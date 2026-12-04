@@ -1185,6 +1185,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             fail_shape_inference("Both 'split' input and 'num_outputs' attribute were given");
           }
           if (ctx.hasInput(1)) { //'split' is input
+            checkInputRank(ctx, 1, 1);
             auto split_proto = ctx.getInputData(1);
             if (split_proto == nullptr) {
               // skip if split is not an initializer
@@ -1353,6 +1354,15 @@ ONNX_OPERATOR_SET_SCHEMA(
           const TensorProto* endsInitializer = ctx.getInputData(2);
           const TensorProto* axesInitializer = hasInputShape(ctx, 3) ? ctx.getInputData(3) : nullptr;
           const TensorProto* stepsInitializer = hasInputShape(ctx, 4) ? ctx.getInputData(4) : nullptr;
+          for (const auto& [initializer, input_name] :
+               {std::pair<const TensorProto*, const char*>{startsInitializer, "starts"},
+                {endsInitializer, "ends"},
+                {axesInitializer, "axes"},
+                {stepsInitializer, "steps"}}) {
+            if (initializer != nullptr) {
+              checkInitializerRank(*initializer, input_name, 0, 1);
+            }
+          }
 
           if (!startsInitializer || !endsInitializer || (hasInputShape(ctx, 3) && !ctx.getInputData(3)) ||
               (hasInputShape(ctx, 4) && !ctx.getInputData(4))) {
@@ -1872,6 +1882,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -1955,6 +1966,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
@@ -3342,6 +3354,17 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             propagateShapeFromInputToOutput(ctx, 0, 0);
           }
+          // k is a single value. Its rank is not checked here, only that it holds one element.
+          if (ctx.hasInput(1)) {
+            const TensorProto* k = ctx.getInputData(1);
+            if (k != nullptr) {
+              for (const auto dim : k->dims()) {
+                if (dim != 1) {
+                  fail_shape_inference("Input 'k' must hold a single value.");
+                }
+              }
+            }
+          }
         }));
 
 ONNX_OPERATOR_SET_SCHEMA(
@@ -3392,6 +3415,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (!cropShapeInitializer) {
             return;
           }
+          checkInitializerRank(*cropShapeInitializer, "shape", 0, 1);
 
           // don't know data_type - can't proceed
           if (!cropShapeInitializer->has_data_type())
