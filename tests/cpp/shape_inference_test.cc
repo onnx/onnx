@@ -745,5 +745,79 @@ TEST(ShapeInferenceTest, UntypedInputIdempotence) {
   EXPECT_FALSE(model.graph().input(0).type().has_tensor_type());
 }
 
+// A schema without an inference function, whose static function bodies reference an attribute
+// with a default. Shape inference infers the node's output through the function body. The bodies
+// for opset 13 and 18 differ so that the test can tell which one was used. The schema is kept in
+// its own registry so that it does not show up in tests that check all registered schemas.
+class FunctionWithDefaultAttributeRegistry final : public ISchemaRegistry {
+ public:
+  FunctionWithDefaultAttributeRegistry() {
+    schema_.SetName("FunctionWithDefaultAttribute")
+        .SetDomain(ONNX_DOMAIN)
+        .SinceVersion(13)
+        .Input(0, "X", "Input tensor", "T1")
+        .Output(0, "Y", "Output tensor", "T2")
+        .Attr("to", "Output element type", AttributeProto::INT, static_cast<int64_t>(TensorProto_DataType_DOUBLE))
+        .TypeConstraint("T1", {"tensor(float)"}, "Input type")
+        .TypeConstraint("T2", {"tensor(float)", "tensor(double)", "tensor(int64)"}, "Output type")
+        .FunctionBody(
+            R"ONNX(
+        {
+          Y = Cast <to: int = @to> (X)
+        }
+        )ONNX",
+            13)
+        .FunctionBody(
+            R"ONNX(
+        {
+          Y = Cast <to = 7> (X)
+        }
+        )ONNX",
+            18);
+    schema_.Finalize();
+  }
+
+  // NOLINTNEXTLINE(google-default-arguments)
+  const OpSchema* GetSchema(const std::string& key, int maxInclusiveVersion, const std::string& domain = ONNX_DOMAIN)
+      const override {
+    if (key == schema_.Name() && domain == ONNX_DOMAIN) {
+      return maxInclusiveVersion >= schema_.SinceVersion() ? &schema_ : nullptr;
+    }
+    return OpSchemaRegistry::Instance()->GetSchema(key, maxInclusiveVersion, domain);
+  }
+
+ private:
+  OpSchema schema_;
+};
+
+static int32_t InferFunctionWithDefaultAttributeOutputType(int opset, const char* attributes) {
+  const std::string model_text = std::string("<ir_version: 8, opset_import: [\"\" : ") + std::to_string(opset) +
+      "]>\nagraph (float[2, 3] x) => (y) {\n  y = FunctionWithDefaultAttribute " + attributes + " (x)\n}\n";
+  ModelProto model;
+  OnnxParser parser(model_text.c_str());
+  auto status = parser.Parse(model);
+  EXPECT_TRUE(status.IsOK()) << status.ErrorMessage();
+
+  const FunctionWithDefaultAttributeRegistry registry;
+  ShapeInferenceOptions options{true, 1, true};
+  shape_inference::InferShapes(model, &registry, options);
+  const auto& y_type = model.graph().output(0).type();
+  EXPECT_TRUE(y_type.has_tensor_type());
+  EXPECT_EQ(y_type.tensor_type().shape().dim_size(), 2);
+  return y_type.tensor_type().elem_type();
+}
+
+TEST(ShapeInferenceTest, SchemaFunctionBodyForModelOpset) {
+  // An opset-13 model uses the opset-13 body, not the latest (opset-18) one.
+  EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(13, "<to = 1>"), TensorProto_DataType_FLOAT);
+  EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(17, "<to = 1>"), TensorProto_DataType_FLOAT);
+  EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(18, "<to = 1>"), TensorProto_DataType_INT64);
+}
+
+TEST(ShapeInferenceTest, SchemaFunctionBodyUsesAttributeDefault) {
+  // The node omits `to`, so `@to` in the function body is bound to the schema default.
+  EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(13, ""), TensorProto_DataType_DOUBLE);
+}
+
 } // namespace Test
 } // namespace ONNX_NAMESPACE
