@@ -545,4 +545,37 @@ Generates a {name} window as described in the paper https://ieeexplore.ieee.org/
   };
 }
 
+void CumulativeOpShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
+  propagateShapeAndTypeFromFirstInput(ctx);
+  if (!hasNInputShapes(ctx, 1) || !ctx.hasInput(1)) {
+    return;
+  }
+  const TensorProto* axis_tensor = ctx.getInputData(1);
+  if (axis_tensor == nullptr) {
+    return; // axis is not a constant
+  }
+  std::vector<int64_t> axis_values;
+  if (axis_tensor->data_type() == TensorProto::INT64) {
+    axis_values = ParseData<int64_t>(axis_tensor);
+  } else if (axis_tensor->data_type() == TensorProto::INT32) {
+    const auto values = ParseData<int32_t>(axis_tensor);
+    axis_values.assign(values.begin(), values.end());
+  } else {
+    return; // the type constraint reports other types
+  }
+  // Only the value is checked here. Whether a one-element 1-D axis is accepted
+  // is a separate question (see #8796).
+  if (axis_values.size() != 1) {
+    return;
+  }
+  const int64_t rank = getInputShape(ctx, 0).dim_size();
+  if (rank == 0) {
+    return;
+  }
+  const int64_t axis = axis_values[0];
+  if (axis < -rank || axis >= rank) {
+    fail_shape_inference("axis ", axis, " is outside [-", rank, ", ", rank - 1, "] for the input tensor.");
+  }
+}
+
 } // namespace ONNX_NAMESPACE::defs::math::utils
