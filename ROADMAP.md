@@ -18,6 +18,7 @@ SPDX-License-Identifier: Apache-2.0
 - [Special Interest Groups & Working Groups](#special-interest-groups--working-groups)
   - [SIG Architecture & Infrastructure](#sig-architecture--infrastructure)
   - [Operator SIG](#operator-sig)
+  - [Converters SIG](#converters-sig)
   - [SONNX Working Group](#sonnx-working-group)
   - [Optimizations SIG](#optimizations-sig)
   - [Template for new SIG/WG sections](#sigwg-name)
@@ -96,6 +97,20 @@ an unprioritized list of items for the next year.
 - Attention op (add support for pre-softcap additive bias)
 - Variable length scan support
 - Support symbolic shape inference
+
+---
+
+### Converters SIG
+
+**Lead(s):** Xavier Dupre (Microsoft), Kevin Chen (NVIDIA)
+
+**Last updated:** 2026-12-02
+
+#### Q4 2026
+- Publish a new [`tensorflow-onnx`](https://github.com/onnx/tensorflow-onnx) release
+
+#### Q1 2027
+- Publish new [`sklearn-onnx`](https://github.com/onnx/sklearn-onnx) and [`onnxmltools`](https://github.com/onnx/onnxmltools) releases
 
 ---
 
