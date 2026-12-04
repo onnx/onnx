@@ -57,7 +57,10 @@ class _Registry:
     def register(self, serializer: ProtoSerializer) -> None:
         self._serializers[serializer.supported_format] = serializer
         self._extension_to_format.update(
-            dict.fromkeys(serializer.file_extensions, serializer.supported_format)
+            dict.fromkeys(
+                (ext.lower() for ext in serializer.file_extensions),
+                serializer.supported_format,
+            )
         )
 
     def get(self, fmt: str) -> ProtoSerializer:
@@ -82,13 +85,16 @@ class _Registry:
     def get_format_from_file_extension(self, file_extension: str) -> str | None:
         """Get the corresponding format from a file extension.
 
+        File extensions are matched case-insensitively, so ``.JSON`` resolves
+        to the same format as ``.json``.
+
         Args:
             file_extension: The file extension to get a format for.
 
         Returns:
             The format for the file extension, or None if not found.
         """
-        return self._extension_to_format.get(file_extension)
+        return self._extension_to_format.get(file_extension.lower())
 
 
 class _ProtobufSerializer(ProtoSerializer):
