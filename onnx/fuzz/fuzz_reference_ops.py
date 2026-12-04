@@ -216,41 +216,47 @@ def _resize(fdp):
     rank = _int(fdp, 1, 4)
     shape = [_int(fdp, 1, 5) for _ in range(rank)]
     x = _floats(fdp, shape)
-    roi = _maybe(fdp, _floats(fdp, [2 * rank], 0.0, 1.0))
+    # Choose the axes first: roi, scales and sizes cover only those axes when
+    # the attribute is given. Occasionally use the full rank anyway, so that a
+    # length mismatch is still exercised.
+    axes = None
     if fdp.ConsumeBool():
-        scales = _floats(fdp, [rank], 0.25, 3.0)
+        axes = sorted({_int(fdp, 0, rank - 1) for _ in range(_int(fdp, 1, rank))})
+    covered = len(axes) if axes is not None and _int(fdp, 0, 7) else rank
+    roi = _maybe(fdp, _floats(fdp, [2 * covered], 0.0, 1.0))
+    if fdp.ConsumeBool():
+        scales = _floats(fdp, [covered], 0.25, 3.0)
         sizes = None
     else:
         scales = None
-        sizes = _ints(fdp, [rank], 1, 8)
-    attrs = _optional_attrs(
-        fdp,
-        {
-            "mode": _pick(fdp, ("nearest", "linear", "cubic")),
-            "coordinate_transformation_mode": _pick(
-                fdp,
-                (
-                    "half_pixel",
-                    "half_pixel_symmetric",
-                    "pytorch_half_pixel",
-                    "align_corners",
-                    "asymmetric",
-                    "tf_crop_and_resize",
-                ),
+        sizes = _ints(fdp, [covered], 1, 8)
+    candidates: dict[str, Any] = {
+        "mode": _pick(fdp, ("nearest", "linear", "cubic")),
+        "coordinate_transformation_mode": _pick(
+            fdp,
+            (
+                "half_pixel",
+                "half_pixel_symmetric",
+                "pytorch_half_pixel",
+                "align_corners",
+                "asymmetric",
+                "tf_crop_and_resize",
             ),
-            "nearest_mode": _pick(
-                fdp, ("round_prefer_floor", "round_prefer_ceil", "floor", "ceil")
-            ),
-            "cubic_coeff_a": fdp.ConsumeFloatInRange(-1.0, 0.0),
-            "exclude_outside": _int(fdp, 0, 1),
-            "antialias": _int(fdp, 0, 1),
-            "extrapolation_value": fdp.ConsumeFloatInRange(-1.0, 1.0),
-            "keep_aspect_ratio_policy": _pick(
-                fdp, ("stretch", "not_larger", "not_smaller")
-            ),
-            "axes": sorted({_int(fdp, 0, rank - 1) for _ in range(_int(fdp, 1, rank))}),
-        },
-    )
+        ),
+        "nearest_mode": _pick(
+            fdp, ("round_prefer_floor", "round_prefer_ceil", "floor", "ceil")
+        ),
+        "cubic_coeff_a": fdp.ConsumeFloatInRange(-1.0, 0.0),
+        "exclude_outside": _int(fdp, 0, 1),
+        "antialias": _int(fdp, 0, 1),
+        "extrapolation_value": fdp.ConsumeFloatInRange(-1.0, 1.0),
+        "keep_aspect_ratio_policy": _pick(
+            fdp, ("stretch", "not_larger", "not_smaller")
+        ),
+    }
+    attrs = _optional_attrs(fdp, candidates)
+    if axes is not None:
+        attrs["axes"] = axes
     return _build("Resize", [x, roi, scales, sizes], attrs, 1)
 
 
