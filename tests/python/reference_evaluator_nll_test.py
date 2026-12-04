@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from onnx import checker, helper
+from onnx import checker, helper, inliner
 from onnx.reference import ReferenceEvaluator
 
 _LOW_PRECISION = [np.float16, ml_dtypes.bfloat16]
@@ -15,7 +15,7 @@ _IGNORE_INDEX = -100
 
 
 def _negative_log_likelihood_loss(
-    x, target, weight=None, reduction="mean", ignore_index=None
+    x, target, weight=None, reduction="mean", ignore_index=None, *, expand=False
 ):
     inputs = {"input": x, "target": target}
     if weight is not None:
@@ -43,6 +43,11 @@ def _negative_log_likelihood_loss(
         ],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 22)])
+    if expand:
+        model = inliner.inline_selected_functions(
+            model, [("", "NegativeLogLikelihoodLoss")], inline_schema_functions=True
+        )
+        assert all(n.op_type != "NegativeLogLikelihoodLoss" for n in model.graph.node)
     checker.check_model(model)
     (loss,) = ReferenceEvaluator(model).run(None, inputs)
     return loss
@@ -151,3 +156,17 @@ def test_negative_log_likelihood_loss_float32_float64_unchanged(dtype, reduction
 
     assert loss.dtype == np.dtype(dtype)
     assert_allclose(loss, expected, rtol=rtol)
+
+
+@pytest.mark.parametrize("ignore", [None, -100])
+def test_expanded_weighted_mean_float16(ignore):
+    x = np.array([[-0.25, -1.5], [-0.25, -1.5]], dtype=np.float16)
+    loss = _negative_log_likelihood_loss(
+        x,
+        np.array([0, 0], dtype=np.int64),
+        np.array([40000, 40000], dtype=np.float16),
+        ignore_index=ignore,
+        expand=True,
+    )
+    assert loss.dtype == x.dtype
+    assert loss == np.float16(0.25)
