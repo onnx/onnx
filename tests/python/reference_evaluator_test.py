@@ -2980,6 +2980,45 @@ class TestReferenceEvaluator:
         with pytest.raises(ValueError, match="zero-size array"):
             self._run_global_max_pool(x)
 
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize("axis", [None, 0, 1, -2])
+    def test_softmax_family_before_opset_13(self, op_type, axis):
+        # Before opset 13 the input is coerced to 2D at axis (default 1) and
+        # the op runs on the second dimension.
+        attrs = {} if axis is None else {"axis": axis}
+        node = make_node(op_type, ["X"], ["Y"], **attrs)
+        onnx_model = make_model(
+            make_graph(
+                [node],
+                "g",
+                [make_tensor_value_info("X", TensorProto.FLOAT, None)],
+                [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[make_opsetid("", 12)],
+        )
+        x = np.random.default_rng(0).standard_normal((2, 3, 4)).astype(np.float32)
+        x_2d = x.reshape(int(np.prod(x.shape[: 1 if axis is None else axis])), -1)
+        if op_type == "Hardmax":
+            expected = np.zeros_like(x_2d)
+            expected[np.arange(x_2d.shape[0]), x_2d.argmax(axis=1)] = 1
+        else:
+            expected = np.exp(x_2d) / np.exp(x_2d).sum(axis=1, keepdims=True)
+            if op_type == "LogSoftmax":
+                expected = np.log(expected)
+        got = ReferenceEvaluator(onnx_model).run(None, {"X": x})[0]
+        assert_allclose(got, expected.reshape(x.shape), rtol=1e-5)
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize("opset", [12, 13])
+    def test_softmax_family_empty_input(self, op_type, opset):
+        x = np.empty((0, 2, 3), dtype=np.float32)
+        op = load_op("", op_type, version=opset)
+
+        result = op.eval(x, axis=1)
+
+        assert result.shape == x.shape
+        assert result.dtype == x.dtype
+
     @pytest.mark.parametrize("opset", [11, 19, onnx_opset_version()])
     @pytest.mark.parametrize(
         ("count_include_pad", "pads", "expected_shape"),
