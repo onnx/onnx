@@ -707,3 +707,40 @@ class TestInlinerAttributeDefaults:
             match="Cycle detected in model-local function references",
         ):
             inliner.inline_local_functions(model)
+
+    def test_local_function_accepts_unreferenced_recursive_graph_default(self):
+        # The body never references the graph default, so it is never substituted
+        # and its call back to the function cannot recurse.
+        recursive_default = helper.make_graph(
+            [helper.make_node("unused_default", ["x"], ["d"], domain="local")],
+            "recursive_default",
+            [],
+            [helper.make_tensor_value_info("d", TensorProto.FLOAT, [1])],
+        )
+        function = helper.make_function(
+            "local",
+            "unused_default",
+            ["x"],
+            ["y"],
+            [helper.make_node("Identity", ["x"], ["y"])],
+            [helper.make_opsetid("", 21), helper.make_opsetid("local", 1)],
+            attribute_protos=[helper.make_attribute("branch", recursive_default)],
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("unused_default", ["x"], ["y"], domain="local")],
+                "g",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            ),
+            functions=[function],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("local", 1),
+            ],
+        )
+
+        checker.check_model(model)
+        inlined = inliner.inline_local_functions(model)
+        assert [node.op_type for node in inlined.graph.node] == ["Identity"]
+        assert len(inlined.functions) == 0
