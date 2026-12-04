@@ -307,6 +307,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Upsample_9_10>());
 
     /******** 10 -> 9 ********/
+    registerAdapter("AveragePool", 10, 9, RemoveAttribute(kceil_mode, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(10), OpSetID(9)));
 
     /******** 10 -> 11 ********/
