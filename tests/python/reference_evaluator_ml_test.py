@@ -434,6 +434,27 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert expected.tolist() == got.tolist()
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "dtype,elem_type",
+        [(np.float32, TensorProto.FLOAT), (np.float64, TensorProto.DOUBLE)],
+    )
+    def test_one_hot_encoder_fractional_queries(self, dtype, elem_type):
+        node = make_node(
+            "OneHotEncoder", ["X"], ["Y"], domain="ai.onnx.ml", cats_int64s=[-1, 0, 1]
+        )
+        graph = make_graph(
+            [node],
+            "encoder",
+            [make_tensor_value_info("X", elem_type, [3])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [3, 3])],
+        )
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        (got,) = ReferenceEvaluator(model).run(
+            None, {"X": np.array([-1.75, 0.5, 1.75], dtype=dtype)}
+        )
+        np.testing.assert_array_equal(got, np.eye(3, dtype=np.float32))
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_one_hot_encoder_int(self):
         X = make_tensor_value_info("X", TensorProto.INT64, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None, None])
