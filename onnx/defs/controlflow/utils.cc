@@ -78,6 +78,24 @@ void LoopInferenceFunction(InferenceContext& ctx) {
   assert(num_inputs >= 2);
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
+  // Loop outputs are the N loop-carried dependencies followed by K scan
+  // outputs, so there must be at least N of them. Check this before touching
+  // any output so the result does not depend on which input types happen to
+  // be known yet; the indirect getOutputType(i - 2) check below is skipped
+  // for inputs with unknown types, which made inference order-dependent and
+  // non-idempotent.
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
+
   std::vector<const TypeProto*> subgraph_input_types;
   subgraph_input_types.reserve(num_inputs);
 
