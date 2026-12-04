@@ -5527,6 +5527,36 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
+    @pytest.mark.parametrize("version", all_versions_for("SpaceToDepth"))
+    @pytest.mark.parametrize("shape", [(1, 1, 7, 8), (1, 1, 8, 7)])
+    def test_space_to_depth_spatial_dim_not_divisible_all_opsets(
+        self, shape, version
+    ) -> None:
+        graph = self._make_graph(
+            [("X", TensorProto.FLOAT, shape)],
+            [make_node("SpaceToDepth", ["X"], ["Y"], blocksize=2)],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize("version", all_versions_for("DepthToSpace"))
+    @pytest.mark.parametrize("channels", [5, 6, 7])
+    def test_depth_to_space_channels_not_divisible_all_opsets(
+        self, channels, version
+    ) -> None:
+        graph = self._make_graph(
+            [("X", TensorProto.FLOAT, (1, channels, 2, 2))],
+            [make_node("DepthToSpace", ["X"], ["Y"], blocksize=2)],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
     def test_space_to_depth_symbolic_spatial_dims_are_not_rejected(self) -> None:
         # Only a known dimension can be checked; a symbolic one must still infer.
         model = onnx.parser.parse_model(
