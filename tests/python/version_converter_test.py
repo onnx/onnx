@@ -1677,7 +1677,7 @@ class TestVersionConverter:
             [],
             [onnx.helper.make_tensor_value_info("Y", TensorProto.UINT64, output_shape)],
         )
-        with pytest.raises(RuntimeError):
+        with pytest.raises(onnx.version_converter.ConvertError):
             self._converted(
                 uint64_graph, helper.make_operatorsetid("", from_opset), to_opset
             )
