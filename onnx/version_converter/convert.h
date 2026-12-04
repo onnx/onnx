@@ -1327,6 +1327,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
         18,
         [q_dq_19_unallowed_types, strip_saturate](const std::shared_ptr<Graph>& graph, Node* node) {
           TypeRestriction("QuantizeLinear", OpSetID(19), OpSetID(18), q_dq_19_unallowed_types).adapt(graph, node);
+          if (node->inputs().size() >= 2) {
+            const auto scale_type = node->inputs()[1]->elemType();
+            ONNX_ASSERTM(
+                scale_type == TensorProto_DataType_UNDEFINED || scale_type == TensorProto_DataType_FLOAT,
+                "QuantizeLinear in opset 18 requires 'y_scale' to have data type FLOAT.")
+          }
           return strip_saturate(graph, node);
         });
     registerAdapter(std::make_unique<Pad_19_18>());

@@ -4731,3 +4731,16 @@ class TestVersionConverter:
         )
         with pytest.raises(RuntimeError):
             self._converted(graph, helper.make_operatorsetid("", 18), 19)
+
+    def test_quantize_linear_19_18_rejects_int32_scale(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_19_18_int32_scale_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT32, [2]),
+                helper.make_tensor_value_info("S", TensorProto.INT32, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 19), 18)

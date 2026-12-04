@@ -200,8 +200,17 @@ def _make_string(fdp, default: bytes | None) -> bytes | str:
 
 
 def _make_subgraph(fdp, name: str) -> onnx.GraphProto:
-    if fdp.ConsumeBool():
+    kind = fdp.ConsumeIntInRange(0, 2)
+    if kind == 0:
         return helper.make_graph([], name, [], [])
+    if kind == 1:
+        const = helper.make_tensor("sub_c", TensorProto.FLOAT, [2], [0.0, 1.0])
+        return helper.make_graph(
+            [helper.make_node("Constant", [], ["sub_out_0"], value=const)],
+            name,
+            [],
+            [helper.make_tensor_value_info("sub_out_0", TensorProto.FLOAT, [2])],
+        )
     n_inputs = fdp.ConsumeIntInRange(1, 2)
     inputs = [
         helper.make_tensor_value_info(f"sub_in_{i}", TensorProto.FLOAT, [2])
