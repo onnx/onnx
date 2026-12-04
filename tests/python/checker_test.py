@@ -861,7 +861,19 @@ class TestChecker:
         with pytest.raises(ValueError):
             checker.check_model(model.SerializeToString() + trailer)
 
-    def test_check_model_path_trailing_data_raises(self) -> None:
+    @pytest.mark.parametrize(
+        "trailer",
+        [b"\x00", b"\x00" * 16, b"\x0c", b"\x0c\xff", b"\x80", b"\x12\x05x"],
+        ids=[
+            "zero_tag",
+            "zero_padding",
+            "end_group",
+            "end_group_trailer",
+            "varint",
+            "string",
+        ],
+    )
+    def test_check_model_path_trailing_data_raises(self, trailer: bytes) -> None:
         node = helper.make_node("Relu", ["X"], ["Y"], name="test")
         graph = helper.make_graph(
             [node],
@@ -873,11 +885,25 @@ class TestChecker:
 
         with tempfile.TemporaryDirectory() as temp_dir:
             model_path = os.path.join(temp_dir, "model.onnx")
-            # Trailing NUL padding, e.g. from a preallocated or partly zeroed file.
             with open(model_path, "wb") as f:
-                f.write(model.SerializeToString() + b"\x00" * 16)
+                f.write(model.SerializeToString() + trailer)
             with pytest.raises(checker.ValidationError):
                 checker.check_model(model_path)
+
+    @pytest.mark.parametrize("doc_size", [0, 8192, 65536])
+    def test_check_model_path_streaming(self, tmp_path: Path, doc_size: int) -> None:
+        model = helper.make_model(helper.make_graph([], "test", [], []))
+        model.doc_string = "x" * doc_size
+        model_path = tmp_path / "模型.onnx"
+        serialized = model.SerializeToString()
+        model_path.write_bytes(serialized)
+        checker.check_model(model_path)
+
+        # A length-delimited field that spans stream buffers must not be
+        # accepted if its payload ends before the declared length.
+        model_path.write_bytes(serialized + b"\x32\x80\x80\x04" + b"x" * 32767)
+        with pytest.raises(checker.ValidationError):
+            checker.check_model(model_path)
 
     def test_check_model_protobuf_size_boundary(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2220,6 +2246,25 @@ class TestChecker:
         with pytest.raises(checker.ValidationError, match="Unrecognized data_type"):
             checker.check_tensor(tensor)
 
+    @pytest.mark.parametrize("elem_type", (-1, 36))
+    def test_check_value_info_rejects_invalid_elem_type(self, elem_type: int) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.graph.output[0].type.tensor_type.elem_type = elem_type
+        with pytest.raises(
+            checker.ValidationError, match="not a valid TensorProto::DataType"
+        ):
+            checker.check_model(model)
+
+    def test_check_value_info_rejects_undefined_map_key_type(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.graph.input[0].type.ClearField("tensor_type")
+        model.graph.input[0].type.map_type.key_type = TensorProto.UNDEFINED
+        model.graph.input[
+            0
+        ].type.map_type.value_type.tensor_type.elem_type = TensorProto.FLOAT
+        with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
+            checker.check_model(model)
+
     @pytest.mark.parametrize("dtype", (TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2))
     @pytest.mark.parametrize(
         "raw_data, count, valid",
@@ -3038,3 +3083,53 @@ class TestValidationErrorCode:
                 {"x": helper.make_tensor_type_proto(TensorProto.FLOAT, [2])},
             )
         assert excinfo.value.code == "node-schema-mismatch"
+
+
+class TestCheckerUtf8Validation:
+    @pytest.mark.parametrize(
+        "corrupt_bytes",
+        [
+            b"os\xf3-fuzz",  # Invalid lead byte / truncated sequence
+            b"os\x80-fuzz",  # Stray continuation byte
+            b"o\xc0\xaf-fuzz",  # Overlong 2-byte encoding
+            b"o\xe0\x80\xaf-fuzz",  # Overlong 3-byte encoding
+            b"o\xed\xa0\x80fuzz",  # UTF-16 surrogate half
+            b"o\xf0\x80\x80\xafz",  # Overlong 4-byte encoding
+            b"o\xf4\x90\x80\x80z",  # Beyond U+10FFFF
+        ],
+    )
+    def test_rejects_invalid_utf8_string_field(self, corrupt_bytes: bytes) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "A" * len(corrupt_bytes)
+        model.producer_name = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), corrupt_bytes, 1)
+        assert corrupted != raw
+        with pytest.raises(checker.ValidationError, match="invalid UTF-8"):
+            checker.check_model(corrupted)
+
+    def test_rejects_invalid_utf8_nested_field(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "BADGRAPH"
+        model.graph.name = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), b"BAD\xffRAPH", 1)
+        with pytest.raises(checker.ValidationError, match=r"model\.graph\.name"):
+            checker.check_model(corrupted)
+
+    def test_rejects_invalid_utf8_repeated_string_field(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "BADINPUT"
+        model.graph.node[0].input[0] = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), b"BAD\x80NPUT", 1)
+        with pytest.raises(checker.ValidationError, match=r"model\.graph\.node\.input"):
+            checker.check_model(corrupted)
+
+    def test_accepts_valid_utf8_and_bytes_fields(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.producer_name = "模型-producer"
+        model.graph.initializer.append(
+            helper.make_tensor("raw_str", TensorProto.STRING, [1], [b"\xff\xfe"])
+        )
+        checker.check_model(model)

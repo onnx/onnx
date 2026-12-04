@@ -26,6 +26,7 @@ type its type constraint takes from those inputs.
 
 from __future__ import annotations
 
+import functools
 import math
 import sys
 from typing import TYPE_CHECKING
@@ -38,23 +39,6 @@ if TYPE_CHECKING:
 with atheris.instrument_imports():
     import onnx
     from onnx import TensorProto, defs, helper, shape_inference
-
-# Elementwise unary ops with trivial shape inference rules. Useful as
-# filler nodes so generated graphs have non-trivial bodies that exercise
-# the per-op inference dispatch table.
-_UNARY = (
-    "Relu",
-    "Sigmoid",
-    "Tanh",
-    "Abs",
-    "Neg",
-    "Exp",
-    "Log",
-    "Sqrt",
-    "Identity",
-    "Floor",
-    "Ceil",
-)
 
 # Ops that carry one or more subgraph attributes. Each forces the recursive
 # shape-inference visitor to descend, which is the path the known DoS lives
@@ -69,6 +53,46 @@ _SCHEMAS = tuple(
     if schema.domain in ("", "ai.onnx.ml")
     and schema.has_type_and_shape_inference_function
 )
+_DEFAULT_OP_NAMES = tuple(
+    sorted({schema.name for schema in _SCHEMAS if schema.domain == ""})
+)
+_INFER_SHAPES = shape_inference.infer_shapes
+
+
+@functools.cache
+def _unary_ops(opset: int) -> tuple[str, ...]:
+    """Discover default-domain unary ops that preserve a [1] float tensor."""
+    ops: list[str] = []
+    for name in _DEFAULT_OP_NAMES:
+        if not defs.has(name, opset):
+            continue
+        schema = defs.get_schema(name, opset)
+        if not (
+            schema.min_input == 1
+            and schema.min_output == 1
+            and not any(attr.required for attr in schema.attributes.values())
+            and "tensor(float)" in schema.inputs[0].types
+            and "tensor(float)" in schema.outputs[0].types
+            and schema.has_type_and_shape_inference_function
+        ):
+            continue
+        graph = helper.make_graph(
+            [helper.make_node(name, ["X"], ["Y"])],
+            "probe",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [helper.make_empty_tensor_value_info("Y")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+        try:
+            inferred = _INFER_SHAPES(model, strict_mode=True, check_type=True)
+        except Exception:
+            continue
+        out = inferred.graph.output[0].type.tensor_type
+        if out.elem_type == TensorProto.FLOAT and [
+            dim.dim_value for dim in out.shape.dim
+        ] == [1]:
+            ops.append(name)
+    return tuple(ops)
 
 
 _ELEM_TYPES = tuple(
@@ -267,14 +291,14 @@ def _make_string(fdp, default):
     return _STRINGS[fdp.ConsumeIntInRange(0, len(_STRINGS) - 1)]
 
 
-def _make_graph_attribute(fdp, name):
+def _make_graph_attribute(fdp, name, opset):
     # Bound attribute subgraphs to two levels, retaining empty-graph cases.
     if fdp.ConsumeBool():
-        return _build_branch(fdp, depth=0, max_depth=2)
+        return _build_branch(fdp, depth=0, max_depth=2, opset=opset)
     return helper.make_graph([], name, [], [])
 
 
-def _make_attribute(fdp, name, attr_type, default=None):
+def _make_attribute(fdp, name, attr_type, default=None, *, opset):
     t = defs.OpSchema.AttrType
     if attr_type == t.INT:
         value: Any = _make_int(fdp)
@@ -291,10 +315,10 @@ def _make_attribute(fdp, name, attr_type, default=None):
     elif attr_type == t.TENSOR:
         value = _make_tensor(fdp, name)
     elif attr_type == t.GRAPH:
-        value = _make_graph_attribute(fdp, name)
+        value = _make_graph_attribute(fdp, name, opset)
     elif attr_type == t.GRAPHS:
         value = [
-            _make_graph_attribute(fdp, f"{name}_{i}")
+            _make_graph_attribute(fdp, f"{name}_{i}", opset)
             for i in range(fdp.ConsumeIntInRange(0, 2))
         ]
     else:
@@ -330,7 +354,7 @@ def _fixed_attributes(schema) -> dict[str, Any]:
     return _FIXED_ATTRIBUTES.get((schema.domain, schema.name), {})
 
 
-def _schema_attributes(fdp, schema):
+def _schema_attributes(fdp, schema, opset):
     # Supply required attributes so inference is not rejected up front, and
     # sample optional ones to reach attribute-dependent branches.
     attrs = {}
@@ -342,6 +366,7 @@ def _schema_attributes(fdp, schema):
                 name,
                 attr.type,
                 default.s if default.type == default.STRING else None,
+                opset=opset,
             )
             if proto is not None:
                 attrs[name] = proto
@@ -374,6 +399,7 @@ def _schema_input(fdp, schema, index, name, produced, graph_inputs, initializers
 
 def _build_schema_model(fdp):
     nodes = []
+    schema_nodes = []
     imports: dict[str, int] = {}
     graph_inputs = []
     initializers: list[TensorProto] = []
@@ -408,15 +434,20 @@ def _build_schema_model(fdp):
                 for i, name in enumerate(inputs)
             ]
         node = helper.make_node(schema.name, inputs, outputs, domain=schema.domain)
-        node.attribute.extend(_schema_attributes(fdp, schema))
-        if schema.domain == "" and schema.name in ("Loop", "Scan"):
-            for attr in node.attribute:
-                if attr.name == "body" and attr.g.node and not fdp.ConsumeBool():
-                    _match_body_signature(attr.g, node, schema.since_version)
+        schema_nodes.append((schema, node))
         nodes.append(node)
         produced.extend(outputs)
         if not fdp.ConsumeBool():
             break
+    # All subgraphs inherit the model's final imports, including any version
+    # increases requested by later nodes in the same domain.
+    opset = imports.get("", defs.onnx_opset_version())
+    for schema, node in schema_nodes:
+        node.attribute.extend(_schema_attributes(fdp, schema, opset))
+        if schema.domain == "" and schema.name in ("Loop", "Scan"):
+            for attr in node.attribute:
+                if attr.name == "body" and attr.g.node and not fdp.ConsumeBool():
+                    _match_body_signature(attr.g, node, opset)
     graph = helper.make_graph(
         nodes, "schema_graph", graph_inputs, [], initializer=initializers
     )
@@ -426,17 +457,19 @@ def _build_schema_model(fdp):
     )
 
 
-def _const_bool(name, value=True):
-    tensor = helper.make_tensor(name, TensorProto.BOOL, [], [value])
-    return helper.make_node("Constant", [], [name], value=tensor)
+def _add_constant(name, tensor, opset, nodes, initializers):
+    """Emit a Constant node if the opset supports its dtype, else an initializer."""
+    dtype = _DTYPE_NAMES[tensor.data_type]
+    if f"tensor({dtype})" in defs.get_schema("Constant", opset).outputs[0].types:
+        node = helper.make_node("Constant", [], [name], value=tensor)
+        nodes.append(node)
+        return node
+    initializers.append(tensor)
+    return None
 
 
 def _match_body_signature(body, node, opset):
     """Give a generated body the owning Loop/Scan's input and output arity."""
-    if node.op_type == "Scan" and opset < 9:
-        # Scan-8 has a separate sequence_lens input and batched body semantics.
-        # Retain this as a malformed-input case.
-        return
     if node.op_type == "Loop":
         n_state = len(node.input) - 2
         inputs = [
@@ -449,9 +482,12 @@ def _match_body_signature(body, node, opset):
         n_scan_inputs = next(
             (attr.i for attr in node.attribute if attr.name == "num_scan_inputs"), 1
         )
-        if not 1 <= n_scan_inputs <= len(node.input):
+        # Scan-8's optional sequence_lens is not passed to its body.
+        schema = defs.get_schema(node.op_type, opset)
+        n_inputs = len(node.input) - (schema.inputs[0].name == "sequence_lens")
+        if not 1 <= n_scan_inputs <= n_inputs:
             return
-        n_state = len(node.input) - n_scan_inputs
+        n_state = n_inputs - n_scan_inputs
         inputs = []
         outputs = []
     if n_state < 0 or len(node.output) < n_state:
@@ -474,7 +510,7 @@ def _match_body_signature(body, node, opset):
     body.output.extend(helper.make_empty_tensor_value_info(dst) for _, dst in outputs)
 
 
-def _build_branch(fdp, depth, max_depth):
+def _build_branch(fdp, depth, max_depth, opset):
     """Build a self-contained subgraph.
 
     Self-contained means the subgraph produces its own starting tensor via
@@ -484,44 +520,63 @@ def _build_branch(fdp, depth, max_depth):
     Loop and Scan bodies normally match their owning node's signature;
     a separate fuzz choice retains malformed bodies to exercise rejection.
     """
-    nodes = []
+    nodes: list[onnx.NodeProto] = []
+    initializers: list[TensorProto] = []
     start = f"s_{depth}"
     start_tensor = helper.make_tensor(start, TensorProto.FLOAT, [1], [0.0])
-    nodes.append(helper.make_node("Constant", [], [start], value=start_tensor))
+    start_node = _add_constant(start, start_tensor, opset, nodes, initializers)
 
     if depth < max_depth and fdp.ConsumeBool():
-        sub_op = _SUBGRAPH_OPS[fdp.ConsumeIntInRange(0, len(_SUBGRAPH_OPS) - 1)]
+        sub_ops = tuple(op for op in _SUBGRAPH_OPS if defs.has(op, opset))
+        sub_op = sub_ops[fdp.ConsumeIntInRange(0, len(sub_ops) - 1)]
+        schema = defs.get_schema(sub_op, opset)
         out = f"sub_{depth}"
-        body = _build_branch(fdp, depth + 1, max_depth)
+        outputs = [out]
+        body = _build_branch(fdp, depth + 1, max_depth, opset)
         if sub_op == "If":
             cond = f"c_{depth}"
-            nodes.append(_const_bool(cond))
+            cond_tensor = helper.make_tensor(cond, TensorProto.BOOL, [], [True])
+            _add_constant(cond, cond_tensor, opset, nodes, initializers)
             inputs = [cond]
             attrs: dict[str, Any] = {
                 "then_branch": body,
-                "else_branch": _build_branch(fdp, depth + 1, max_depth),
+                "else_branch": _build_branch(fdp, depth + 1, max_depth, opset),
             }
         elif sub_op == "Loop":
             trip = f"M_{depth}"
             trip_t = helper.make_tensor(trip, TensorProto.INT64, [], [1])
-            nodes.append(helper.make_node("Constant", [], [trip], value=trip_t))
+            _add_constant(trip, trip_t, opset, nodes, initializers)
             cond = f"c_{depth}"
-            nodes.append(_const_bool(cond))
+            cond_tensor = helper.make_tensor(cond, TensorProto.BOOL, [], [True])
+            _add_constant(cond, cond_tensor, opset, nodes, initializers)
             inputs = [trip, cond]
+            # Loop-1 requires at least one loop-carried dependency.
+            if schema.min_input > len(inputs):
+                inputs.append(start)
+                outputs.insert(0, f"state_{depth}")
             attrs = {"body": body}
         else:  # Scan
             inputs = [start]
+            if schema.inputs[0].name == "sequence_lens":
+                # Scan-8 has batch and sequence axes, and a leading optional
+                # sequence_lens input that later versions removed.
+                start_tensor.dims.append(1)
+                if start_node is not None:
+                    start_node.attribute[0].t.CopyFrom(start_tensor)
+                inputs.insert(0, "")
             attrs = {"body": body, "num_scan_inputs": 1}
-        owner = helper.make_node(sub_op, inputs, [out], **attrs)
+        owner = helper.make_node(sub_op, inputs, outputs, **attrs)
         if sub_op in ("Loop", "Scan") and not fdp.ConsumeBool():
-            _match_body_signature(owner.attribute[0].g, owner, 9)
+            body_attr = next(attr.g for attr in owner.attribute if attr.name == "body")
+            _match_body_signature(body_attr, owner, opset)
         nodes.append(owner)
         last = out
     else:
         last = start
-        n_ops = fdp.ConsumeIntInRange(0, 4)
+        unary_ops = _unary_ops(opset)
+        n_ops = fdp.ConsumeIntInRange(0, 4) if unary_ops else 0
         for i in range(n_ops):
-            op = _UNARY[fdp.ConsumeIntInRange(0, len(_UNARY) - 1)]
+            op = unary_ops[fdp.ConsumeIntInRange(0, len(unary_ops) - 1)]
             nxt = f"v_{depth}_{i}"
             nodes.append(helper.make_node(op, [last], [nxt]))
             last = nxt
@@ -531,6 +586,7 @@ def _build_branch(fdp, depth, max_depth):
         f"branch_{depth}",
         inputs=[],
         outputs=[helper.make_tensor_value_info(last, TensorProto.FLOAT, None)],
+        initializer=initializers,
     )
 
 
@@ -541,8 +597,8 @@ def _build_model(fdp):
     # own opset version so different shape-inference codepaths (per-opset
     # schemas) are reached.
     max_depth = fdp.ConsumeIntInRange(0, 80)
-    graph = _build_branch(fdp, depth=0, max_depth=max_depth)
     opset = fdp.ConsumeIntInRange(7, defs.onnx_opset_version())
+    graph = _build_branch(fdp, depth=0, max_depth=max_depth, opset=opset)
     return helper.make_model(
         graph,
         opset_imports=[helper.make_opsetid("", opset)],
@@ -606,8 +662,11 @@ def _check_graph_output_types(graph, path, types, original_types, opsets):
     for node in graph.node:
         domain = "" if node.domain == "ai.onnx" else node.domain
         # The schema binding takes a C++ int, while the protobuf stores int64.
+        # Proto2 also exposes invalid UTF-8 string fields as bytes rather than str.
         if (
-            domain not in opsets
+            not isinstance(node.op_type, str)
+            or not isinstance(domain, str)
+            or domain not in opsets
             or not -(2**31) <= opsets[domain] < 2**31
             or not defs.has(node.op_type, opsets[domain], domain)
         ):

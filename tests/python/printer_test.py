@@ -72,6 +72,7 @@ class TestBasicFunctions:
             "opaque(test.domain,MyType)",
             "opaque(MyType)",
             "opaque()",
+            'opaque("my-domain","bad name")',
         ],
     )
     def test_opaque_type_roundtrip(self, type_text: str) -> None:
@@ -204,3 +205,82 @@ class TestBasicFunctions:
         # arguments. Use a proto type outside the supported set.
         with pytest.raises(TypeError):
             printer.to_text(onnx.AttributeProto())
+
+    def test_undefined_type_roundtrip(self) -> None:
+        vi = onnx.ValueInfoProto(name="Y")
+        vi.type.tensor_type.SetInParent()
+        graph = helper.make_graph(
+            [helper.make_node("Relu", ["X"], ["Y"])],
+            "undef_graph",
+            [helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [1])],
+            [],
+            value_info=[vi],
+        )
+        text = printer.to_text(graph)
+        assert "undefined[] Y" in text
+        reparsed = parser.parse_graph(text)
+        assert printer.to_text(reparsed) == text
+        assert (
+            reparsed.value_info[0].type.tensor_type.elem_type
+            == onnx.TensorProto.UNDEFINED
+        )
+
+    def test_attribute_quoted_name_roundtrip(self) -> None:
+        node = helper.make_node("Crop", ["X"], ["Y"])
+        node.attribute.append(helper.make_attribute("bad-attr", 7))
+        text = printer.to_text(node)
+        assert '"bad-attr": int = 7' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].name == "bad-attr"
+
+    def test_untyped_attr_ref_roundtrip(self) -> None:
+        node = parser.parse_node("Y = Constant<value_int = @ref_val>()")
+        text = printer.to_text(node)
+        assert "value_int = @ref_val" in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].ref_attr_name == "ref_val"
+        assert reparsed.attribute[0].type == onnx.AttributeProto.UNDEFINED
+
+    def test_ir1_attribute_without_type_roundtrip(self) -> None:
+        node = helper.make_node("ATen", ["X"], ["Y"])
+        attr = node.attribute.add()
+        attr.name = ".o"
+        attr.i = 7
+        text = printer.to_text(node)
+        assert '".o": int = 7' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].name == ".o"
+        assert reparsed.attribute[0].i == 7
+
+    def test_node_quoted_domain_op_and_overload_roundtrip(self) -> None:
+        node = helper.make_node(
+            "bad op", ["X"], ["Y"], domain="my-domain", overload="v 1"
+        )
+        text = printer.to_text(node)
+        assert '"my-domain"."bad op":"v 1"' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert (reparsed.domain, reparsed.op_type, reparsed.overload) == (
+            "my-domain",
+            "bad op",
+            "v 1",
+        )
+
+    def test_function_quoted_attribute_roundtrip(self) -> None:
+        fn = helper.make_function(
+            "my-domain",
+            "MyFn",
+            ["X"],
+            ["Y"],
+            [helper.make_node("Identity", ["X"], ["Y"])],
+            [helper.make_opsetid("", 19)],
+            attributes=["bad-attr"],
+        )
+        text = printer.to_text(fn)
+        assert '<"bad-attr">' in text
+        reparsed = parser.parse_function(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.attribute) == ["bad-attr"]

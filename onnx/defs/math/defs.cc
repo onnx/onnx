@@ -531,12 +531,15 @@ static bool BuildContextDependentFunctionBodyGelu(
   FunctionBuilder builder(functionProto);
 
   if (approximate == "tanh") {
-    builder.Add(R"(
+    builder
+        .Add(R"(
               Half = Constant <value = float {0.5}>()
               HalfCast = CastLike (Half, X)
               One = Constant <value = float {1.0}>()
               OneCast = CastLike (One, X)
-              TwoOverPi = Constant <value = float {0.63661977236}>()
+              )")
+        .Add(defs::math::utils::FloatConstantNode("TwoOverPi", 2.0 / defs::math::utils::kPi).c_str())
+        .Add(R"(
               TwoOverPiCast = CastLike (TwoOverPi, X)
               C0 = Constant <value = float {0.044715}>()
               C0Cast = CastLike (C0, X)
@@ -2963,82 +2966,14 @@ ONNX_OPERATOR_SET_SCHEMA(
           updateOutputShape(ctx, output_index, result_shape_proto);
         }));
 
-static std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name) {
-  return [=](OpSchema& schema) {
-    std::string doc;
-    POPULATE_OP_DOC_STR(
-        doc = R"DOC(
-Generates a {name} window as described in the paper https://ieeexplore.ieee.org/document/1455106.
-)DOC";
-        ReplaceAll(doc, "{name}", name););
-
-    schema.SetDoc(doc);
-    schema.Attr(
-        "output_datatype",
-        "The data type of the output tensor. "
-        "Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. "
-        "The default value is 1 = FLOAT. ",
-        AttributeProto::INT,
-        static_cast<int64_t>(TensorProto_DataType_FLOAT));
-    schema.Attr(
-        "periodic",
-        "If 1, returns a window to be used as periodic function. If 0, return a symmetric window. "
-        "When 'periodic' is specified, hann computes a window of length size + 1 and returns the first size points. "
-        "The default value is 1. ",
-        AttributeProto::INT,
-        static_cast<int64_t>(1));
-    schema.Input(
-        0,
-        "size",
-        "A scalar value indicating the length of the window.",
-        "T1",
-        OpSchema::Single,
-        true,
-        1,
-        OpSchema::NonDifferentiable);
-    std::string output_doc("A {name} window with length: size. The output has the shape: [size].");
-    ReplaceAll(output_doc, "{name}", name);
-    schema.Output(0, "output", output_doc, "T2", OpSchema::Single, true, 1, OpSchema::NonDifferentiable);
-    schema.TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
-      // Update the output data type to the output_datatype
-      auto output_datatype = getAttribute(ctx, "output_datatype", static_cast<int64_t>(TensorProto_DataType_FLOAT));
-      updateOutputElemType(ctx, 0, narrow<int32_t>(output_datatype));
-
-      if (!hasInputShape(ctx, 0)) {
-        // If no shape is available for the input, skip shape inference.
-        return;
-      }
-
-      const auto* const size = ctx.getInputData(0);
-      if (size == nullptr) {
-        // Size is not available, so return early
-        return;
-      }
-
-      if (size->dims_size() != 0) {
-        fail_shape_inference("size input must be a scalar.");
-      }
-
-      auto size_value = defs::math::utils::GetScalarValueFromTensor<int64_t>(size);
-      if (size_value <= 0) {
-        fail_shape_inference("size input must be greater than 0.");
-      }
-
-      ONNX_NAMESPACE::TensorShapeProto result_shape;
-      result_shape.add_dim()->set_dim_value(size_value);
-      updateOutputShape(ctx, 0, result_shape);
-    });
-  };
-}
-
 ONNX_OPERATOR_SET_SCHEMA(
     HannWindow,
     17,
     OpSchema()
-        .FillUsing(CosineSumWindowOpDocGenerator("Hann"))
+        .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Hann"))
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value = float {0.5}>()
           A1 = Constant <value = float {0.5}>()
@@ -3046,7 +2981,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
           Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3067,24 +3003,55 @@ ONNX_OPERATOR_SET_SCHEMA(
           Temp1 = Add (Temp0, A2_Component)
           output = Cast <to : int = @output_datatype> (Temp1)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     HammingWindow,
-    17,
+    29,
     OpSchema()
-        .FillUsing(CosineSumWindowOpDocGenerator("Hamming"))
+        .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Hamming"))
+        .SetDoc(R"DOC(
+Generates a one-dimensional Hamming window of length `N`, where `N` is the
+positive integer specified by the scalar input `size`.
+
+For each integer index `n` with `0 <= n < N`, the window value is
+
+```
+w[n] = alpha - beta * cos(2 * pi * n / D)
+```
+
+where `D = N` when `periodic = 1`, and `D = N - 1` when `periodic = 0`.
+A periodic window is equivalent to the first `N` elements of a symmetric window
+of length `N + 1`.
+
+The window values are cast to `output_datatype`. The output tensor has shape `[N]`.
+
+The default coefficients `alpha = 0.54` and `beta = 0.46` follow equation (30b),
+Section V-D of [Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+Setting `alpha = 25/46` and `beta = 21/46` gives the coefficients used by
+HammingWindow-17.
+)DOC")
+        .Attr(
+            "alpha",
+            "The constant coefficient `alpha` of the window. The default value is 0.54.",
+            AttributeProto::FLOAT,
+            0.54f)
+        .Attr(
+            "beta",
+            "The cosine coefficient `beta` of the window. The default value is 0.46.",
+            AttributeProto::FLOAT,
+            0.46f)
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
-          A0 = Constant <value = float {0.54347826087}>()
-          A1 = Constant <value = float {0.45652173913}>()
-          A2 = Constant <value = float {0.0}>()
+          A0 = Constant <value_float : float = @alpha>()
+          A1 = Constant <value_float : float = @beta>()
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
-          Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3096,25 +3063,22 @@ ONNX_OPERATOR_SET_SCHEMA(
           AngularIncrement = Div (Tau, Size_FP)
           Range = Range (Zero, Periodic_Size_FP, One)
           RangeAngular = Mul (Range, AngularIncrement)
-          TwoRangeAngular = Mul (RangeAngular, Two)
-          CosTwoRangeAngular = Cos (TwoRangeAngular)
-          A2_Component = Mul (A2, CosTwoRangeAngular)
           CosRangeAngular = Cos (RangeAngular)
           A1_Component = Mul (A1, CosRangeAngular)
-          Temp0 = Sub (A0, A1_Component)
-          Temp1 = Add (Temp0, A2_Component)
-          output = Cast <to : int = @output_datatype> (Temp1)
+          Window = Sub (A0, A1_Component)
+          output = Cast <to : int = @output_datatype> (Window)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     BlackmanWindow,
     17,
     OpSchema()
-        .FillUsing(CosineSumWindowOpDocGenerator("Blackman"))
+        .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Blackman"))
         .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
         .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
-        .FunctionBody(R"ONNX(
+        .FunctionBody((std::string(R"ONNX(
         {
           A0 = Constant <value = float {0.42}>()
           A1 = Constant <value = float {0.5}>()
@@ -3122,7 +3086,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Zero = Constant <value = float {0.0}>()
           One = Constant <value = float {1.0}>()
           Two = Constant <value = float {2.0}>()
-          Tau = Constant <value = float {6.2831853}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
           Periodic_Size_FP = Cast <to = 1> (size)
           Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
           IsPeriodic = Constant <value_int : int = @periodic>()
@@ -3143,7 +3108,8 @@ ONNX_OPERATOR_SET_SCHEMA(
           Temp1 = Add (Temp0, A2_Component)
           output = Cast <to : int = @output_datatype> (Temp1)
         }
-        )ONNX"));
+        )ONNX")
+                          .c_str()));
 
 ONNX_OPERATOR_SET_SCHEMA(
     MelWeightMatrix,
