@@ -1243,7 +1243,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     });
   }
 
- private:
   void registerOpset19Adapters() {
     /******** 18 -> 19 ********/
     for (const char* op :
