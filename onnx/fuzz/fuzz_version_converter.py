@@ -108,26 +108,6 @@ def _type_from_str(text: str) -> onnx.TypeProto:
     raise ValueError(f"Unsupported type string {text!r}")
 
 
-def _set_shape(
-    type_proto: onnx.TypeProto, shape: list[int | str | None] | None
-) -> None:
-    if shape is None:
-        return
-    if type_proto.HasField("tensor_type"):
-        target = type_proto.tensor_type.shape
-    elif type_proto.HasField("sparse_tensor_type"):
-        target = type_proto.sparse_tensor_type.shape
-    else:
-        return
-    target.SetInParent()
-    for dim in shape:
-        proto = target.dim.add()
-        if isinstance(dim, int):
-            proto.dim_value = dim
-        elif isinstance(dim, str):
-            proto.dim_param = dim
-
-
 def _pick_type_str(fdp, param, bound: dict[str, str]) -> str:
     if param.is_homogeneous and param.type_str in bound:
         return bound[param.type_str]
@@ -143,7 +123,22 @@ def _pick_type_str(fdp, param, bound: dict[str, str]) -> str:
 
 def _make_schema_type(fdp, param, bound: dict[str, str]) -> onnx.TypeProto:
     type_proto = _type_from_str(_pick_type_str(fdp, param, bound))
-    _set_shape(type_proto, _make_shape(fdp))
+    shape = _make_shape(fdp)
+    if shape is not None and (
+        type_proto.HasField("tensor_type") or type_proto.HasField("sparse_tensor_type")
+    ):
+        target = (
+            type_proto.tensor_type.shape
+            if type_proto.HasField("tensor_type")
+            else type_proto.sparse_tensor_type.shape
+        )
+        target.SetInParent()
+        for dim in shape:
+            proto = target.dim.add()
+            if isinstance(dim, int):
+                proto.dim_value = dim
+            elif isinstance(dim, str):
+                proto.dim_param = dim
     return type_proto
 
 
