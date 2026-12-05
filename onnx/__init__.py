@@ -76,6 +76,7 @@ __all__ = [
 # isort:skip_file
 
 import os
+from contextlib import ExitStack
 import typing
 from typing import IO, Literal
 
@@ -83,7 +84,15 @@ from typing import IO, Literal
 from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
+    _check_external_data_not_in_model_file,
     _ExternalDataContext,
+    _fdopen,
+    _file_identity,
+    _get_all_tensors,
+    _ModelFileWriter,
+    _snapshot_tensor_data_locations,
+    _write_external_data_tensors,
+    uses_external_data,
     _load_external_data_for_model,
     load_external_data_for_model,
     write_external_data_tensors,
@@ -146,7 +155,7 @@ from onnx import (
 )
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 try:
     __version__ = importlib.metadata.version("onnx")
@@ -197,6 +206,39 @@ def _get_file_path(f: IO[bytes] | str | os.PathLike | None) -> str | None:
     # components would change the meaning of a symlink followed by "..".
     # A drive-relative Windows path uses that drive's current directory.
     return os.path.join(os.path.abspath(drive or os.curdir), path)
+
+
+def _context_for_named_file(
+    f: IO[bytes] | str | os.PathLike,
+    model_filepath: str,
+    *,
+    read_only: bool,
+) -> _ExternalDataContext:
+    """Pin a named file object's directory and verify both handles name one file."""
+    try:
+        file_object = typing.cast("IO[bytes]", f)
+        file_object_stat = os.fstat(file_object.fileno())
+        base_dir = os.path.dirname(model_filepath)
+        context = _ExternalDataContext(base_dir)
+        if read_only:
+            context_fd = context.open_model_file(os.path.basename(model_filepath))
+        else:
+            context_fd = context.open_existing_model_file_for_write(
+                os.path.basename(model_filepath)
+            )
+        try:
+            context_stat = os.fstat(context_fd)
+        finally:
+            os.close(context_fd)
+    except Exception as error:
+        raise ValueError(
+            "Cannot bind the named model file object to its external-data directory."
+        ) from error
+    if not os.path.samestat(file_object_stat, context_stat):
+        raise ValueError(
+            "The named model file object does not belong to its current directory."
+        )
+    return context
 
 
 def _get_serializer(
@@ -251,6 +293,7 @@ def _load_model(
 ) -> ModelProto:
     model_filepath = _get_file_path(f)
     external_data_context = _external_data_context
+    context_error: ValueError | None = None
     if isinstance(f, (str, os.PathLike)):
         assert model_filepath is not None
         if not os.path.exists(model_filepath):
@@ -259,14 +302,25 @@ def _load_model(
         if external_data_context is None:
             external_data_context = _ExternalDataContext(base_dir)
         fd = external_data_context.open_model_file(os.path.basename(model_filepath))
-        with os.fdopen(fd, "rb") as readable:
+        with _fdopen(fd, "rb") as readable:
             serialized = readable.read()
     else:
+        if load_external_data and model_filepath and external_data_context is None:
+            try:
+                external_data_context = _context_for_named_file(
+                    f, model_filepath, read_only=True
+                )
+            except ValueError as error:
+                context_error = error
         serialized = _load_bytes(f)
     model = _get_serializer(format, f).deserialize_proto(serialized, ModelProto())
 
     if load_external_data:
         if model_filepath:
+            if context_error is not None and any(
+                uses_external_data(tensor) for tensor in _get_all_tensors(model)
+            ):
+                raise context_error
             base_dir = os.path.dirname(model_filepath)
             _load_external_data_for_model(
                 model, base_dir, _context=external_data_context
@@ -368,21 +422,82 @@ def save_model(
             If true, convert all tensors to external data
             If false, convert only non-attribute tensors to external data
     """
-    if isinstance(proto, bytes):
-        proto = _get_serializer(_DEFAULT_FORMAT).deserialize_proto(proto, ModelProto())
+    with ExitStack() as stack:
+        model_filepath = _get_file_path(f)
+        external_data_context: _ExternalDataContext | None = None
+        context_error: ValueError | None = None
+        model_file: _ModelFileWriter | None = None
+        if isinstance(f, (str, os.PathLike)):
+            assert model_filepath is not None
+            basepath = os.path.dirname(model_filepath)
+            if not os.path.isdir(basepath):
+                raise FileNotFoundError(basepath)
+            external_data_context = _ExternalDataContext(basepath)
+            model_file = stack.enter_context(
+                _ModelFileWriter(
+                    external_data_context, os.path.basename(model_filepath)
+                )
+            )
+        elif model_filepath is not None:
+            try:
+                external_data_context = _context_for_named_file(
+                    f, model_filepath, read_only=False
+                )
+            except ValueError as error:
+                context_error = error
 
-    if save_as_external_data:
-        convert_model_to_external_data(
-            proto, all_tensors_to_one_file, location, size_threshold, convert_attribute
-        )
+        if isinstance(proto, bytes):
+            proto = _get_serializer(_DEFAULT_FORMAT).deserialize_proto(
+                proto, ModelProto()
+            )
 
-    model_filepath = _get_file_path(f)
-    if model_filepath is not None:
-        basepath = os.path.dirname(model_filepath)
-        proto = write_external_data_tensors(proto, basepath)
+        undo_conversion: Callable[[], None] | None = None
+        if save_as_external_data:
+            undo_conversion = _snapshot_tensor_data_locations(proto)
+            convert_model_to_external_data(
+                proto,
+                all_tensors_to_one_file,
+                location,
+                size_threshold,
+                convert_attribute,
+            )
 
-    serialized = _get_serializer(format, model_filepath).serialize_proto(proto)
-    _save_bytes(serialized, f)
+        if model_filepath is not None:
+            # Writing the sidecars leaves the model unchanged on failure; undo the
+            # conversion to external data as well.
+            if context_error is not None and any(
+                uses_external_data(tensor) and tensor.HasField("raw_data")
+                for tensor in _get_all_tensors(proto)
+            ):
+                if undo_conversion is not None:
+                    undo_conversion()
+                raise context_error
+            basepath = os.path.dirname(model_filepath)
+            try:
+                if external_data_context is not None:
+                    # A named file object was verified to be the model file in
+                    # its directory when the context was created.
+                    _check_external_data_not_in_model_file(
+                        proto,
+                        external_data_context,
+                        os.path.basename(model_filepath),
+                        model_file.identity
+                        if model_file is not None
+                        else _file_identity(typing.cast("IO[bytes]", f)),
+                    )
+                proto = _write_external_data_tensors(
+                    proto, basepath, _context=external_data_context
+                )
+            except BaseException:
+                if undo_conversion is not None:
+                    undo_conversion()
+                raise
+
+        serialized = _get_serializer(format, model_filepath).serialize_proto(proto)
+        if model_file is not None:
+            model_file.write(serialized)
+        else:
+            _save_bytes(serialized, f)
 
 
 def save_tensor(
