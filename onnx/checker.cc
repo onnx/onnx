@@ -5,11 +5,14 @@
 #include "onnx/checker.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <filesystem> // NOLINT(build/c++17)
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -59,18 +62,20 @@ struct open_how {
 
 namespace ONNX_NAMESPACE::checker {
 
-#define enforce_has_field(proto, field)                                              \
-  do {                                                                               \
-    if (!(proto).has_##field()) {                                                    \
-      fail_check("Field '", #field, "' of '", #proto, "' is required but missing."); \
-    }                                                                                \
+#define enforce_has_field(proto, field)                                                                          \
+  do {                                                                                                           \
+    if (!(proto).has_##field()) {                                                                                \
+      fail_check_with_code(                                                                                      \
+          error_code::kRequiredFieldMissing, "Field '", #field, "' of '", #proto, "' is required but missing."); \
+    }                                                                                                            \
   } while (0)
 
-#define enforce_non_empty_field(proto, field)                                            \
-  do {                                                                                   \
-    if ((proto).field().empty()) {                                                       \
-      fail_check("Field '", #field, "' of '", #proto, "' is required to be non-empty."); \
-    }                                                                                    \
+#define enforce_non_empty_field(proto, field)                                                                      \
+  do {                                                                                                             \
+    if ((proto).field().empty()) {                                                                                 \
+      fail_check_with_code(                                                                                        \
+          error_code::kRequiredFieldEmpty, "Field '", #field, "' of '", #proto, "' is required to be non-empty."); \
+    }                                                                                                              \
   } while (0)
 
 // Returns the IR version that introduced the given tensor data type, or 0 for
@@ -102,12 +107,16 @@ static int min_ir_version_for_data_type(int32_t data_type) {
   }
 }
 
-static void check_data_type_ir_version(int32_t data_type, const std::string& name, const CheckerContext& ctx) {
+static void check_data_type_ir_version(int32_t data_type, std::string_view name, const CheckerContext& ctx) {
+  if (data_type != TensorProto::UNDEFINED && !TensorProto::DataType_IsValid(data_type)) {
+    fail_check("Data type ", data_type, " used by '", name, "' is not a valid TensorProto::DataType.");
+  }
   const int min_ir_version = min_ir_version_for_data_type(data_type);
   // A non-positive IR version means the context does not carry one (e.g. a
   // default-constructed CheckerContext), so there is nothing to check against.
   if (ctx.get_ir_version() > 0 && ctx.get_ir_version() < min_ir_version) {
-    fail_check(
+    fail_check_with_code(
+        error_code::kDataTypeRequiresNewerIrVersion,
         "Data type ",
         Utils::DataTypeUtils::ToDataTypeString(data_type),
         " used by '",
@@ -120,7 +129,7 @@ static void check_data_type_ir_version(int32_t data_type, const std::string& nam
   }
 }
 
-static void check_type_ir_version(const TypeProto& type, const std::string& name, const CheckerContext& ctx) {
+static void check_type_ir_version(const TypeProto& type, std::string_view name, const CheckerContext& ctx) {
   switch (type.value_case()) {
     case TypeProto::kTensorType:
       check_data_type_ir_version(type.tensor_type().elem_type(), name, ctx);
@@ -143,21 +152,6 @@ static void check_type_ir_version(const TypeProto& type, const std::string& name
   }
 }
 
-static void check_attribute_tensors_ir_version(const AttributeProto& attr, const CheckerContext& ctx) {
-  if (attr.has_t()) {
-    check_data_type_ir_version(attr.t().data_type(), attr.name(), ctx);
-  }
-  for (const auto& tensor : attr.tensors()) {
-    check_data_type_ir_version(tensor.data_type(), attr.name(), ctx);
-  }
-  if (attr.has_sparse_tensor()) {
-    check_data_type_ir_version(attr.sparse_tensor().values().data_type(), attr.name(), ctx);
-  }
-  for (const auto& sparse_tensor : attr.sparse_tensors()) {
-    check_data_type_ir_version(sparse_tensor.values().data_type(), attr.name(), ctx);
-  }
-}
-
 void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ctx) {
   enforce_non_empty_field(value_info, name);
   check_type_ir_version(value_info.type(), value_info.name(), ctx);
@@ -170,6 +164,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kTensorType: {
       const auto& type = value_info.type().tensor_type();
       enforce_has_field(type, elem_type);
+      if (type.elem_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'elem_type' of 'tensor_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, shape);
     } break;
     case TypeProto::kOptionalType: {
@@ -183,6 +180,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kMapType: {
       const auto& type = value_info.type().map_type();
       enforce_has_field(type, key_type);
+      if (type.key_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'key_type' of 'map_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, value_type);
     } break;
     case TypeProto::kOpaqueType: {
@@ -192,6 +192,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kSparseTensorType: {
       const auto& type = value_info.type().sparse_tensor_type();
       enforce_has_field(type, elem_type);
+      if (type.elem_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'elem_type' of 'sparse_tensor_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, shape);
     } break;
 
@@ -200,8 +203,260 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
   }
 }
 
+// Returns the number of bytes the tensor's data must have for its declared shape and
+// type: either a packed sub-byte type (2, 4 or 4/3 elements per byte) or a regular,
+// byte-aligned type. Returns 0 for types without a fixed size, such as STRING.
+static int64_t expected_raw_data_bytes(const TensorProto& tensor, int64_t nelem) {
+  const int64_t bit_width = ElementBitWidth(tensor.data_type());
+  if (bit_width < 0) {
+    return 0;
+  }
+  if (bit_width == 2 || bit_width == 4) {
+    const int64_t elements_per_byte = 8 / bit_width;
+    return (nelem / elements_per_byte) + (nelem % elements_per_byte != 0);
+  }
+  if (bit_width == 6) {
+    int64_t expected_bits = 0;
+    if (checked_mul_overflow(nelem, bit_width, &expected_bits)) {
+      fail_check(
+          "TensorProto (tensor name: ", tensor.name(), ") has a shape too large to validate against its data type.");
+    }
+    return (expected_bits / 8) + (expected_bits % 8 != 0);
+  }
+  int64_t expected_bytes = 0;
+  if (checked_mul_overflow(nelem, bit_width / 8, &expected_bytes)) {
+    fail_check(
+        "TensorProto (tensor name: ", tensor.name(), ") has a shape too large to validate against its data type.");
+  }
+  return expected_bytes;
+}
+
+// Parses the value of an external_data "offset" or "length" entry, which must be a
+// non-negative decimal integer.
+static int64_t parse_external_data_integer(const StringStringEntryProto& entry, std::string_view tensor_name) {
+  const std::string& value = entry.value();
+  const char* end = value.data() + value.size();
+  int64_t result = -1;
+  const auto [ptr, ec] = std::from_chars(value.data(), end, result);
+  if (ec != std::errc() || ptr != end || result < 0) {
+    fail_check_with_code(
+        error_code::kExternalDataEntryInvalid,
+        "External data ",
+        entry.key(),
+        " of TensorProto (tensor name: ",
+        tensor_name,
+        ") must be a non-negative integer, but it is '",
+        value,
+        "'.");
+  }
+  return result;
+}
+
+// True if `pred` holds for a component of a lexically normalized path. '\\'
+// separates components on every platform, as it does on Windows, so that a
+// location such as "..\\data.bin" written on Linux or macOS cannot point outside
+// the model directory once it is read on Windows.
+template <typename Pred>
+static bool any_path_component(const std::filesystem::path& normalized_path, Pred pred) {
+  // A Windows drive prefix is not part of the first component: "C:..\\data.bin"
+  // must be checked as "..\\data.bin", not as a component named "C:..".
+  const std::string path_str = path_to_utf8(normalized_path.relative_path());
+  std::string_view rest = path_str;
+  while (true) {
+    const auto end = rest.find_first_of("/\\");
+    if (pred(rest.substr(0, end))) {
+      return true;
+    }
+    if (end == std::string_view::npos) {
+      return false;
+    }
+    rest.remove_prefix(end + 1);
+  }
+}
+
+// True if a lexically normalized path still has a '..' component, so it points
+// outside the directory it is relative to. Names that merely contain two dots,
+// such as "model..weights.bin", do not count.
+static bool has_parent_directory_component(const std::filesystem::path& normalized_path) {
+  return any_path_component(normalized_path, [](std::string_view part) { return part == ".."; });
+}
+
+// True if a path has a component made only of dots and spaces, such as "..." or
+// ".. ". Windows trims trailing dots and spaces from each component, so it reads
+// such a component as the current or parent directory.
+static bool has_dots_and_spaces_component(const std::filesystem::path& normalized_path) {
+  return any_path_component(normalized_path, [](std::string_view part) {
+    return !part.empty() && part.find_first_not_of(". ") == std::string_view::npos;
+  });
+}
+
+// Checks what can be known about an external data location without the file
+// system: it must be a non-empty relative path that names a file and has no '..'
+// component. Returns the location in normalized form. Used both when reading
+// and when writing external data.
+static std::filesystem::path check_external_data_location_syntax(
+    const std::string& base_dir,
+    const std::string& location,
+    const std::string& tensor_name) {
+  auto file_path = utf8_to_path(location);
+  if (file_path.empty()) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") should not be empty.");
+  }
+  if (file_path.is_absolute()) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") should be a relative path, but it is an absolute path: ",
+        location);
+  }
+  auto relative_path = file_path.lexically_normal().make_preferred();
+  if (has_parent_directory_component(relative_path)) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Data of TensorProto ( tensor name: ",
+        tensor_name,
+        ") should be file inside '",
+        base_dir,
+        "', but '",
+        location,
+        "' points outside the directory.");
+  }
+  // ".", "sub/..", "weights/" and "weights\\" name a directory, never a file.
+  // On POSIX, has_filename() does not recognize '\\' as a separator.
+  if (relative_path == std::filesystem::path(".") || !relative_path.has_filename() || location.back() == '\\') {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") should name a file, but it is: ",
+        location);
+  }
+  if (has_dots_and_spaces_component(relative_path)) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") should name a file, but it has a component made only of dots and spaces, which Windows reads as the "
+        "current or parent directory: ",
+        location);
+  }
+  return relative_path;
+}
+
+// Without the file system, the containment check of resolve_external_data_location
+// cannot run. What can be decided from the path alone: on Windows, a location with
+// a root directory ("\data.bin") or with a drive other than the model directory's
+// ("D:data.bin") resolves outside the model directory. A location on the model
+// directory's drive ("C:data.bin" next to "C:\models\") resolves inside it.
+static void check_external_data_location_in_model_dir(
+    const std::string& base_dir,
+    const std::filesystem::path& relative_path,
+    const std::string& tensor_name) {
+  if (relative_path.has_root_directory() ||
+      (relative_path.has_root_name() && relative_path.root_name() != utf8_to_path(base_dir).root_name())) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Tensor ",
+        tensor_name,
+        " external data resolves outside model directory.");
+  }
+}
+
+// Checks offset and length against the size of the external data file, as the
+// Python loader does before reading it, and that the data they describe is large
+// enough for the tensor's declared shape and type. Without the file
+// (file_size is empty), offset, length and the data the tensor needs must still
+// fit in a file of the largest possible size, INT64_MAX bytes.
+static void check_external_data_size(
+    const TensorProto& tensor,
+    int64_t nelem,
+    std::optional<std::uintmax_t> file_size,
+    std::optional<int64_t> offset,
+    std::optional<int64_t> length) {
+  const auto start = static_cast<std::uintmax_t>(offset.value_or(0));
+  std::uintmax_t available = 0;
+  if (file_size.has_value()) {
+    if (start > *file_size) {
+      fail_check_with_code(
+          error_code::kExternalDataOutOfRange,
+          "External data offset (",
+          start,
+          ") exceeds file size (",
+          *file_size,
+          ") for tensor ",
+          tensor.name(),
+          ".");
+    }
+    available = *file_size - start;
+  } else {
+    // offset is a non-negative int64_t, so this does not wrap.
+    available = static_cast<std::uintmax_t>(std::numeric_limits<int64_t>::max()) - start;
+  }
+  if (length.has_value()) {
+    const auto requested = static_cast<std::uintmax_t>(*length);
+    if (requested > available) {
+      if (file_size.has_value()) {
+        fail_check_with_code(
+            error_code::kExternalDataOutOfRange,
+            "External data length (",
+            requested,
+            ") exceeds available data (",
+            available,
+            " bytes from offset ",
+            start,
+            ") for tensor ",
+            tensor.name(),
+            ".");
+      } else {
+        fail_check_with_code(
+            error_code::kExternalDataOutOfRange,
+            "External data offset (",
+            start,
+            ") plus length (",
+            requested,
+            ") of TensorProto (tensor name: ",
+            tensor.name(),
+            ") exceeds the largest possible file size.");
+      }
+    }
+    available = requested;
+  }
+  const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
+  if (expected_bytes > 0 && available < static_cast<std::uintmax_t>(expected_bytes)) {
+    if (file_size.has_value() || length.has_value()) {
+      fail_check_with_code(
+          error_code::kExternalDataOutOfRange,
+          "External data of TensorProto (tensor name: ",
+          tensor.name(),
+          ") is ",
+          available,
+          " bytes, which is too small for the declared shape and type (",
+          expected_bytes,
+          " bytes required).");
+    } else {
+      fail_check_with_code(
+          error_code::kExternalDataOutOfRange,
+          "External data offset (",
+          start,
+          ") plus the ",
+          expected_bytes,
+          " bytes the declared shape and type of TensorProto (tensor name: ",
+          tensor.name(),
+          ") require exceeds the largest possible file size.");
+    }
+  }
+}
+
 void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
   enforce_has_field(tensor, data_type);
+  if (!TensorProto_DataType_IsValid(tensor.data_type())) {
+    fail_check("Unrecognized data_type (tensor name: ", tensor.name(), "): ", tensor.data_type());
+  }
   if (tensor.data_type() == TensorProto::UNDEFINED) {
     fail_check("setting data_type field (tensor name: ", tensor.name(), ") to UNDEFINED is not allowed");
   }
@@ -228,30 +483,129 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
 
 #undef check_data_field
 
+  const int64_t full_nelem =
+      safe_dim_product(tensor.dims(), [&](const char* msg) { fail_check(msg, " (tensor name: ", tensor.name(), ")"); });
+  // Dims describe the full tensor, while segment describes the stored chunk for every payload type.
+  int64_t nelem = full_nelem;
+  if (tensor.has_segment()) {
+    const auto& seg = tensor.segment();
+    if (!seg.has_begin() || !seg.has_end()) {
+      fail_check("TensorProto segment must set begin and end (tensor name: ", tensor.name(), ")");
+    }
+    const int64_t begin = seg.begin();
+    const int64_t end = seg.end();
+    if (begin < 0 || end < begin || end > full_nelem) {
+      fail_check(
+          "Invalid TensorProto segment (tensor name: ",
+          tensor.name(),
+          "): [",
+          begin,
+          ", ",
+          end,
+          ") out of [0, ",
+          full_nelem,
+          ")");
+    }
+    nelem = end - begin;
+  }
   bool stored_externally = tensor.has_data_location() && tensor.data_location() == TensorProto::EXTERNAL;
   if (stored_externally) {
     if (num_value_fields != 0) {
-      fail_check(
+      fail_check_with_code(
+          error_code::kExternalDataEntryInvalid,
           "Data of TensorProto ( tensor name: ",
           tensor.name(),
           ") is stored externally and should not have data field.",
           value_field);
     }
+    // External data holds the bytes raw_data would hold, and raw_data cannot
+    // represent strings.
+    if (tensor.data_type() == TensorProto::STRING) {
+      fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored externally");
+    }
 
+    // Every location is validated, but, as in the Python loader, the last value
+    // of each key is the one that describes the data.
     bool has_location = false;
+    std::filesystem::path data_path;
+    const StringStringEntryProto* offset_entry = nullptr;
+    const StringStringEntryProto* length_entry = nullptr;
     for (const StringStringEntryProto& entry : tensor.external_data()) {
-      if (entry.has_key() && entry.has_value() && entry.key() == "location") {
+      if (!entry.has_key()) {
+        continue;
+      }
+      if (entry.key() == "location") {
         has_location = true;
-        resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
+        // An in-memory model has no model directory, so an external data
+        // location must not be resolved against the current working
+        // directory. (A '#' location refers to in-memory data, not a
+        // file, and is unaffected.)
+        // Classify the location after the same lexical normalization
+        // resolve_external_data_location applies: '#unused/../data.bin'
+        // normalizes to 'data.bin' and refers to a file, so only a
+        // location that still starts with '#' once normalized is
+        // in-memory data.
+        const auto normalized_location = path_to_utf8(utf8_to_path(entry.value()).lexically_normal().make_preferred());
+        if (!ctx.model_dir_from_path() && !normalized_location.empty() && normalized_location[0] != '#') {
+          fail_check(
+              "Data of TensorProto ( tensor name: ",
+              tensor.name(),
+              ") is stored externally, but the model was not checked from a file path, so its external data location '",
+              entry.value(),
+              "' cannot be resolved. Pass a model path to check_model to check external data.");
+        }
+        if (ctx.check_external_data_files()) {
+          data_path = resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
+        } else {
+          const auto relative_path =
+              check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
+          check_external_data_location_in_model_dir(ctx.get_model_dir(), relative_path, tensor.name());
+          data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
+        }
+      } else if (entry.key() == "offset") {
+        offset_entry = &entry;
+      } else if (entry.key() == "length") {
+        length_entry = &entry;
       }
     }
     if (!has_location) {
-      fail_check("TensorProto ( tensor name: ", tensor.name(), ") is stored externally but doesn't have a location.");
+      fail_check_with_code(
+          error_code::kExternalDataEntryInvalid,
+          "TensorProto ( tensor name: ",
+          tensor.name(),
+          ") is stored externally but doesn't have a location.");
     }
+    std::optional<int64_t> offset;
+    if (offset_entry != nullptr) {
+      offset = parse_external_data_integer(*offset_entry, tensor.name());
+    }
+    std::optional<int64_t> length;
+    if (length_entry != nullptr) {
+      length = parse_external_data_integer(*length_entry, tensor.name());
+    }
+    // As in resolve_external_data_location, a location starting with '#' refers to
+    // in-memory data rather than a file.
+    const auto data_path_str = path_to_utf8(data_path);
+    if (data_path_str.empty() || data_path_str[0] == '#') {
+      return;
+    }
+    std::optional<std::uintmax_t> file_size;
+    if (ctx.check_external_data_files()) {
+      std::error_code ec;
+      file_size = std::filesystem::file_size(data_path, ec);
+      if (ec) {
+        fail_check(
+            "Unable to get the size of external data file ",
+            data_path_str,
+            " (tensor name: ",
+            tensor.name(),
+            "): ",
+            ec.message());
+      }
+    }
+    check_external_data_size(tensor, nelem, file_size, offset, length);
     return;
   }
-  int64_t nelem =
-      safe_dim_product(tensor.dims(), [&](const char* msg) { fail_check(msg, " (tensor name: ", tensor.name(), ")"); });
   if (nelem == 0 && num_value_fields != 0) {
     fail_check("TensorProto (tensor name: ", tensor.name(), ") is 0-element but contains data!");
   }
@@ -262,82 +616,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     if (tensor.data_type() == TensorProto::STRING) {
       fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored in raw_data field");
     }
-    // Validate that raw_data is large enough for the declared shape and type: either a
-    // packed sub-byte type (2 or 4 elements per byte) or a regular, byte-aligned type.
-    int64_t expected_bytes = 0;
-    int64_t bytes_per_elem = 0;
-    switch (tensor.data_type()) {
-      case TensorProto::UINT4:
-      case TensorProto::INT4:
-      case TensorProto::FLOAT4E2M1:
-        expected_bytes = (nelem + 1) / 2; // 2 elements per byte, ceiling division
-        break;
-      case TensorProto::UINT2:
-      case TensorProto::INT2:
-        expected_bytes = (nelem + 3) / 4; // 4 elements per byte, ceiling division
-        break;
-      case TensorProto::FLOAT6E2M3:
-      case TensorProto::FLOAT6E3M2: {
-        int64_t expected_bits = 0;
-        if (checked_mul_overflow(nelem, 6, &expected_bits)) {
-          fail_check(
-              "TensorProto (tensor name: ",
-              tensor.name(),
-              ") has a shape too large to validate against its data type.");
-        }
-        expected_bytes = (expected_bits / 8) + (expected_bits % 8 != 0);
-        if (expected_bytes > 0 && static_cast<int64_t>(tensor.raw_data().size()) >= expected_bytes) {
-          const auto used_bits = static_cast<uint8_t>(expected_bits % 8);
-          if (used_bits != 0) {
-            const auto last_byte = static_cast<uint8_t>(tensor.raw_data()[expected_bytes - 1]);
-            const auto unused_bits_mask = static_cast<uint8_t>(0xFFU << used_bits);
-            if ((last_byte & unused_bits_mask) != 0) {
-              fail_check(
-                  "TensorProto (tensor name: ",
-                  tensor.name(),
-                  ") has non-zero padding bits in its packed FLOAT6 raw_data.");
-            }
-          }
-        }
-        break;
-      }
-      case TensorProto::UINT8:
-      case TensorProto::INT8:
-      case TensorProto::BOOL:
-      case TensorProto::FLOAT8E4M3FN:
-      case TensorProto::FLOAT8E4M3FNUZ:
-      case TensorProto::FLOAT8E5M2:
-      case TensorProto::FLOAT8E5M2FNUZ:
-      case TensorProto::FLOAT8E8M0:
-        bytes_per_elem = 1;
-        break;
-      case TensorProto::UINT16:
-      case TensorProto::INT16:
-      case TensorProto::FLOAT16:
-      case TensorProto::BFLOAT16:
-        bytes_per_elem = 2;
-        break;
-      case TensorProto::FLOAT:
-      case TensorProto::INT32:
-      case TensorProto::UINT32:
-        bytes_per_elem = 4;
-        break;
-      case TensorProto::DOUBLE:
-      case TensorProto::INT64:
-      case TensorProto::UINT64:
-      case TensorProto::COMPLEX64: // 2 x float32
-        bytes_per_elem = 8;
-        break;
-      case TensorProto::COMPLEX128: // 2 x float64
-        bytes_per_elem = 16;
-        break;
-      default:
-        break;
-    }
-    if (bytes_per_elem > 0 && checked_mul_overflow(nelem, bytes_per_elem, &expected_bytes)) {
-      fail_check(
-          "TensorProto (tensor name: ", tensor.name(), ") has a shape too large to validate against its data type.");
-    }
+    const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
     if (expected_bytes > 0 && static_cast<int64_t>(tensor.raw_data().size()) < expected_bytes) {
       fail_check(
           "TensorProto (tensor name: ",
@@ -347,6 +626,20 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
           " bytes) is too small for the declared shape and type (",
           expected_bytes,
           " bytes required).");
+    }
+    if (tensor.data_type() == TensorProto::FLOAT6E2M3 || tensor.data_type() == TensorProto::FLOAT6E3M2) {
+      // expected_raw_data_bytes() already rejected counts where nelem * 6 overflows.
+      const auto used_bits = static_cast<uint8_t>((nelem * 6) % 8);
+      if (expected_bytes > 0 && used_bits != 0) {
+        const auto last_byte = static_cast<uint8_t>(tensor.raw_data()[expected_bytes - 1]);
+        const auto unused_bits_mask = static_cast<uint8_t>(0xFFU << used_bits);
+        if ((last_byte & unused_bits_mask) != 0) {
+          fail_check(
+              "TensorProto (tensor name: ",
+              tensor.name(),
+              ") has non-zero padding bits in its packed FLOAT6 raw_data.");
+        }
+      }
     }
     return;
   } else {
@@ -459,7 +752,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
         check_field(int32_data);
         if (nelem > 0) {
           // Each int32 stores 4 bytes = 8 4-bit elements.
-          const int64_t expected_int32s = (nelem + 7) / 8;
+          const int64_t expected_int32s = (nelem / 8) + (nelem % 8 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -477,7 +770,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
         check_field(int32_data);
         if (nelem > 0) {
           // Each int32 stores 4 bytes = 16 2-bit elements.
-          const int64_t expected_int32s = (nelem + 15) / 16;
+          const int64_t expected_int32s = (nelem / 16) + (nelem % 16 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -647,10 +940,12 @@ static void
 check_sparse_tensor_indices_1(const TensorProto& indices, const SparseTensorProto& sparse_tensor_proto, size_t nnz) {
   int dense_rank = sparse_tensor_proto.dims_size();
   int64_t dense_size = 1;
-  for (int i = 0; i < dense_rank; ++i)
-    dense_size *= sparse_tensor_proto.dims(i);
-  if (static_cast<size_t>(indices.dims(0)) != nnz) {
-    fail_check("Sparse tensor indices (", indices.name(), ") has ", indices.dims(0), " values, but NNZ is ", nnz);
+  bool dense_size_overflowed = false;
+  for (int i = 0; i < dense_rank; ++i) {
+    if (checked_mul_overflow(dense_size, sparse_tensor_proto.dims(i), &dense_size)) {
+      dense_size_overflowed = true;
+      break;
+    }
   }
 
   // Check if indices appear in ascending order, and if they have valid
@@ -661,7 +956,10 @@ check_sparse_tensor_indices_1(const TensorProto& indices, const SparseTensorProt
   int64_t prev_index = -1;
   for (size_t i = 0; i < nnz; ++i) {
     int64_t curr_index = index_data[i]; // linearized index of i-th value
-    if (curr_index < 0 || curr_index >= dense_size) {
+    if (curr_index < 0) {
+      fail_check("Sparse tensor (", indices.name(), ") index value at position [", i, "] must be non-negative.");
+    }
+    if (!dense_size_overflowed && curr_index >= dense_size) {
       fail_check(
           "Sparse tensor (",
           indices.name(),
@@ -684,31 +982,30 @@ check_sparse_tensor_indices_1(const TensorProto& indices, const SparseTensorProt
 static void
 check_sparse_tensor_indices_2(const TensorProto& indices, const SparseTensorProto& sparse_tensor_proto, size_t nnz) {
   int dense_rank = sparse_tensor_proto.dims_size();
-  if (static_cast<size_t>(indices.dims(0)) != nnz) {
-    fail_check("Sparse tensor indices (", indices.name(), ") first dimension size does not equal NNZ.");
-  }
-  if (indices.dims(1) != dense_rank) {
-    fail_check("Sparse tensor indices (", indices.name(), ") second dimension size does not match rank of tensor.");
-  }
-
   // Check if indices appear in ascending order, and if they have valid
   // values.
   const std::vector<int64_t> index_data = ParseData<int64_t>(&indices);
-  int64_t prev_index = -1;
+  const auto row_width = static_cast<size_t>(dense_rank);
   for (size_t i = 0; i < nnz; ++i) {
-    int64_t curr_index = 0; // linearized index of i-th value
+    const auto row_begin = index_data.cbegin() + static_cast<std::ptrdiff_t>(i * row_width);
+    const auto row_end = row_begin + static_cast<std::ptrdiff_t>(row_width);
     for (int j = 0; j < dense_rank; ++j) {
-      auto index_ij = index_data[(i * dense_rank) + j];
+      auto index_ij = row_begin[j];
       if ((index_ij < 0) || (index_ij >= sparse_tensor_proto.dims(j))) {
         fail_check("Sparse tensor (", indices.name(), ") index value at position [", i, ",", j, "] out of range.");
       }
-      curr_index = (curr_index * sparse_tensor_proto.dims(j)) + index_ij;
     }
-    if (curr_index <= prev_index) {
-      fail_check(
-          "Sparse tensor (", indices.name(), ") index value at position [", i, "] not in lexicographic sorted order.");
+    if (i > 0) {
+      const auto previous_row_begin = row_begin - static_cast<std::ptrdiff_t>(row_width);
+      if (!std::lexicographical_compare(previous_row_begin, row_begin, row_begin, row_end)) {
+        fail_check(
+            "Sparse tensor (",
+            indices.name(),
+            ") index value at position [",
+            i,
+            "] not in lexicographic sorted order.");
+      }
     }
-    prev_index = curr_index;
   }
 }
 
@@ -746,17 +1043,208 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
     switch (indices.dims().size()) {
       case 1:
         // Indices in linearized format
-        check_sparse_tensor_indices_1(indices, sparse_tensor_proto, nnz);
-        return;
+        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+          fail_check("Sparse tensor indices (", indices.name(), ") has ", indices.dims(0), " values, but NNZ is ", nnz);
+        }
+        break;
       case 2:
         // Check COO-style index. E.g., an index for a 3D tensor is a 3-tuple.
-        check_sparse_tensor_indices_2(indices, sparse_tensor_proto, nnz);
-        return;
+        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+          fail_check("Sparse tensor indices (", indices.name(), ") first dimension size does not equal NNZ.");
+        }
+        if (indices.dims(1) != dense_rank) {
+          fail_check(
+              "Sparse tensor indices (", indices.name(), ") second dimension size does not match rank of tensor.");
+        }
+        break;
       default:
         fail_check("Sparse tensor indices (", indices.name(), ") must have rank 1 or 2.");
     }
+    // The order and range of the index values can only be checked from the values
+    // themselves, and the checker does not read external data. Without the files,
+    // only the shape checks above and the NNZ bound below can run; with them,
+    // reject such indices rather than accept index values that were never checked.
+    if (indices.data_location() == TensorProto::EXTERNAL) {
+      if (ctx.check_external_data_files()) {
+        fail_check(
+            "Sparse tensor indices (",
+            indices.name(),
+            ") are stored externally, so the checker cannot check their order and range.");
+      }
+      // Indices that are distinct and in range, as the checks of inline indices
+      // require, address at most one value per element of the dense tensor.
+      int64_t dense_size = 1;
+      for (int i = 0; i < dense_rank; ++i) {
+        if (checked_mul_overflow(dense_size, sparse_tensor_proto.dims(i), &dense_size)) {
+          dense_size = std::numeric_limits<int64_t>::max();
+          break;
+        }
+      }
+      if (static_cast<uint64_t>(nnz) > static_cast<uint64_t>(dense_size)) {
+        fail_check(
+            "Sparse tensor (",
+            values.name(),
+            ") has ",
+            nnz,
+            " values, more than the number of elements of its dense shape (",
+            dense_size,
+            ").");
+      }
+      return;
+    }
+    if (indices.dims().size() == 1) {
+      check_sparse_tensor_indices_1(indices, sparse_tensor_proto, nnz);
+    } else {
+      check_sparse_tensor_indices_2(indices, sparse_tensor_proto, nnz);
+    }
+    return;
   } else if (nnz != 0) {
     fail_check("Sparse tensor (", values.name(), ") has no index values.");
+  }
+}
+
+// Attributes of the function whose body is being checked, so that check_attribute
+// can resolve ref_attr_name. Kept out of CheckerContext so this bookkeeping does
+// not become part of the public API; set only by FunctionAttributesScope.
+namespace {
+
+struct FunctionAttribute {
+  // nullptr if the attribute is declared without a default value.
+  const AttributeProto* default_value = nullptr;
+  bool referenced = false;
+  bool default_checked = false;
+};
+using FunctionAttributes = std::unordered_map<std::string, FunctionAttribute>;
+
+// Points to a local of check_function only while a FunctionAttributesScope created
+// there is alive: the scope restores the previous value when it is destroyed,
+// including during stack unwinding when a check fails, so the pointer never
+// outlives the attributes it points to.
+thread_local FunctionAttributes* current_function_attributes = nullptr;
+
+// True while the default value of a function attribute is checked. References
+// nested in a default are never bound: function expansion and the inliner
+// substitute the default as it is, without resolving references inside it.
+thread_local bool checking_function_default = false;
+
+class FunctionAttributesScope final {
+ public:
+  explicit FunctionAttributesScope(FunctionAttributes* attributes) {
+    current_function_attributes = attributes;
+  }
+  ~FunctionAttributesScope() {
+    current_function_attributes = previous_;
+  }
+  FunctionAttributesScope(const FunctionAttributesScope&) = delete;
+  FunctionAttributesScope& operator=(const FunctionAttributesScope&) = delete;
+
+ private:
+  // Initialized before the constructor body replaces current_function_attributes.
+  FunctionAttributes* previous_ = current_function_attributes;
+};
+
+// Scope for checking a function attribute's default value: no function
+// attributes are in scope, and references inside the default are rejected.
+class FunctionDefaultScope final {
+ public:
+  FunctionDefaultScope() {
+    checking_function_default = true;
+  }
+  ~FunctionDefaultScope() {
+    checking_function_default = previous_;
+  }
+  FunctionDefaultScope(const FunctionDefaultScope&) = delete;
+  FunctionDefaultScope& operator=(const FunctionDefaultScope&) = delete;
+
+ private:
+  FunctionAttributesScope no_function_attributes_{nullptr};
+  // Initialized before the constructor body sets checking_function_default.
+  bool previous_ = checking_function_default;
+};
+
+} // namespace
+
+// A default replaces a reference as it is. Unlike a scalar, whose unset value
+// field means an implicit zero, an unset message field has no value at all, so a
+// singular message-valued default must carry its value. Empty repeated defaults
+// remain valid.
+static void check_function_default_has_value(const FunctionProto& function, const AttributeProto& attr) {
+  bool has_value = true;
+  switch (attr.type()) {
+    case AttributeProto::TENSOR:
+      has_value = attr.has_t();
+      break;
+    case AttributeProto::GRAPH:
+      has_value = attr.has_g();
+      break;
+    case AttributeProto::SPARSE_TENSOR:
+      has_value = attr.has_sparse_tensor();
+      break;
+    case AttributeProto::TYPE_PROTO:
+      has_value = attr.has_tp();
+      break;
+    default:
+      break;
+  }
+  if (!has_value) {
+    fail_check(
+        "function (",
+        function.name(),
+        ") default attribute '",
+        attr.name(),
+        "' of type ",
+        AttributeProto_AttributeType_Name(attr.type()),
+        " has no value.");
+  }
+}
+
+// Resolves a reference to an attribute of the enclosing function and checks the
+// default value it would be substituted with.
+static void check_function_attribute_reference(
+    const AttributeProto& attr,
+    FunctionAttributes& attributes,
+    const CheckerContext& ctx,
+    const LexicalScopeContext& lex_ctx) {
+  const auto it = attributes.find(attr.ref_attr_name());
+  if (it == attributes.end()) {
+    fail_check(
+        "Attribute (name: ",
+        attr.name(),
+        ") refers to function attribute '",
+        attr.ref_attr_name(),
+        "', which the function does not declare.");
+  }
+  auto& function_attr = it->second;
+  function_attr.referenced = true;
+  if (function_attr.default_value == nullptr) {
+    return;
+  }
+  const auto& default_attr = *function_attr.default_value;
+
+  // A graph-valued default is checked at every reference, where it would be
+  // substituted, so it may capture only the values visible there, including values
+  // of enclosing subgraphs. Other defaults do not depend on the scope; check them once.
+  // The default is checked before the types are compared, so a malformed default is
+  // reported as such. References inside a graph default are rejected.
+  const bool is_graph = default_attr.has_g() || default_attr.graphs_size() > 0;
+  if (is_graph || !function_attr.default_checked) {
+    FunctionDefaultScope default_scope;
+    check_attribute(default_attr, ctx, lex_ctx);
+    function_attr.default_checked = true;
+  }
+
+  if (attr.type() != AttributeProto::UNDEFINED && default_attr.type() != AttributeProto::UNDEFINED &&
+      attr.type() != default_attr.type()) {
+    fail_check(
+        "Attribute (name: ",
+        attr.name(),
+        ") refers to function attribute '",
+        attr.ref_attr_name(),
+        "' of type ",
+        AttributeProto_AttributeType_Name(default_attr.type()),
+        ", but is declared as ",
+        AttributeProto_AttributeType_Name(attr.type()),
+        ".");
   }
 }
 
@@ -814,13 +1302,27 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
     fail_check("Attribute (name: ", attr.name(), ") should not contain more than one value field.");
   }
 
-  if (!ctx.is_main_graph()) {
-    // It's an attribute of a node in function body.
-    if (attr.has_ref_attr_name() && used_fields != 0) {
-      // The attribute proto is supposed to refer to data outside and does not
-      // have its own value field set.
-      fail_check("Attribute (name: ", attr.name(), ") should refer to attribute in parent node.");
-    }
+  // As in the IR spec and schema verification, only a nonempty ref_attr_name
+  // makes an attribute a reference.
+  const bool is_reference = !attr.ref_attr_name().empty();
+  if ((!ctx.is_main_graph()) && (is_reference && used_fields != 0))
+  // It's an attribute of a node in function body.
+  {
+    // The attribute proto is supposed to refer to data outside and does not
+    // have its own value field set.
+    fail_check("Attribute (name: ", attr.name(), ") should refer to attribute in parent node.");
+  }
+
+  if (is_reference && checking_function_default) {
+    fail_check(
+        "Attribute (name: ",
+        attr.name(),
+        ") in the default value of a function attribute must not refer to function attribute '",
+        attr.ref_attr_name(),
+        "'.");
+  }
+  if (is_reference && current_function_attributes != nullptr) {
+    check_function_attribute_reference(attr, *current_function_attributes, ctx, lex_ctx);
   }
 
   if (attr.has_t()) {
@@ -880,7 +1382,7 @@ void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalS
       dit = opset_imports.find(AI_ONNX_DOMAIN);
     }
     if (dit == opset_imports.end()) {
-      fail_check("No opset import for domain '" + node.domain() + "'");
+      fail_check_with_code(error_code::kOpsetImportMissing, "No opset import for domain '" + node.domain() + "'");
     }
   }
   auto domain_version = dit->second;
@@ -890,7 +1392,7 @@ void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalS
   std::unordered_set<std::string> seen_attr_names{};
   for (const auto& attr : node.attribute()) {
     if (!seen_attr_names.insert(attr.name()).second) {
-      fail_check("Attribute '", attr.name(), "' appeared multiple times.");
+      fail_check_with_code(error_code::kNodeSchemaMismatch, "Attribute '", attr.name(), "' appeared multiple times.");
     }
 
     check_attribute(attr, ctx, lex_ctx);
@@ -906,14 +1408,16 @@ void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalS
     if (node.domain() == ONNX_DOMAIN || node.domain() == AI_ONNX_ML_DOMAIN || node.domain() == "ai.onnx" ||
         node.domain() == AI_ONNX_TRAINING_DOMAIN || ctx.check_custom_domain()) {
       // fail the checker if op is in built-in domains or if it has no schema when `check_custom_domain` is true
-      fail_check(
+      fail_check_with_code(
+          error_code::kOperatorNotRegistered,
           "No Op registered for " + node.op_type() + " with domain_version of " +
-          ONNX_NAMESPACE::to_string(domain_version));
+              ONNX_NAMESPACE::to_string(domain_version));
     }
   } else if (schema->Deprecated()) {
-    fail_check(
+    fail_check_with_code(
+        error_code::kOperatorDeprecated,
         "Op registered for " + node.op_type() + " is deprecated in domain_version of " +
-        ONNX_NAMESPACE::to_string(domain_version));
+            ONNX_NAMESPACE::to_string(domain_version));
   } else {
     schema->Verify(node);
   }
@@ -943,7 +1447,8 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
     // TODO(ONNX): If shadowing isn't allowed, this should maybe use
     // this_or_ancestor_graph_has
     if (lex_ctx.this_graph_has(value_info.name())) {
-      fail_check(
+      fail_check_with_code(
+          error_code::kNotSsa,
           "Graph must be in single static assignment (SSA) form, however '",
           value_info.name(),
           "' has been used as graph input names multiple times.");
@@ -957,11 +1462,11 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
     enforce_has_field(init, name);
     const auto& name = init.name();
     if (name.empty()) {
-      fail_check("Tensor initializers must have a non-empty name");
+      fail_check_with_code(error_code::kRequiredFieldEmpty, "Tensor initializers must have a non-empty name");
     }
 
     if (!initializer_name_checker.emplace(name).second) {
-      fail_check(name + " initializer name is not unique");
+      fail_check_with_code(error_code::kNotSsa, name + " initializer name is not unique");
     }
 
     check_tensor(init, ctx);
@@ -983,10 +1488,12 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
     enforce_has_field(values, name);
     const auto& name = values.name();
     if (name.empty()) {
-      fail_check("Sparse tensor initializers must have a non-empty name");
+      fail_check_with_code(error_code::kRequiredFieldEmpty, "Sparse tensor initializers must have a non-empty name");
     }
     if (!initializer_name_checker.insert(name).second) {
-      fail_check(name + " sparse initializer name is not unique across initializers and sparse_initializers");
+      fail_check_with_code(
+          error_code::kNotSsa,
+          name + " sparse initializer name is not unique across initializers and sparse_initializers");
     }
     check_sparse_tensor(sparse_init, ctx);
     lex_ctx.add(name);
@@ -1000,7 +1507,8 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
         continue;
       }
       if (!lex_ctx.this_or_ancestor_graph_has(input)) {
-        fail_check(
+        fail_check_with_code(
+            error_code::kInputNotDefined,
             "Nodes in a graph must be topologically sorted, however input '",
             input,
             "' of node: \n",
@@ -1041,7 +1549,8 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
       }
 
       if (lex_ctx.this_or_ancestor_graph_has(output)) {
-        fail_check(
+        fail_check_with_code(
+            error_code::kNotSsa,
             "Graph must be in single static assignment (SSA) form, however '",
             output,
             "' has been used as output names multiple times.");
@@ -1051,7 +1560,11 @@ void check_graph(const GraphProto& graph, const CheckerContext& ctx, const Lexic
   }
   for (const auto& value_info : graph.output()) {
     if (!lex_ctx.this_graph_has(value_info.name())) {
-      fail_check("Graph output '", value_info.name(), "' is not an output of any node in graph.");
+      fail_check_with_code(
+          error_code::kGraphOutputNotProduced,
+          "Graph output '",
+          value_info.name(),
+          "' is not an output of any node in graph.");
     }
   }
 
@@ -1088,7 +1601,7 @@ void check_opset_compatibility(
   auto model_opset_version = get_version_for_domain(node.domain(), model_opset_imports);
 
   if (func_opset_version == -1) {
-    fail_check("No Opset registered for domain " + node.domain());
+    fail_check_with_code(error_code::kOpsetImportMissing, "No Opset registered for domain " + node.domain());
   }
 
   if (model_opset_version == -1) {
@@ -1317,15 +1830,21 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
   ctx_copy.set_opset_imports(func_opset_imports);
 
   LexicalScopeContext lex_ctx{parent_lex};
+  // Only the function inputs, for checking defaults that no node refers to.
+  LexicalScopeContext input_lex_ctx{parent_lex};
 
   for (const auto& input : function.input()) {
     // TODO(ONNX): If shadowing isn't allowed, this should maybe use
     // this_or_ancestor_graph_has
     if (lex_ctx.this_graph_has(input)) {
-      fail_check(
-          "Graph must be in single static assignment (SSA) form, however '", input, "' has been used multiple times.");
+      fail_check_with_code(
+          error_code::kNotSsa,
+          "Graph must be in single static assignment (SSA) form, however '",
+          input,
+          "' has been used multiple times.");
     }
     lex_ctx.add(input);
+    input_lex_ctx.add(input);
   }
 
   std::unordered_set<std::string> outputs;
@@ -1335,15 +1854,25 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
     }
   }
 
-  std::unordered_set<std::string> attrs;
+  // A function attribute is declared either in `attribute` (no default value)
+  // or in `attribute_proto` (with a default value), not both.
+  FunctionAttributes attributes;
   for (const auto& attr : function.attribute()) {
-    if (!attrs.insert(attr).second) {
+    if (!attributes.emplace(attr, FunctionAttribute{}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }
   }
   for (const auto& attr : function.attribute_proto()) {
-    check_attribute_tensors_ir_version(attr, ctx);
+    if (!attr.ref_attr_name().empty()) {
+      fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
+    }
+    check_function_default_has_value(function, attr);
+    if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
+      fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
+    }
   }
+  // References in the body are resolved, and referenced defaults checked, by check_attribute.
+  FunctionAttributesScope attributes_scope(&attributes);
   // Function inputs and outputs are untyped names; their types, if any, are given here.
   for (const auto& value_info : function.value_info()) {
     check_type_ir_version(value_info.type(), value_info.name(), ctx);
@@ -1357,7 +1886,8 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
         continue;
       }
       if (!lex_ctx.this_graph_has(input)) {
-        fail_check(
+        fail_check_with_code(
+            error_code::kInputNotDefined,
             "Nodes in a function must be topologically sorted, however input '",
             input,
             "' of node: \n",
@@ -1385,7 +1915,8 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
         continue;
       }
       if (lex_ctx.this_or_ancestor_graph_has(output)) {
-        fail_check(
+        fail_check_with_code(
+            error_code::kNotSsa,
             "Function must be in single static assignment (SSA) form, however '",
             output,
             "' has been used as output names multiple times.");
@@ -1393,22 +1924,319 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       lex_ctx.add(output);
     }
   }
+
+  // Defaults that no node references were not checked above. They are never
+  // substituted, so check them for well-formedness with only the function inputs
+  // in scope; with node outputs in scope, a graph default reusing one of those
+  // names internally would be rejected by the SSA check.
+  FunctionDefaultScope default_scope;
+  for (const auto& attr : function.attribute_proto()) {
+    if (!attributes.at(attr.name()).referenced) {
+      check_attribute(attr, ctx_copy, input_lex_ctx);
+    }
+  }
   print_warning_if_has_experimental(used_experimental_ops);
 }
 
+static bool is_valid_utf8(std::string_view s) {
+  size_t i = 0;
+  const size_t n = s.size();
+  while (i < n) {
+    const unsigned int c = static_cast<unsigned char>(s[i]);
+    if (c <= 0x7FU) {
+      ++i;
+    } else if (c >= 0xC2U && c <= 0xDFU) {
+      if (i + 1 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      if ((c1 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 2;
+    } else if (c >= 0xE0U && c <= 0xEFU) {
+      if (i + 2 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned int c2 = static_cast<unsigned char>(s[i + 2]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      if (c == 0xE0U && c1 < 0xA0U) {
+        return false; // Overlong 3-byte sequence
+      }
+      if (c == 0xEDU && c1 >= 0xA0U) {
+        return false; // UTF-16 surrogate half (U+D800..U+DFFF)
+      }
+      i += 3;
+    } else if (c >= 0xF0U && c <= 0xF4U) {
+      if (i + 3 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned int c2 = static_cast<unsigned char>(s[i + 2]);
+      const unsigned int c3 = static_cast<unsigned char>(s[i + 3]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U || (c3 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      if (c == 0xF0U && c1 < 0x90U) {
+        return false; // Overlong 4-byte sequence
+      }
+      if (c == 0xF4U && c1 > 0x8FU) {
+        return false; // Beyond U+10FFFF
+      }
+      i += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void enforce_valid_utf8(std::string_view value, std::string_view field_path) {
+  if (!is_valid_utf8(value)) {
+    fail_check("Field '", field_path, "' contains invalid UTF-8.");
+  }
+}
+
+static void enforce_valid_utf8(std::string_view value, std::string_view prefix, std::string_view suffix) {
+  if (!is_valid_utf8(value)) {
+    fail_check("Field '", prefix, suffix, "' contains invalid UTF-8.");
+  }
+}
+
+static void check_utf8_string_entries(
+    const google::protobuf::RepeatedPtrField<StringStringEntryProto>& entries,
+    std::string_view prefix) {
+  for (const auto& entry : entries) {
+    enforce_valid_utf8(entry.key(), prefix, ".key");
+    enforce_valid_utf8(entry.value(), prefix, ".value");
+  }
+}
+
+static void check_utf8_tensor(const TensorProto& tensor, std::string_view prefix) {
+  enforce_valid_utf8(tensor.name(), prefix, ".name");
+  enforce_valid_utf8(tensor.doc_string(), prefix, ".doc_string");
+  check_utf8_string_entries(tensor.external_data(), prefix);
+  check_utf8_string_entries(tensor.metadata_props(), prefix);
+}
+
+static void check_utf8_type(const TypeProto& type, std::string_view prefix) {
+  enforce_valid_utf8(type.denotation(), prefix, ".denotation");
+  switch (type.value_case()) {
+    case TypeProto::kTensorType:
+      for (const auto& dim : type.tensor_type().shape().dim()) {
+        enforce_valid_utf8(dim.dim_param(), prefix, ".tensor_type.shape.dim.dim_param");
+        enforce_valid_utf8(dim.denotation(), prefix, ".tensor_type.shape.dim.denotation");
+      }
+      break;
+    case TypeProto::kSparseTensorType:
+      for (const auto& dim : type.sparse_tensor_type().shape().dim()) {
+        enforce_valid_utf8(dim.dim_param(), prefix, ".sparse_tensor_type.shape.dim.dim_param");
+        enforce_valid_utf8(dim.denotation(), prefix, ".sparse_tensor_type.shape.dim.denotation");
+      }
+      break;
+    case TypeProto::kSequenceType:
+      check_utf8_type(type.sequence_type().elem_type(), prefix);
+      break;
+    case TypeProto::kOptionalType:
+      check_utf8_type(type.optional_type().elem_type(), prefix);
+      break;
+    case TypeProto::kMapType:
+      check_utf8_type(type.map_type().value_type(), prefix);
+      break;
+    case TypeProto::kOpaqueType:
+      enforce_valid_utf8(type.opaque_type().domain(), prefix, ".opaque_type.domain");
+      enforce_valid_utf8(type.opaque_type().name(), prefix, ".opaque_type.name");
+      break;
+    default:
+      break;
+  }
+}
+
+static void check_utf8_value_info(const ValueInfoProto& vi, std::string_view prefix) {
+  enforce_valid_utf8(vi.name(), prefix, ".name");
+  enforce_valid_utf8(vi.doc_string(), prefix, ".doc_string");
+  if (vi.has_type()) {
+    check_utf8_type(vi.type(), prefix);
+  }
+  check_utf8_string_entries(vi.metadata_props(), prefix);
+}
+
+static void check_utf8_graph(const GraphProto& graph, std::string_view prefix);
+
+static void check_utf8_attribute(const AttributeProto& attr, std::string_view prefix) {
+  enforce_valid_utf8(attr.name(), prefix, ".name");
+  enforce_valid_utf8(attr.ref_attr_name(), prefix, ".ref_attr_name");
+  enforce_valid_utf8(attr.doc_string(), prefix, ".doc_string");
+  if (attr.has_t()) {
+    check_utf8_tensor(attr.t(), prefix);
+  }
+  for (const auto& t : attr.tensors()) {
+    check_utf8_tensor(t, prefix);
+  }
+  if (attr.has_sparse_tensor()) {
+    check_utf8_tensor(attr.sparse_tensor().values(), prefix);
+    check_utf8_tensor(attr.sparse_tensor().indices(), prefix);
+  }
+  for (const auto& st : attr.sparse_tensors()) {
+    check_utf8_tensor(st.values(), prefix);
+    check_utf8_tensor(st.indices(), prefix);
+  }
+  if (attr.has_g()) {
+    check_utf8_graph(attr.g(), prefix);
+  }
+  for (const auto& g : attr.graphs()) {
+    check_utf8_graph(g, prefix);
+  }
+  if (attr.has_tp()) {
+    check_utf8_type(attr.tp(), prefix);
+  }
+  for (const auto& tp : attr.type_protos()) {
+    check_utf8_type(tp, prefix);
+  }
+}
+
+static void check_utf8_node(const NodeProto& node, std::string_view prefix) {
+  for (const auto& in : node.input()) {
+    enforce_valid_utf8(in, prefix, ".node.input");
+  }
+  for (const auto& out : node.output()) {
+    enforce_valid_utf8(out, prefix, ".node.output");
+  }
+  enforce_valid_utf8(node.name(), prefix, ".node.name");
+  enforce_valid_utf8(node.op_type(), prefix, ".node.op_type");
+  enforce_valid_utf8(node.domain(), prefix, ".node.domain");
+  enforce_valid_utf8(node.overload(), prefix, ".node.overload");
+  enforce_valid_utf8(node.doc_string(), prefix, ".node.doc_string");
+  for (const auto& attr : node.attribute()) {
+    check_utf8_attribute(attr, prefix);
+  }
+  check_utf8_string_entries(node.metadata_props(), prefix);
+  for (const auto& cfg : node.device_configurations()) {
+    enforce_valid_utf8(cfg.configuration_id(), prefix, ".node.device_configurations.configuration_id");
+    for (const auto& spec : cfg.sharding_spec()) {
+      enforce_valid_utf8(spec.tensor_name(), prefix, ".node.device_configurations.sharding_spec.tensor_name");
+    }
+  }
+}
+
+static void check_utf8_graph(const GraphProto& graph, std::string_view prefix) {
+  enforce_valid_utf8(graph.name(), prefix, ".name");
+  enforce_valid_utf8(graph.doc_string(), prefix, ".doc_string");
+  for (const auto& node : graph.node()) {
+    check_utf8_node(node, prefix);
+  }
+  for (const auto& init : graph.initializer()) {
+    check_utf8_tensor(init, prefix);
+  }
+  for (const auto& sinit : graph.sparse_initializer()) {
+    check_utf8_tensor(sinit.values(), prefix);
+    check_utf8_tensor(sinit.indices(), prefix);
+  }
+  for (const auto& in : graph.input()) {
+    check_utf8_value_info(in, prefix);
+  }
+  for (const auto& out : graph.output()) {
+    check_utf8_value_info(out, prefix);
+  }
+  for (const auto& vi : graph.value_info()) {
+    check_utf8_value_info(vi, prefix);
+  }
+  for (const auto& ann : graph.quantization_annotation()) {
+    enforce_valid_utf8(ann.tensor_name(), prefix, ".quantization_annotation.tensor_name");
+    check_utf8_string_entries(ann.quant_parameter_tensor_names(), prefix);
+  }
+  check_utf8_string_entries(graph.metadata_props(), prefix);
+}
+
+static void check_utf8_strings(const ModelProto& model) {
+  enforce_valid_utf8(model.producer_name(), "model.producer_name");
+  enforce_valid_utf8(model.producer_version(), "model.producer_version");
+  enforce_valid_utf8(model.domain(), "model.domain");
+  enforce_valid_utf8(model.doc_string(), "model.doc_string");
+  for (const auto& opset : model.opset_import()) {
+    enforce_valid_utf8(opset.domain(), "model.opset_import.domain");
+  }
+  check_utf8_string_entries(model.metadata_props(), "model.metadata_props");
+  if (model.has_graph()) {
+    check_utf8_graph(model.graph(), "model.graph");
+  }
+  for (const auto& fn : model.functions()) {
+    enforce_valid_utf8(fn.name(), "model.functions.name");
+    enforce_valid_utf8(fn.domain(), "model.functions.domain");
+    enforce_valid_utf8(fn.overload(), "model.functions.overload");
+    enforce_valid_utf8(fn.doc_string(), "model.functions.doc_string");
+    for (const auto& in : fn.input()) {
+      enforce_valid_utf8(in, "model.functions.input");
+    }
+    for (const auto& out : fn.output()) {
+      enforce_valid_utf8(out, "model.functions.output");
+    }
+    for (const auto& attr : fn.attribute()) {
+      enforce_valid_utf8(attr, "model.functions.attribute");
+    }
+    for (const auto& attr : fn.attribute_proto()) {
+      check_utf8_attribute(attr, "model.functions.attribute_proto");
+    }
+    for (const auto& node : fn.node()) {
+      check_utf8_node(node, "model.functions");
+    }
+    for (const auto& opset : fn.opset_import()) {
+      enforce_valid_utf8(opset.domain(), "model.functions.opset_import.domain");
+    }
+    for (const auto& vi : fn.value_info()) {
+      check_utf8_value_info(vi, "model.functions.value_info");
+    }
+    check_utf8_string_entries(fn.metadata_props(), "model.functions.metadata_props");
+  }
+  for (const auto& ti : model.training_info()) {
+    if (ti.has_initialization()) {
+      check_utf8_graph(ti.initialization(), "model.training_info.initialization");
+    }
+    if (ti.has_algorithm()) {
+      check_utf8_graph(ti.algorithm(), "model.training_info.algorithm");
+    }
+    check_utf8_string_entries(ti.initialization_binding(), "model.training_info.initialization_binding");
+    check_utf8_string_entries(ti.update_binding(), "model.training_info.update_binding");
+  }
+  for (const auto& cfg : model.configuration()) {
+    enforce_valid_utf8(cfg.name(), "model.configuration.name");
+    for (const auto& dev : cfg.device()) {
+      enforce_valid_utf8(dev, "model.configuration.device");
+    }
+  }
+}
+
 static void check_model(const ModelProto& model, CheckerContext& ctx) {
+  check_utf8_strings(model);
   if (!model.ir_version()) {
-    fail_check("The model does not have an ir_version set properly.");
+    fail_check_with_code(error_code::kIrVersionMissing, "The model does not have an ir_version set properly.");
+  }
+  if (model.ir_version() < 0) {
+    fail_check_with_code(
+        error_code::kIrVersionInvalid,
+        "Your model ir_version ",
+        model.ir_version(),
+        " is invalid; ir_version must be a positive integer.");
   }
   if (model.ir_version() > IR_VERSION) {
-    fail_check("Your model ir_version ", model.ir_version(), " is higher than the checker's (", IR_VERSION, ").");
+    fail_check_with_code(
+        error_code::kIrVersionUnsupported,
+        "Your model ir_version ",
+        model.ir_version(),
+        " is higher than the checker's (",
+        IR_VERSION,
+        ").");
   }
   if (model.metadata_props_size() > 1) {
     std::unordered_set<std::string> keys;
     for (const StringStringEntryProto& entry : model.metadata_props()) {
       auto i = keys.insert(entry.key());
       if (!i.second) {
-        fail_check("Your model has duplicate keys in metadata_props.");
+        fail_check_with_code(
+            error_code::kMetadataPropsDuplicateKey, "Your model has duplicate keys in metadata_props.");
       }
     }
   }
@@ -1419,7 +2247,8 @@ static void check_model(const ModelProto& model, CheckerContext& ctx) {
   }
   if (model.ir_version() >= 3) {
     if (opset_imports.empty()) {
-      fail_check("model with IR version >= 3 must specify opset_import for ONNX");
+      fail_check_with_code(
+          error_code::kOpsetImportMissing, "model with IR version >= 3 must specify opset_import for ONNX");
     }
   } else {
     if (opset_imports.empty()) {
@@ -1442,19 +2271,24 @@ void check_model(
     const std::string& model_path,
     bool full_check,
     bool skip_opset_compatibility_check,
-    bool check_custom_domain) {
+    bool check_custom_domain,
+    bool check_external_data_files) {
   ModelProto model;
   LoadProtoFromPath(model_path, model);
 
   CheckerContext ctx;
-  std::string model_dir;
-  size_t pos = model_path.find_last_of("\\/");
-  if (pos != std::string::npos) {
-    model_dir = model_path.substr(0, pos + 1);
+  // Keep the effective model directory, including its Windows drive, for all
+  // relative model paths ("model.onnx", "./model.onnx", "sub/model.onnx").
+  // absolute() does not resolve symlinks or access the external data files.
+  std::error_code ec;
+  const auto absolute_model_path = std::filesystem::absolute(utf8_to_path(model_path), ec);
+  if (ec) {
+    fail_check("Unable to determine the model directory for ", model_path, ": ", ec.message());
   }
-  ctx.set_model_dir(model_dir);
+  ctx.set_model_dir(path_to_utf8(absolute_model_path.parent_path()));
   ctx.set_skip_opset_compatibility_check(skip_opset_compatibility_check);
   ctx.set_check_custom_domain(check_custom_domain);
+  ctx.set_check_external_data_files(check_external_data_files);
   check_model(model, ctx);
 
   if (full_check) {
@@ -1467,10 +2301,12 @@ void check_model(
     const ModelProto& model,
     bool full_check,
     bool skip_opset_compatibility_check,
-    bool check_custom_domain) {
+    bool check_custom_domain,
+    bool check_external_data_files) {
   CheckerContext ctx;
   ctx.set_skip_opset_compatibility_check(skip_opset_compatibility_check);
   ctx.set_check_custom_domain(check_custom_domain);
+  ctx.set_check_external_data_files(check_external_data_files);
   check_model(model, ctx);
   if (full_check) {
     ShapeInferenceOptions options{true, 1, false};
@@ -1479,6 +2315,22 @@ void check_model(
     ModelProto copy = model;
     ONNX_NAMESPACE::shape_inference::InferShapes(copy, ctx.get_schema_registry(), options);
   }
+}
+
+void check_model(
+    const std::string& model_path,
+    bool full_check,
+    bool skip_opset_compatibility_check,
+    bool check_custom_domain) {
+  check_model(model_path, full_check, skip_opset_compatibility_check, check_custom_domain, true);
+}
+
+void check_model(
+    const ModelProto& model,
+    bool full_check,
+    bool skip_opset_compatibility_check,
+    bool check_custom_domain) {
+  check_model(model, full_check, skip_opset_compatibility_check, check_custom_domain, true);
 }
 
 using ONNX_NAMESPACE::ScopedFd;
@@ -1518,7 +2370,11 @@ static std::filesystem::path verify_path_containment(
     base_str += std::filesystem::path::preferred_separator;
   }
   if (canonical_data.native().find(base_str) != 0 && canonical_data != canonical_base) { // NOSONAR
-    fail_check("Tensor ", tensor_name, " external data resolves outside model directory.");
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Tensor ",
+        tensor_name,
+        " external data resolves outside model directory.");
   }
   return canonical_data;
 }
@@ -1528,33 +2384,13 @@ std::filesystem::path resolve_external_data_location(
     const std::string& location,
     const std::string& tensor_name) {
   auto base_dir_path = utf8_to_path(base_dir);
-  auto file_path = utf8_to_path(location);
-  if (file_path.empty()) {
-    fail_check("Location of external TensorProto ( tensor name: ", tensor_name, ") should not be empty.");
-  }
-  if (file_path.is_absolute()) {
-    fail_check(
-        "Location of external TensorProto ( tensor name: ",
-        tensor_name,
-        ") should be a relative path, but it is an absolute path: ",
-        location);
-  }
-  auto relative_path = file_path.lexically_normal().make_preferred();
-  if (relative_path.native().find(std::filesystem::path("..").native()) != std::filesystem::path::string_type::npos) {
-    fail_check(
-        "Data of TensorProto ( tensor name: ",
-        tensor_name,
-        ") should be file inside '",
-        base_dir,
-        "', but '",
-        location,
-        "' points outside the directory.");
-  }
+  auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
   auto data_path = base_dir_path / relative_path;
   auto data_path_str = path_to_utf8(data_path);
   // Do not allow symlinks or directories.
   if (data_path.empty() || std::filesystem::is_symlink(data_path)) {
-    fail_check(
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
         "Data of TensorProto ( tensor name: ",
         tensor_name,
         ") should be stored in ",
@@ -1564,18 +2400,24 @@ std::filesystem::path resolve_external_data_location(
   // Verify canonical containment (catches parent-dir symlinks).
   if (data_path_str[0] != '#') {
     verify_path_containment(data_path, base_dir, tensor_name);
-  }
-  if (data_path_str[0] != '#' && !std::filesystem::is_regular_file(data_path)) {
-    fail_check(
-        "Data of TensorProto ( tensor name: ",
-        tensor_name,
-        ") should be stored in ",
-        data_path_str,
-        ", but it is not regular file.");
+    // One status call tells a missing file apart from a directory or other file type.
+    std::error_code ec;
+    const auto data_status = std::filesystem::status(data_path, ec);
+    if (!std::filesystem::is_regular_file(data_status)) {
+      fail_check_with_code(
+          data_status.type() == std::filesystem::file_type::not_found ? error_code::kExternalDataFileMissing
+                                                                      : error_code::kExternalDataLocationInvalid,
+          "Data of TensorProto ( tensor name: ",
+          tensor_name,
+          ") should be stored in ",
+          data_path_str,
+          ", but it is not regular file.");
+    }
   }
   // Do not allow hardlinks, as they can be used to read arbitrary files.
   if (data_path_str[0] != '#' && std::filesystem::hard_link_count(data_path) > 1) {
-    fail_check(
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
         "Data of TensorProto ( tensor name: ",
         tensor_name,
         ") should be stored in ",
@@ -1585,21 +2427,11 @@ std::filesystem::path resolve_external_data_location(
   return data_path;
 }
 
+// A location that is written must pass the same lexical checks as one that is
+// read, so that saving never produces a model that cannot be loaded.
 static std::filesystem::path
 validate_write_location(const std::string& base_dir, const std::string& location, const std::string& tensor_name) {
-  auto file_path = utf8_to_path(location);
-  if (file_path.empty() || file_path.is_absolute()) {
-    fail_check("External data location for tensor ", tensor_name, " is empty or absolute: ", location);
-  }
-  auto rel = file_path.lexically_normal().make_preferred();
-  if (rel == std::filesystem::path(".")) {
-    fail_check("External data location for tensor ", tensor_name, " is invalid: ", location);
-  }
-  if (rel.native().find(std::filesystem::path("..").native()) !=
-      std::filesystem::path::string_type::npos) { // NOSONAR — C++17, no contains
-    fail_check("External data location for tensor ", tensor_name, " contains '..': ", location);
-  }
-  return utf8_to_path(base_dir) / rel;
+  return utf8_to_path(base_dir) / check_external_data_location_syntax(base_dir, location, tensor_name);
 }
 
 #ifdef _WIN32
@@ -1719,6 +2551,8 @@ static int try_kernel_contained_open(
     }
   }
 #elif defined(ONNX_HAS_RESOLVE_BENEATH)
+  // POSIX open flags are int bitmasks.
+  // NOLINTBEGIN(bugprone-signed-bitwise)
   int flags = O_RESOLVE_BENEATH | O_CLOEXEC;
 #ifdef O_NOFOLLOW
   flags |= O_NOFOLLOW;
@@ -1728,6 +2562,7 @@ static int try_kernel_contained_open(
   } else {
     fd = openat(raw_dirfd, rel.c_str(), flags | O_CREAT | O_RDWR, 0600);
   }
+  // NOLINTEND(bugprone-signed-bitwise)
   if (fd < 0) {
     fail_check("Cannot open external data for tensor ", tensor_name);
   }
@@ -1757,6 +2592,8 @@ int64_t open_external_data(
 
   // Fallback: open() + O_NOFOLLOW + post-open inode verification.
   if (fd < 0) {
+    // POSIX open flags are int bitmasks.
+    // NOLINTBEGIN(bugprone-signed-bitwise)
     int flags = read_only ? O_RDONLY : (O_CREAT | O_RDWR);
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
@@ -1765,6 +2602,7 @@ int64_t open_external_data(
     flags |= O_NOFOLLOW;
 #endif
     fd = read_only ? open(data_path.c_str(), flags) : open(data_path.c_str(), flags, 0600);
+    // NOLINTEND(bugprone-signed-bitwise)
     if (fd == -1) {
       fail_check("Cannot open external data for tensor ", tensor_name);
     }
