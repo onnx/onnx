@@ -57,7 +57,7 @@ ONNX_API void convPoolShapeInference(
     return;
   }
 
-  auto input_shape = ctx.getInputType(input1Idx)->tensor_type().shape();
+  auto input_shape = ctx.getInputTypeOrFail(input1Idx).tensor_type().shape();
   if (input_shape.dim_size() < 3) {
     fail_shape_inference("Input tensor must have at least 3 dimensions");
   }
@@ -90,7 +90,7 @@ ONNX_API void convPoolShapeInference(
   } else if (require_kernel_shape) {
     fail_shape_inference("Attribute kernel_shape must be specified");
   } else {
-    auto second_input_shape = ctx.getInputType(input2Idx)->tensor_type().shape();
+    auto second_input_shape = ctx.getInputTypeOrFail(input2Idx).tensor_type().shape();
     for (int i = 2; i < second_input_shape.dim_size(); ++i) {
       if (!second_input_shape.dim(i).has_dim_value()) {
         return;
@@ -230,6 +230,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
     bool use_dilation,
     bool supports8bit = false) {
   return [=](OpSchema& schema) {
+    // Expand the pooling variant's parameters into its operator documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -273,6 +274,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
             "{kernelSpatialShape}",
             use_dilation ? "((kernel_spatial_shape[i] - 1) * dilations[i] + 1)" : "kernel_spatial_shape[i]"););
     schema.SetDoc(doc);
+    // Register the spatial controls shared by average and max pooling.
     schema.Attr("kernel_shape", "The size of the kernel along each axis.", AttributeProto::INTS);
     schema.Attr(
         "strides",
@@ -286,6 +288,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
         "Whether to use ceil or floor (default) to compute the output shape.",
         AttributeProto::INT,
         static_cast<int64_t>(0));
+    // Describe the common input and primary output contracts.
     schema.Input(
         0,
         "X",
@@ -317,6 +320,7 @@ static std::function<void(OpSchema&)> PoolOpSchemaGenerator(
         true,
         1,
         OpSchema::Differentiable);
+    // Select the variant's element types and attach pooling shape inference.
     schema.TypeConstraint(
         "T",
         GetSupportedDataTypesForPoolingOps(supports8bit),
@@ -405,7 +409,7 @@ static void maxUnpoolShapeInference(InferenceContext& ctx) {
   if (!hasInputShape(ctx, 0)) {
     return; // If first input does not have shape, we cannot infer much.
   }
-  auto input_shape = ctx.getInputType(0)->tensor_type().shape();
+  auto input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
   if (input_shape.dim_size() < 2) {
     fail_shape_inference("Input tensor X must have at least 2 dimensions.");
   }
@@ -460,7 +464,7 @@ static void maxUnpoolShapeInference(InferenceContext& ctx) {
   if (!hasInputShape(ctx, 1)) {
     return; // If indices input does not have shape, we cannot infer output shape.
   }
-  auto indices_shape = ctx.getInputType(1)->tensor_type().shape();
+  auto indices_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
   if (indices_shape.dim_size() < 2) {
     fail_shape_inference("Indices tensor I must have at least 2 dimensions.");
   }
@@ -738,6 +742,7 @@ ONNX_OPERATOR_SET_SCHEMA(MaxRoiPool, 22, OpSchema().FillUsing(RoiPoolOpSchemaGen
 
 static std::function<void(OpSchema&)> ConvOpSchemaGenerator(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the caller-provided filter description into the Conv documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -745,6 +750,7 @@ The convolution operator consumes an input tensor and {filter_desc}, and
 computes the output.)DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the data, filter, optional bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -808,6 +814,7 @@ computes the output.)DOC";
         true,
         1,
         OpSchema::Differentiable);
+    // Register the spatial attributes consumed by convolution shape inference.
     schema.TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain input and output types to float tensors.");
     schema.Attr(
         "kernel_shape",
@@ -1123,7 +1130,7 @@ ONNX_API void convTransposeShapeInference(InferenceContext& ctx) {
     }
   };
 
-  auto input_shape = ctx.getInputType(0)->tensor_type().shape();
+  auto input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
   if (input_shape.dim_size() < 3) {
     fail_shape_inference(
         "Input tensor must have at least 3 dimensions (N x C x D1...Dn). Got: ", input_shape.dim_size());
@@ -1131,7 +1138,7 @@ ONNX_API void convTransposeShapeInference(InferenceContext& ctx) {
   validate_input_channels_for_group(input_shape, group);
 
   // Weight tensor (input 1) must also have at least 3 dimensions (C x M/group x k1...kn).
-  auto weight_shape = ctx.getInputType(1)->tensor_type().shape();
+  auto weight_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
   if (weight_shape.dim_size() < 3) {
     fail_shape_inference(
         "Weight tensor must have at least 3 dimensions (C x M/group x k1...kn). Got: ", weight_shape.dim_size());
@@ -1289,6 +1296,7 @@ ONNX_API void convTransposeShapeInference(InferenceContext& ctx) {
 
 static std::function<void(OpSchema&)> ConvTransposeOpSchemaGenerator(const char* filter_desc) {
   return [=](OpSchema& schema) {
+    // Expand the filter description and output-shape equations into the operator documentation.
     std::string doc;
     POPULATE_OP_DOC_STR(
         doc = R"DOC(
@@ -1308,6 +1316,7 @@ output_shape can also be explicitly specified in which case pads values are auto
     )DOC";
         ReplaceAll(doc, "{filter_desc}", filter_desc););
     schema.SetDoc(doc);
+    // Describe the transposed-convolution data, filter, bias, and result tensors.
     schema.Input(
         0,
         "X",
@@ -1359,6 +1368,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         true,
         1,
         OpSchema::Differentiable);
+    // Constrain element types before registering the spatial and output-shape controls.
     schema.TypeConstraint("T", OpSchema::all_float_types_ir4(), "Constrain input and output types to float tensors.");
     schema.Attr(
         "kernel_shape",
@@ -1403,6 +1413,7 @@ output_shape can also be explicitly specified in which case pads values are auto
         "number of groups input channels and output channels are divided into.",
         AttributeProto::INT,
         static_cast<int64_t>(1));
+    // Delegate output dimensions to the shared transposed-convolution inference routine.
     schema.TypeAndShapeInferenceFunction([](InferenceContext& ctx) { convTransposeShapeInference(ctx); });
   };
 }
@@ -1508,7 +1519,7 @@ ONNX_API void globalPoolTypeShapeInference(InferenceContext& ctx) {
     return;
   }
 
-  auto input_shape = ctx.getInputType(0)->tensor_type().shape();
+  auto input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
   if (input_shape.dim_size() < 2) {
     return;
   }
@@ -1739,7 +1750,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           unifyInputDim(ctx, 3, 0, num_channels);
           unifyInputDim(ctx, 4, 0, num_channels);
 
-          if (ctx.getAttribute("training_mode") && static_cast<int>(ctx.getAttribute("training_mode")->i()) != 0) {
+          if (ctx.getAttribute("training_mode") && ctx.getAttribute("training_mode")->i() != 0) {
             if (ctx.getNumOutputs() != 3)
               fail_shape_inference("This number of op outputs should be 3 when Training_mode = True, but it is not.");
           } else {
@@ -1970,7 +1981,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             return;
           auto& input_shape = getInputShape(ctx, 0);
           int rank = static_cast<int>(input_shape.dim_size());
-          int axis = static_cast<int>(getAttribute(ctx, "axis", 1));
+          int64_t axis = getAttribute(ctx, "axis", 1);
           if (axis < 0) {
             axis += rank;
           }
@@ -1978,7 +1989,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             fail_shape_inference("Invalid value(", axis, ") for attribute 'axis'");
           }
           // TODO(ONNX): is the operation defined for input-rank < 2?
-          updateOutputShape(ctx, 0, {multiplyDims(input_shape, 0, axis), multiplyDims(input_shape, axis, rank)});
+          const auto axis_index = static_cast<int>(axis);
+          updateOutputShape(
+              ctx, 0, {multiplyDims(input_shape, 0, axis_index), multiplyDims(input_shape, axis_index, rank)});
         }));
 
 ONNX_OPERATOR_SET_SCHEMA(
@@ -2103,7 +2116,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             auto max_last_axis = *greatest_hit + 1;
 
             TensorShapeProto output_shape;
-            auto& input_shape = ctx.getInputType(0)->tensor_type().shape();
+            auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
             auto dim_size = input_shape.dim_size();
             if (dim_size == 1) {
               output_shape.add_dim()->set_dim_value(max_last_axis);
@@ -2185,7 +2198,7 @@ static void col2imShapeInference(InferenceContext& ctx) {
     unifyDim(n_input_dims, static_cast<int64_t>(strides.size()));
   }
 
-  auto input_shape = ctx.getInputType(0)->tensor_type().shape();
+  auto input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
   if (input_shape.dim_size() != 3) {
     fail_shape_inference("input must have rank 3.");
   }
@@ -2223,7 +2236,7 @@ static void col2imShapeInference(InferenceContext& ctx) {
 
   // Dimensions N and C are always present
   Dim N, C;
-  if (ctx.getInputType(0)->tensor_type().shape().dim(0).has_dim_value()) {
+  if (ctx.getInputTypeOrFail(0).tensor_type().shape().dim(0).has_dim_value()) {
     N = input_shape.dim(0); // Otherwise, N is unknown.
   }
   *final_image_shape->add_dim() = N;
@@ -2668,6 +2681,31 @@ ONNX_OPERATOR_SET_SCHEMA(
               return true;
             }));
 
+static void RMSNormalizationShapeInference(InferenceContext& ctx) {
+  // Y has the type of scale and the shape of X.
+  propagateElemTypeFromInputToOutput(ctx, 1, 0);
+  if (!hasNInputShapes(ctx, 1)) {
+    return;
+  }
+  propagateShapeFromInputToOutput(ctx, 0, 0);
+  const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
+  int64_t input_ndim = input_shape.dim_size();
+  int64_t axis = -1;
+  const auto* axis_proto = ctx.getAttribute("axis");
+  if (axis_proto) {
+    axis = axis_proto->i();
+  }
+  if (axis < 0) {
+    // Convert negative axis value to equivalent
+    // positive value.
+    axis += input_ndim;
+  }
+  if (axis < 0) {
+    fail_shape_inference(
+        "Unexpected axis value (", axis, ") rank of first input is ", input_ndim, " in ", ctx.getDisplayName(), ".");
+  }
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     RMSNormalization,
     23,
@@ -2702,34 +2740,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "V",
             {types::Float16, types::Float, types::Double, types::BFloat16},
             "Constrain output Y and scale type to float tensors.")
-        .TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
-          propagateShapeAndTypeFromFirstInput(ctx);
-          if (!hasNInputShapes(ctx, 1)) {
-            return;
-          }
-          auto& input_shape = ctx.getInputType(0)->tensor_type().shape();
-          int64_t input_ndim = input_shape.dim_size();
-          int64_t axis = -1;
-          auto axis_proto = ctx.getAttribute("axis");
-          if (axis_proto) {
-            axis = axis_proto->i();
-          }
-          if (axis < 0) {
-            // Convert negative axis value to equivalent
-            // positive value.
-            axis += input_ndim;
-          }
-          if (axis < 0) {
-            fail_shape_inference(
-                "Unexpected axis value (",
-                axis,
-                ") rank of first input is ",
-                input_ndim,
-                " in ",
-                ctx.getDisplayName(),
-                ".");
-          }
-        })
+        .TypeAndShapeInferenceFunction(RMSNormalizationShapeInference)
         .SetNodeDeterminism(OpSchema::NodeDeterminism::Deterministic)
         .SetContextDependentFunctionBodyBuilder([](const FunctionBodyBuildContext& ctx,
                                                    const OpSchema& schema,
@@ -2738,7 +2749,10 @@ ONNX_OPERATOR_SET_SCHEMA(
           auto tp = ctx.getInputType(0);
           if ((tp == nullptr) || (!tp->has_tensor_type()))
             return false;
-          int64_t T = tp->tensor_type().elem_type();
+          auto scale_type = ctx.getInputType(1);
+          if ((scale_type == nullptr) || (!scale_type->has_tensor_type()))
+            return false;
+          int64_t V = scale_type->tensor_type().elem_type();
 
           auto type_attr = ctx.getAttribute("stash_type");
           int64_t U = (type_attr != nullptr) ? type_attr->i()
@@ -2771,8 +2785,8 @@ ONNX_OPERATOR_SET_SCHEMA(
               .Add("MeanSquareEpsilon = Add (XSquaredMean, Epsilon)")
               .Add("RMS = Sqrt (MeanSquareEpsilon)")
               .Add("Normalized = Div (XU, RMS)")
-              .Add("NormalizedT = Cast (Normalized)", "to", T);
-          builder.Add("Y = Mul (NormalizedT, scale)");
+              .Add("NormalizedV = Cast (Normalized)", "to", V);
+          builder.Add("Y = Mul (NormalizedV, scale)");
 
           schema.BuildFunction(functionProto);
           return true;
@@ -2845,7 +2859,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             return;
           }
 
-          auto input_shape = ctx.getInputType(0)->tensor_type().shape();
+          auto input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
           if ((input_shape.dim_size() < 3) || (input_shape.dim_size() > 4)) {
             fail_shape_inference("Input tensor must have at least 3 and at most 4 dimensions");
           }

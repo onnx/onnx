@@ -27,9 +27,6 @@ static TensorProto ToTensor(double value, TensorProto_DataType elem_type) {
     case TensorProto_DataType::TensorProto_DataType_DOUBLE:
       t.add_double_data(value);
       break;
-    // case TensorProto_DataType::TensorProto_DataType_FLOAT16:
-    //   t.add_int32_data(onnxruntime::math::floatToHalf((float)value));
-    //   break;
     default:
       assert(false);
   }
@@ -260,6 +257,37 @@ TEST(FunctionAPITest, ExpandMissingTrailingOptionalOutput) {
     }
   }
 }
+
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(FunctionAPITest, ExpandRejectsOutOfRangeOpsetVersion) {
+  NodeProto node;
+  node.set_op_type("Identity");
+  node.add_input("a");
+  node.add_output("b");
+  FunctionProto function;
+  function.set_name("Identity");
+  function.add_input("x");
+  function.add_output("y");
+  auto* inner = function.add_node();
+  inner->set_op_type("Identity");
+  inner->add_input("x");
+  inner->add_output("y");
+  auto* opset = function.add_opset_import();
+  opset->set_domain(ONNX_DOMAIN);
+
+  opset->set_version(13);
+  GraphProto expanded;
+  FunctionExpandHelper(node, function, expanded);
+  EXPECT_EQ(expanded.node_size(), 1);
+
+  // 2**32 + 13 would read as opset 13 if narrowed to int.
+  for (const int64_t version : {(int64_t{1} << 32) + 13, int64_t{-1}}) {
+    opset->set_version(version);
+    GraphProto rejected;
+    EXPECT_THROW(FunctionExpandHelper(node, function, rejected), std::runtime_error) << version;
+  }
+}
+#endif
 
 TEST(FunctionAPITest, InlinePassthroughSubgraphOutputs) {
   for (const bool initializer_output : {false, true}) {
