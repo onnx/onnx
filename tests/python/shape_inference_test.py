@@ -6488,8 +6488,8 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_split_num_outputs_far_above_output_count(self) -> None:
         # The attribute must not size an allocation, only the declared outputs do.
-        # 2**40 chunks of 5 elements leave a negative last chunk, so no valid
-        # chunking exists and the split dimension stays unknown.
+        # Splitting 5 elements into 2**40 chunks leaves a negative last chunk,
+        # so no valid chunking exists and the split dimension stays unknown.
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5,))],
             [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
