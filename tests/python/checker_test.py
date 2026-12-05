@@ -2203,6 +2203,50 @@ class TestChecker:
         ):
             checker.check_model(model, full_check=True)
 
+    @pytest.mark.parametrize("relative_path", ["missing.onnx", "missing/model.onnx"])
+    def test_check_model_path_reports_missing_model(
+        self, tmp_path: Path, relative_path: str
+    ) -> None:
+        # A missing model is not missing external data: no external-data code.
+        path = tmp_path / relative_path
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(str(path))
+        assert "Unable to open proto file" in str(excinfo.value)
+        assert str(path) in str(excinfo.value)
+        assert excinfo.value.code is None
+
+    def test_check_model_path_rejects_directory(self, tmp_path: Path) -> None:
+        (tmp_path / "model.onnx").mkdir()
+        with pytest.raises(
+            checker.ValidationError,
+            match=r"Model path is not a regular file: model\.onnx",
+        ):
+            checker.check_model(str(tmp_path / "model.onnx"))
+
+    @pytest.mark.skipif(os.name == "nt", reason="Backslash is a separator on Windows")
+    def test_check_model_path_treats_backslash_as_filename_character(
+        self, tmp_path: Path
+    ) -> None:
+        requested_path = tmp_path / "directory\\model.onnx"
+        requested_path.write_bytes(b"not a protobuf model")
+
+        # A checker that splits POSIX paths on backslashes would open this
+        # different, valid model instead of the requested malformed file.
+        alternate_dir = tmp_path / "directory\\"
+        alternate_dir.mkdir()
+        node = helper.make_node("Relu", ["X"], ["Y"], name="test")
+        graph = helper.make_graph(
+            [node],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2])],
+        )
+        alternate_model = helper.make_model(graph, producer_name="test")
+        (alternate_dir / "model.onnx").write_bytes(alternate_model.SerializeToString())
+
+        with pytest.raises(checker.ValidationError, match="Unable to parse"):
+            checker.check_model(str(requested_path))
+
 
 _IDENTITY_MODEL = """
 <ir_version: 10, opset_import: ["" : 21]>
