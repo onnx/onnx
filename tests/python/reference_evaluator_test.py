@@ -4022,6 +4022,31 @@ class TestReferenceEvaluator:
         expected = np.array([0], dtype=np.int64)
         assert got1[0].tolist() == expected.tolist()
 
+    @pytest.mark.parametrize(
+        ("op_type", "opset", "shape", "axes", "expected_shape"),
+        [
+            ("Unsqueeze", 1, (2, 3), [1, 0], (1, 1, 2, 3)),
+            ("Unsqueeze", 11, (3,), [2, 0], (1, 3, 1)),
+            ("Unsqueeze", 11, (2, 3), [3, 0], (1, 2, 3, 1)),
+            ("Unsqueeze", 11, (2, 3), [-2, -1], (2, 3, 1, 1)),
+            ("Squeeze", 11, (1, 3, 1), [2, 0], (3,)),
+            ("Squeeze", 11, (1, 3, 1), [-3, 2], (3,)),
+        ],
+    )
+    def test_squeeze_unsqueeze_unsorted_axes(
+        self, op_type, opset, shape, axes, expected_shape
+    ):
+        # The order of the axes attribute must not change the result.
+        X = make_tensor_value_info("X", TensorProto.FLOAT, shape)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, None)
+        node = make_node(op_type, ["X"], ["Y"], axes=axes)
+        graph = make_graph([node], "g", [X], [Y])
+        onnx_model = make_model(graph, opset_imports=[make_opsetid("", opset)])
+        x = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+        got = ReferenceEvaluator(onnx_model).run(None, {"X": x})[0]
+        assert_array_equal(got, x.reshape(expected_shape))
+        assert got.shape == expected_shape
+
     def test_onnxrt_reduce_mean(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
