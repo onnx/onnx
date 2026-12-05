@@ -744,3 +744,136 @@ class TestInlinerAttributeDefaults:
         inlined = inliner.inline_local_functions(model)
         assert [node.op_type for node in inlined.graph.node] == ["Identity"]
         assert len(inlined.functions) == 0
+
+
+class TestInlinerAttributeDefaultsInKeptFunctions:
+    """A kept function that passes one of its attributes on to an inlined call."""
+
+    @staticmethod
+    def _model(a_decl: str, extra_functions: str = "", b_body: str = "") -> str:
+        b_body = (
+            b_body or "s = Constant <value_float: float = @alpha> ()\ny = Mul (x, s)"
+        )
+        return f"""
+            <ir_version: 9, opset_import: [ "" : 18, "local" : 1 ]>
+            agraph (float[3] X) => (float[3] Y) {{ Y = local.A (X) }}
+
+            <opset_import: [ "" : 18, "local" : 1 ], domain: "local">
+            A <{a_decl}> (x) => (y) {{ y = local.B <alpha: float = @a> (x) }}
+
+            <opset_import: [ "" : 18, "local" : 1 ], domain: "local">
+            B <alpha: float = 2.0> (x) => (y) {{ {b_body} }}
+            {extra_functions}
+        """
+
+    @staticmethod
+    def _run(model) -> np.ndarray:
+        # Inline the remaining calls into the main graph, where every reference is
+        # bound, so that the result can be evaluated without model-local functions.
+        x = np.array([-1.0, 0.5, 2.0], dtype=np.float32)
+        expanded = inliner.inline_local_functions(model)
+        return ReferenceEvaluator(expanded).run(None, {"X": x})[0]
+
+    def test_call_is_kept_when_callee_default_would_be_lost(self):
+        model = parser.parse_model(self._model("a"))
+        inlined = inliner.inline_selected_functions(model, [("local", "B")])
+
+        functions = {f.name: f for f in inlined.functions}
+        assert set(functions) == {"A", "B"}
+        assert [n.op_type for n in functions["A"].node] == ["B"]
+        checker.check_model(inlined)
+        np.testing.assert_allclose(self._run(inlined), self._run(model))
+
+    def test_call_is_inlined_when_kept_function_has_default(self):
+        model = parser.parse_model(self._model("a: float = 3.0"))
+        inlined = inliner.inline_selected_functions(model, [("local", "B")])
+
+        functions = {f.name: f for f in inlined.functions}
+        assert set(functions) == {"A"}
+        constant = functions["A"].node[0]
+        assert constant.op_type == "Constant"
+        assert constant.attribute[0].ref_attr_name == "a"
+        checker.check_model(inlined)
+        np.testing.assert_allclose(self._run(inlined), self._run(model))
+
+    def test_kept_callee_body_is_inlined(self):
+        # B is kept for the call in A, so the call to C in B's body must be inlined
+        # before C is removed.
+        c_function = """
+            <opset_import: [ "" : 18 ], domain: "local">
+            C <beta: float = 2.0> (x) => (y) {
+                s = Constant <value_float: float = @beta> ()
+                y = Mul (x, s)
+            }
+        """
+        model = parser.parse_model(
+            self._model(
+                "a",
+                extra_functions=c_function,
+                b_body="y = local.C <beta: float = @alpha> (x)",
+            )
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [("local", "B"), ("local", "C")]
+        )
+
+        functions = {f.name: f for f in inlined.functions}
+        assert set(functions) == {"A", "B"}
+        assert [n.op_type for n in functions["B"].node] == ["Constant", "Mul"]
+        checker.check_model(inlined)
+        np.testing.assert_allclose(self._run(inlined), self._run(model))
+
+    def test_schema_call_is_kept_when_schema_default_would_be_lost(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 9, opset_import: [ "" : 16, "local" : 1 ]>
+            agraph (float[3] X) => (float[3] Y) { Y = local.A (X) }
+
+            <opset_import: [ "" : 16 ], domain: "local">
+            A <a> (x) => (y) { y = LeakyRelu <alpha: float = @a> (x) }
+            """
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [("", "LeakyRelu")], inline_schema_functions=True
+        )
+
+        assert [n.op_type for n in inlined.functions[0].node] == ["LeakyRelu"]
+        checker.check_model(inlined)
+        np.testing.assert_allclose(self._run(inlined), self._run(model))
+
+
+class TestInlinerInvalidAttributeDefaults:
+    """A default that cannot replace a reference is ignored, as if there were none."""
+
+    def test_default_of_other_type_is_ignored(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 9, opset_import: [ "" : 18, "local" : 1 ]>
+            agraph (float[3] X) => (float[3] Y) { Y = local.F (X) }
+
+            <opset_import: [ "" : 18 ], domain: "local">
+            F <alpha: int = 2> (x) => (y) { y = LeakyRelu <alpha: float = @alpha> (x) }
+            """
+        )
+        inlined = inliner.inline_local_functions(model)
+
+        assert [n.op_type for n in inlined.graph.node] == ["LeakyRelu"]
+        assert len(inlined.graph.node[0].attribute) == 0
+
+    def test_default_without_value_is_ignored(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 9, opset_import: [ "" : 18, "local" : 1 ]>
+            agraph (int64[1] S) => (float[N] Y) { Y = local.F (S) }
+
+            <opset_import: [ "" : 18 ], domain: "local">
+            F <value> (s) => (y) { y = ConstantOfShape <value: tensor = @value> (s) }
+            """
+        )
+        function = model.functions[0]
+        del function.attribute[:]
+        function.attribute_proto.add(name="value", type=AttributeProto.TENSOR)
+        inlined = inliner.inline_local_functions(model)
+
+        assert [n.op_type for n in inlined.graph.node] == ["ConstantOfShape"]
+        assert len(inlined.graph.node[0].attribute) == 0
