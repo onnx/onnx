@@ -411,6 +411,7 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._make_matmul_test_all_dims_known(version, (3, 4, 2), (3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (5, 1, 4, 2), (1, 3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (4, 2), (3, 2, 3))
+        self._make_matmul_test_all_dims_known(version, (2, 0), (0, 3))
 
     def _make_matmul_test_allow_unknown(
         self, version, shape1: Any, shape2: Any, expected_out_shape: Any
