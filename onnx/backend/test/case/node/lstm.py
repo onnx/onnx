@@ -10,6 +10,7 @@ import numpy as np
 import onnx
 from onnx.backend.test.case.base import Base
 from onnx.backend.test.case.node import expect
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class LSTMHelper:
@@ -24,6 +25,9 @@ class LSTMHelper:
         P = "P"
         DIRECTION = "direction"
         LAYOUT = "layout"
+        ACTIVATIONS = "activations"
+        ACTIVATION_ALPHA = "activation_alpha"
+        ACTIVATION_BETA = "activation_beta"
         number_of_gates = 4
         number_of_peepholes = 3
 
@@ -79,15 +83,13 @@ class LSTMHelper:
         self.H_0 = h_0
         self.C_0 = c_0
         self.LAYOUT = layout
-
-    def f(self, x: np.ndarray) -> np.ndarray:
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
-
-    def h(self, x: np.ndarray) -> np.ndarray:
-        return np.tanh(x)
+        self._activations = get_rnn_activation_functions(
+            params.get(ACTIVATIONS),
+            params.get(ACTIVATION_ALPHA),
+            params.get(ACTIVATION_BETA),
+            3,
+            ["Sigmoid", "Tanh", "Tanh"] * self.num_directions,
+        )
 
     def _run_forward(
         self,
@@ -98,6 +100,9 @@ class LSTMHelper:
         P: np.ndarray,
         H_0: np.ndarray,
         C_0: np.ndarray,
+        f_act,
+        g_act,
+        h_act,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run a forward pass of the LSTM.
 
@@ -116,12 +121,12 @@ class LSTMHelper:
                 + np.add(*np.split(B, 2))
             )
             i, o, f, c = np.split(gates, 4, -1)
-            i = self.f(i + p_i * C_t)
-            f = self.f(f + p_f * C_t)
-            c = self.g(c)
+            i = f_act(i + p_i * C_t)
+            f = f_act(f + p_f * C_t)
+            c = g_act(c)
             C = f * C_t + i * c
-            o = self.f(o + p_o * C)
-            H = o * self.h(C)
+            o = f_act(o + p_o * C)
+            H = o * h_act(C)
             h_list.append(H)
             H_t = H
             C_t = C
@@ -133,6 +138,7 @@ class LSTMHelper:
 
     def step(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if self.direction == "forward":
+            f_act, g_act, h_act = self._activations[0]
             Y, Y_h, Y_c = self._run_forward(
                 self.X,
                 self.W[0],
@@ -141,12 +147,16 @@ class LSTMHelper:
                 self.P[0],
                 self.H_0[0],
                 self.C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
             # Add num_directions axis to outputs
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
             Y_c = np.expand_dims(Y_c, 0)
         elif self.direction == "reverse":
+            f_act, g_act, h_act = self._activations[0]
             Y, Y_h, Y_c = self._run_forward(
                 np.flip(self.X, axis=0),
                 self.W[0],
@@ -155,6 +165,9 @@ class LSTMHelper:
                 self.P[0],
                 self.H_0[0],
                 self.C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -162,6 +175,7 @@ class LSTMHelper:
             Y_c = np.expand_dims(Y_c, 0)
         else:
             assert self.direction == "bidirectional"
+            f_act, g_act, h_act = self._activations[0]
             Yf, Yf_h, Yf_c = self._run_forward(
                 self.X,
                 self.W[0],
@@ -170,7 +184,11 @@ class LSTMHelper:
                 self.P[0],
                 self.H_0[0],
                 self.C_0[0],
+                f_act,
+                g_act,
+                h_act,
             )
+            f_act, g_act, h_act = self._activations[1]
             Yb, Yb_h, Yb_c = self._run_forward(
                 np.flip(self.X, axis=0),
                 self.W[1],
@@ -179,6 +197,9 @@ class LSTMHelper:
                 self.P[1],
                 self.H_0[1],
                 self.C_0[1],
+                f_act,
+                g_act,
+                h_act,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -412,4 +433,43 @@ class LSTM(Base):
             inputs=[input, W, R],
             outputs=[Y_h.astype(np.float32), Y_c.astype(np.float32)],
             name="test_lstm_bidirectional",
+        )
+
+    @staticmethod
+    def export_activations() -> None:
+        """Test case for the activations attribute."""
+        # seq_length = 3, batch_size=1, input_size=2
+        input = np.array([[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]).astype(np.float32)
+
+        input_size = 2
+        hidden_size = 3
+        weight_scale = 0.1
+        number_of_gates = 4
+
+        node = onnx.helper.make_node(
+            "LSTM",
+            inputs=["X", "W", "R"],
+            outputs=["Y", "Y_h", "Y_c"],
+            hidden_size=hidden_size,
+            activations=["Sigmoid", "Relu", "Tanh"],
+        )
+
+        W = weight_scale * np.ones(
+            (1, number_of_gates * hidden_size, input_size)
+        ).astype(np.float32)
+        R = weight_scale * np.ones(
+            (1, number_of_gates * hidden_size, hidden_size)
+        ).astype(np.float32)
+
+        lstm = LSTMHelper(X=input, W=W, R=R, activations=["Sigmoid", "Relu", "Tanh"])
+        Y, Y_h, Y_c = lstm.step()
+        expect(
+            node,
+            inputs=[input, W, R],
+            outputs=[
+                Y.astype(np.float32),
+                Y_h.astype(np.float32),
+                Y_c.astype(np.float32),
+            ],
+            name="test_lstm_activations",
         )

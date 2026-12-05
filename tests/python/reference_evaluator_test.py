@@ -489,6 +489,416 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(Y_c, expected_c, rtol=rtol, atol=atol)
         np.testing.assert_allclose(Y_h, expected_h, rtol=rtol, atol=atol)
 
+    @staticmethod
+    def _rnn_activation_from_spec(name, alpha=None, beta=None):
+        """Activation function as defined by the RNN/GRU/LSTM specifications.
+
+        This is intentionally independent from the reference implementation
+        so that the tests below check the implementation against the spec.
+        """
+
+        def _sigmoid(x):
+            return 1 / (1 + np.exp(-x))
+
+        def _relu(x):
+            return np.maximum(x, 0)
+
+        def _affine(x):
+            a = 1.0 if alpha is None else alpha
+            b = 0.0 if beta is None else beta
+            return a * x + b
+
+        def _leaky_relu(x):
+            a = 0.01 if alpha is None else alpha
+            return np.where(x >= 0, x, a * x)
+
+        def _thresholded_relu(x):
+            a = 1.0 if alpha is None else alpha
+            return np.where(x >= a, x, 0)
+
+        def _scaled_tanh(x):
+            a = 1.0 if alpha is None else alpha
+            b = 1.0 if beta is None else beta
+            return a * np.tanh(b * x)
+
+        def _hard_sigmoid(x):
+            a = 0.2 if alpha is None else alpha
+            b = 0.5 if beta is None else beta
+            return np.clip(a * x + b, 0, 1)
+
+        def _elu(x):
+            a = 1.0 if alpha is None else alpha
+            return np.where(x >= 0, x, a * (np.exp(x) - 1))
+
+        def _softsign(x):
+            return x / (1 + np.abs(x))
+
+        def _softplus(x):
+            return np.logaddexp(0, x)
+
+        if name == "Sigmoid":
+            func = _sigmoid
+        elif name == "Tanh":
+            func = np.tanh
+        elif name == "Relu":
+            func = _relu
+        elif name == "Affine":
+            func = _affine
+        elif name == "LeakyRelu":
+            func = _leaky_relu
+        elif name == "ThresholdedRelu":
+            func = _thresholded_relu
+        elif name == "ScaledTanh":
+            func = _scaled_tanh
+        elif name == "HardSigmoid":
+            func = _hard_sigmoid
+        elif name == "Elu":
+            func = _elu
+        elif name == "Softsign":
+            func = _softsign
+        elif name == "Softplus":
+            func = _softplus
+        else:
+            raise RuntimeError(f"Unknown activation function {name!r}.")
+        return func
+
+    @staticmethod
+    def _run_rnn_like_node(node, feeds):
+        """Runs a single RNN, GRU or LSTM node with the reference evaluator."""
+        graph = make_graph(
+            [node],
+            "rnn_like",
+            [
+                make_tensor_value_info(name, TensorProto.FLOAT, list(arr.shape))
+                for name, arr in feeds.items()
+            ],
+            [
+                make_tensor_value_info(name, TensorProto.FLOAT, None)
+                for name in node.output
+            ],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        return ReferenceEvaluator(model).run(None, feeds)
+
+    @staticmethod
+    def _rnn_like_inputs(direction, num_gates, seed):
+        """Random inputs shared by the RNN, GRU and LSTM activation tests."""
+        rng = np.random.default_rng(seed)
+        sequence_length, batch_size, input_size, hidden_size = 3, 2, 3, 4
+        num_directions = 2 if direction == "bidirectional" else 1
+        x = rng.standard_normal((sequence_length, batch_size, input_size)).astype(
+            np.float32
+        )
+        w = (
+            rng.standard_normal(
+                (num_directions, num_gates * hidden_size, input_size)
+            ).astype(np.float32)
+            * 0.5
+        )
+        r = (
+            rng.standard_normal(
+                (num_directions, num_gates * hidden_size, hidden_size)
+            ).astype(np.float32)
+            * 0.5
+        )
+        b = (
+            rng.standard_normal((num_directions, 2 * num_gates * hidden_size)).astype(
+                np.float32
+            )
+            * 0.5
+        )
+        return x, w, r, b, hidden_size
+
+    @staticmethod
+    def _rnn_like_directional_inputs(direction, x):
+        """Returns the per-direction inputs, flipped for backward passes."""
+        if direction == "reverse":
+            return [np.flip(x, axis=0)]
+        if direction == "bidirectional":
+            return [x, np.flip(x, axis=0)]
+        return [x]
+
+    @staticmethod
+    def _rnn_activation_attrs(direction, hidden_size, activation_specs):
+        """Serialize explicit (name, alpha, beta) expectations without padding."""
+        attrs = {
+            "hidden_size": hidden_size,
+            "direction": direction,
+            "activations": [name for name, _, _ in activation_specs],
+        }
+        for key, index in (("activation_alpha", 1), ("activation_beta", 2)):
+            values = [
+                spec[index] for spec in activation_specs if spec[index] is not None
+            ]
+            if values:
+                attrs[key] = values
+        return attrs
+
+    @pytest.mark.parametrize(
+        "direction,activation_specs",
+        [
+            ("forward", [("HardSigmoid", None, None), ("Relu", None, None)]),
+            ("forward", [("LeakyRelu", 0.1, None), ("Elu", 2.0, None)]),
+            ("forward", [("Sigmoid", None, None), ("LeakyRelu", 0.3, None)]),
+            (
+                "bidirectional",
+                [
+                    ("Sigmoid", None, None),
+                    ("Tanh", None, None),
+                    ("HardSigmoid", 0.3, 0.6),
+                    ("Elu", None, None),
+                ],
+            ),
+            ("reverse", [("ScaledTanh", 2.0, 0.5), ("Softsign", None, None)]),
+            ("reverse", [("LeakyRelu", 0.1, None), ("Affine", 2.0, 0.5)]),
+        ],
+    )
+    def test_gru_activations(self, direction, activation_specs):
+        x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 3, 0)
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
+        node = make_node("GRU", ["X", "W", "R", "B"], ["Y", "Y_h"], **attrs)
+        Y, Y_h = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
+
+        batch_size = x.shape[1]
+
+        def run_forward(x_step, w_d, r_d, b_d, f, g):
+            [w_z, w_r, w_h] = np.split(w_d, 3)
+            [r_z, r_r, r_h] = np.split(r_d, 3)
+            [w_bz, w_br, w_bh, r_bz, r_br, r_bh] = np.split(b_d, 6)
+            h = np.zeros((batch_size, hidden_size), dtype=np.float64)
+            ys = []
+            for step in x_step.astype(np.float64):
+                z = f(step @ w_z.T + h @ r_z.T + w_bz + r_bz)
+                r_gate = f(step @ w_r.T + h @ r_r.T + w_br + r_br)
+                h_candidate = g(step @ w_h.T + (r_gate * h) @ r_h.T + w_bh + r_bh)
+                h = (1 - z) * h_candidate + z * h
+                ys.append(h)
+            return np.stack(ys, axis=0), h
+
+        num_directions = 2 if direction == "bidirectional" else 1
+        expected_y, expected_y_h = [], []
+        for d in range(num_directions):
+            f = self._rnn_activation_from_spec(
+                *activation_specs[d * 2],
+            )
+            g = self._rnn_activation_from_spec(
+                *activation_specs[d * 2 + 1],
+            )
+            x_d = self._rnn_like_directional_inputs(direction, x)[d]
+            y_d, h_d = run_forward(x_d, w[d], r[d], b[d], f, g)
+            if direction in ("reverse", "bidirectional") and d == num_directions - 1:
+                # The backward pass runs on the reversed sequence.
+                y_d = np.flip(y_d, axis=0)
+            expected_y.append(y_d)
+            expected_y_h.append(h_d)
+        np.testing.assert_allclose(
+            Y, np.stack(expected_y, axis=1), rtol=1e-5, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            Y_h, np.stack(expected_y_h, axis=0), rtol=1e-5, atol=1e-5
+        )
+
+    @pytest.mark.parametrize(
+        "direction,activation_specs",
+        [
+            (
+                "forward",
+                [("Sigmoid", None, None), ("Relu", None, None), ("Tanh", None, None)],
+            ),
+            (
+                "forward",
+                [
+                    ("HardSigmoid", 0.3, 0.6),
+                    ("ScaledTanh", 1.5, 0.7),
+                    ("Elu", 2.0, None),
+                ],
+            ),
+            (
+                "bidirectional",
+                [
+                    ("Relu", None, None),
+                    ("Sigmoid", None, None),
+                    ("Tanh", None, None),
+                    ("Tanh", None, None),
+                    ("Relu", None, None),
+                    ("Sigmoid", None, None),
+                ],
+            ),
+            (
+                "reverse",
+                [
+                    ("ThresholdedRelu", 1.0, None),
+                    ("LeakyRelu", 0.1, None),
+                    ("Softplus", None, None),
+                ],
+            ),
+        ],
+    )
+    def test_lstm_activations(self, direction, activation_specs):
+        x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 4, 1)
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
+        node = make_node("LSTM", ["X", "W", "R", "B"], ["Y", "Y_h", "Y_c"], **attrs)
+        Y, Y_h, Y_c = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
+
+        batch_size = x.shape[1]
+
+        def run_forward(x_step, w_d, r_d, b_d, f, g, h):
+            h_state = np.zeros((batch_size, hidden_size), dtype=np.float64)
+            c_state = np.zeros((batch_size, hidden_size), dtype=np.float64)
+            ys = []
+            for step in x_step.astype(np.float64):
+                gates = (
+                    step @ w_d.T
+                    + h_state @ r_d.T
+                    + (b_d[: 4 * hidden_size] + b_d[4 * hidden_size :])
+                )
+                i, o, f_gate, c = np.split(gates, 4, -1)
+                i = f(i)
+                f_gate = f(f_gate)
+                c = g(c)
+                c_state = f_gate * c_state + i * c
+                o = f(o)
+                h_state = o * h(c_state)
+                ys.append(h_state)
+            return np.stack(ys, axis=0), h_state, c_state
+
+        num_directions = 2 if direction == "bidirectional" else 1
+        expected_y, expected_y_h, expected_y_c = [], [], []
+        for d in range(num_directions):
+            f = self._rnn_activation_from_spec(
+                *activation_specs[d * 3],
+            )
+            g = self._rnn_activation_from_spec(
+                *activation_specs[d * 3 + 1],
+            )
+            h = self._rnn_activation_from_spec(
+                *activation_specs[d * 3 + 2],
+            )
+            x_d = self._rnn_like_directional_inputs(direction, x)[d]
+            y_d, h_d, c_d = run_forward(x_d, w[d], r[d], b[d], f, g, h)
+            if direction in ("reverse", "bidirectional") and d == num_directions - 1:
+                # The backward pass runs on the reversed sequence.
+                y_d = np.flip(y_d, axis=0)
+            expected_y.append(y_d)
+            expected_y_h.append(h_d)
+            expected_y_c.append(c_d)
+        np.testing.assert_allclose(
+            Y, np.stack(expected_y, axis=1), rtol=1e-5, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            Y_h, np.stack(expected_y_h, axis=0), rtol=1e-5, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            Y_c, np.stack(expected_y_c, axis=0), rtol=1e-5, atol=1e-5
+        )
+
+    @pytest.mark.parametrize(
+        "direction,activation_specs",
+        [
+            ("forward", [("Relu", None, None)]),
+            ("forward", [("Affine", 2.0, 1.0)]),
+            ("bidirectional", [("Relu", None, None), ("Tanh", None, None)]),
+            ("reverse", [("LeakyRelu", 0.2, None)]),
+        ],
+    )
+    def test_rnn_activations(self, direction, activation_specs):
+        x, w, r, b, hidden_size = self._rnn_like_inputs(direction, 1, 2)
+        attrs = self._rnn_activation_attrs(direction, hidden_size, activation_specs)
+        node = make_node("RNN", ["X", "W", "R", "B"], ["Y", "Y_h"], **attrs)
+        Y, Y_h = self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
+
+        batch_size = x.shape[1]
+
+        def run_forward(x_step, w_d, r_d, b_d, f):
+            h_state = np.zeros((batch_size, hidden_size), dtype=np.float64)
+            ys = []
+            for step in x_step.astype(np.float64):
+                h_state = f(
+                    step @ w_d.T
+                    + h_state @ r_d.T
+                    + b_d[:hidden_size]
+                    + b_d[hidden_size:]
+                )
+                ys.append(h_state)
+            return np.stack(ys, axis=0), h_state
+
+        num_directions = 2 if direction == "bidirectional" else 1
+        expected_y, expected_y_h = [], []
+        for d in range(num_directions):
+            f = self._rnn_activation_from_spec(
+                *activation_specs[d],
+            )
+            x_d = self._rnn_like_directional_inputs(direction, x)[d]
+            y_d, h_d = run_forward(x_d, w[d], r[d], b[d], f)
+            if direction in ("reverse", "bidirectional") and d == num_directions - 1:
+                # The backward pass runs on the reversed sequence.
+                y_d = np.flip(y_d, axis=0)
+            expected_y.append(y_d)
+            expected_y_h.append(h_d)
+        np.testing.assert_allclose(
+            Y, np.stack(expected_y, axis=1), rtol=1e-5, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            Y_h, np.stack(expected_y_h, axis=0), rtol=1e-5, atol=1e-5
+        )
+
+    @pytest.mark.parametrize(
+        "candidate,input_value,attributes,expected",
+        [
+            ("LeakyRelu", -1.0, {"activation_alpha": [0.3]}, -0.15),
+            ("LeakyRelu", -1.0, {}, -0.005),
+            ("ThresholdedRelu", 1.0, {}, 0.5),
+            ("ThresholdedRelu", 0.75, {"activation_alpha": [0.75]}, 0.375),
+            # Softplus(100) == 100 in float32: log1p(exp(100)) overflows to inf.
+            ("Softplus", 100.0, {}, 50.0),
+        ],
+    )
+    def test_gru_activation_parameters_and_threshold(
+        self, candidate, input_value, attributes, expected
+    ):
+        # The update gate is Sigmoid(0) = 0.5 and the initial state is zero.
+        # Only the candidate activation can consume the single alpha.
+        node = make_node(
+            "GRU",
+            ["X", "W", "R"],
+            ["Y", "Y_h"],
+            hidden_size=1,
+            activations=["Sigmoid", candidate],
+            **attributes,
+        )
+        feeds = {
+            "X": np.array([[[input_value]]], dtype=np.float32),
+            "W": np.array([[[0.0], [0.0], [1.0]]], dtype=np.float32),
+            "R": np.zeros((1, 3, 1), dtype=np.float32),
+        }
+        y, y_h = self._run_rnn_like_node(node, feeds)
+        np.testing.assert_allclose(y, [[[[expected]]]], atol=1e-7, rtol=0)
+        np.testing.assert_allclose(y_h, [[[expected]]], atol=1e-7, rtol=0)
+
+    def test_gru_unknown_activation(self):
+        x, w, r, b, hidden_size = self._rnn_like_inputs("forward", 3, 0)
+        node = make_node(
+            "GRU",
+            ["X", "W", "R", "B"],
+            ["Y", "Y_h"],
+            hidden_size=hidden_size,
+            activations=["NotAnActivation", "Tanh"],
+        )
+        with pytest.raises(RuntimeError, match="Unknown activation function"):
+            self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
+
+    def test_gru_activations_wrong_count(self):
+        x, w, r, b, hidden_size = self._rnn_like_inputs("forward", 3, 0)
+        node = make_node(
+            "GRU",
+            ["X", "W", "R", "B"],
+            ["Y", "Y_h"],
+            hidden_size=hidden_size,
+            activations=["Sigmoid"],
+        )
+        with pytest.raises(RuntimeError, match="activations"):
+            self._run_rnn_like_node(node, {"X": x, "W": w, "R": r, "B": b})
+
     @pytest.mark.parametrize(
         "np_dtype,tensor_dtype",
         [
