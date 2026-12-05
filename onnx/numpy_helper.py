@@ -590,8 +590,11 @@ def _map_key_type(key: Any) -> int:
     # dtype name, and it maps non-key objects onto dtypes that only fail later.
     if isinstance(key, (str, bytes)):
         return int(onnx.TensorProto.STRING)
-    # bool is a subclass of int but BOOL is not a valid key type.
-    if isinstance(key, bool) or not isinstance(key, (int, np.integer)):
+    # bool is a subclass of int and np.timedelta64 is a subclass of np.integer,
+    # but neither is a valid map key type.
+    if isinstance(key, (bool, np.timedelta64)) or not isinstance(
+        key, (int, np.integer)
+    ):
         raise TypeError(
             f"Unsupported map key type: {type(key).__name__} (key {key!r}). "
             "Map keys must be integers, str or bytes."

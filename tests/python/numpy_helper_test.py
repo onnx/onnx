@@ -135,7 +135,10 @@ class TestNumpyHelper:
         assert map_proto.key_type == onnx.TensorProto.INT64
         assert list(map_proto.keys) == [1, 2]
 
-    @pytest.mark.parametrize("key", [True, 1.5, None, (1, 2), np.float32(1)])
+    @pytest.mark.parametrize(
+        "key",
+        [True, 1.5, None, (1, 2), np.float32(1), np.timedelta64(1, "D")],
+    )
     def test_from_dict_invalid_key_types(self, key):
         with pytest.raises(TypeError):
             numpy_helper.from_dict({key: np.array([0.1])})
