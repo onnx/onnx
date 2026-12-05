@@ -2386,6 +2386,29 @@ class TestVersionConverter:
         assert converted_model.graph.initializer[0].data_type == TensorProto.INT64
         assert converted_model.opset_import[0].version == 5
 
+    def test_reshape_4_5_ir3(self) -> None:
+        """Test Reshape 4->5 conversion keeps legacy IR-3 models valid."""
+        nodes = [helper.make_node("Reshape", ["X"], ["Y"], shape=[2, 5])]
+        graph = helper.make_graph(
+            nodes,
+            "test_reshape_4_5_ir3",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (10,))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 5))],
+        )
+        model = helper.make_model(
+            graph,
+            ir_version=3,
+            opset_imports=[helper.make_operatorsetid("", 4)],
+        )
+        checker.check_model(model, full_check=True)
+        converted_model = onnx.version_converter.convert_version(model, 5)
+        checker.check_model(converted_model, full_check=True)
+        assert converted_model.ir_version == 3
+        assert converted_model.opset_import[0].version == 5
+        assert len(converted_model.graph.initializer) == 1
+        init_name = converted_model.graph.initializer[0].name
+        assert any(inp.name == init_name for inp in converted_model.graph.input)
+
     # Test Resize Adapter: 10 -> 11
     def test_resize_10_11_bounds_check(self) -> None:
         """Test Resize 10->11 conversion with proper bounds checking."""

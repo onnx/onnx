@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "onnx/checker.h"
@@ -76,6 +77,35 @@ void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const Cap
         for (const auto& subgraph : node->gs(attr)) {
           PropagateCapturedTensorTypes(subgraph, &scope);
         }
+      }
+    }
+  }
+}
+
+// IR <= 3 requires every initializer to also be declared as a graph input.
+// Register newly introduced top-level initializers (e.g., from Reshape_4_5)
+// as typed graph inputs so legacy IR models remain valid after conversion.
+void RegisterNewInitializersAsInputsForLegacyIR(const ModelProto& mp_in, ModelProto& mp_out) {
+  if (!mp_out.has_ir_version() || mp_out.ir_version() > 3) {
+    return;
+  }
+  std::unordered_set<std::string> existing_inputs;
+  for (const auto& input : mp_out.graph().input()) {
+    existing_inputs.insert(input.name());
+  }
+  std::unordered_set<std::string> original_initializers;
+  for (const auto& init : mp_in.graph().initializer()) {
+    original_initializers.insert(init.name());
+  }
+  for (const auto& init : mp_out.graph().initializer()) {
+    if (original_initializers.count(init.name()) == 0 && existing_inputs.insert(init.name()).second) {
+      auto* input = mp_out.mutable_graph()->add_input();
+      input->set_name(init.name());
+      auto* tensor_type = input->mutable_type()->mutable_tensor_type();
+      tensor_type->set_elem_type(init.data_type());
+      auto* shape = tensor_type->mutable_shape();
+      for (int64_t dim : init.dims()) {
+        shape->add_dim()->set_dim_value(dim);
       }
     }
   }
@@ -266,6 +296,7 @@ ModelProto DefaultVersionConverter::convert_version(
   debug("Finished conversion; returning model");
   ModelProto mp_out = PrepareOutput(mp_in);
   ExportModelProto(&mp_out, g);
+  RegisterNewInitializersAsInputsForLegacyIR(mp_in, mp_out);
   return mp_out;
 }
 
