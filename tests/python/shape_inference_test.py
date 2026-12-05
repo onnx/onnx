@@ -411,6 +411,7 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._make_matmul_test_all_dims_known(version, (3, 4, 2), (3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (5, 1, 4, 2), (1, 3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (4, 2), (3, 2, 3))
+        self._make_matmul_test_all_dims_known(version, (2, 0), (0, 3))
 
     def _make_matmul_test_allow_unknown(
         self, version, shape1: Any, shape2: Any, expected_out_shape: Any
@@ -1020,14 +1021,16 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize("version", all_versions_for("Reshape"))
-    def test_reshape_static_shape_allowzero(self, version) -> None:
+    # 2**32 is non-zero as int64 but would read as 0 if narrowed to int32.
+    @pytest.mark.parametrize("allowzero", [1, 2**32])
+    def test_reshape_static_shape_allowzero(self, version, allowzero) -> None:
         self.skipIf(version < 14, "allowzero is added from Version 14")
         graph = self._make_graph(
             [
                 ("x", TensorProto.UINT8, (1, 0, 0)),
                 ("shape", TensorProto.INT64, (3,)),
             ],
-            [make_node("Reshape", ["x", "shape"], ["y"], allowzero=1)],
+            [make_node("Reshape", ["x", "shape"], ["y"], allowzero=allowzero)],
             [],
             initializer=[make_tensor("shape", TensorProto.INT64, (3,), (0, 1, 1))],
         )
@@ -1390,6 +1393,22 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._assert_inferred(
             graph,
             [make_tensor_value_info("y", TensorProto.FLOAT, ("N", "C", "H", "W"))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("RMSNormalization"))
+    def test_rms_normalization_output_has_scale_type(self, version) -> None:
+        graph = self._make_graph(
+            [
+                ("X", TensorProto.FLOAT, (2, 3)),
+                ("scale", TensorProto.BFLOAT16, (3,)),
+            ],
+            [make_node("RMSNormalization", ["X", "scale"], ["y"])],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.BFLOAT16, (2, 3))],
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
@@ -3516,6 +3535,260 @@ class TestShapeInference(TestShapeInferenceHelper):
                     graph,
                     opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 25)],
                 )
+
+    @pytest.mark.parametrize("state_type", ["float", "float16", "bfloat16"])
+    @pytest.mark.parametrize("length", [0, 1, 4])
+    def test_linear_attention_trajectory(self, state_type, length) -> None:
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (bfloat16[2,{length},6] Q, bfloat16[2,{length},6] K,
+               bfloat16[2,{length},30] V, {state_type}[2,6,3,5] S)
+                => (Y, Next, States) {{
+                Y, Next, States = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, v_num_heads=6, update_rule="linear"
+                > (Q, K, V, S, , )
+            }}
+            """
+        )
+        dtype = {
+            "float": TensorProto.FLOAT,
+            "float16": TensorProto.FLOAT16,
+            "bfloat16": TensorProto.BFLOAT16,
+        }[state_type]
+        self._assert_inferred(
+            model,
+            [
+                make_tensor_value_info("Y", TensorProto.BFLOAT16, (2, length, 30)),
+                make_tensor_value_info("Next", dtype, (2, 6, 3, 5)),
+                make_tensor_value_info("States", dtype, (2, length, 6, 3, 5)),
+            ],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("LinearAttention"))
+    @pytest.mark.parametrize("past", ["absent", "known", "unknown", "unknown_shaped"])
+    def test_linear_attention_state_type_source(self, version, past) -> None:
+        trajectory = version >= 29
+        state_argument = (
+            "" if past == "absent" else ", S" if past == "known" else ", PS"
+        )
+        unknown_state = "PS = custom.Unknown(S)" if past.startswith("unknown") else ""
+        state_output = ", States" if trajectory else ""
+        graph_state_outputs = ", States, StatesCopy" if trajectory else ""
+        state_copy = "StatesCopy = Identity(States)" if trajectory else ""
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : {version}, "custom" : 1]>
+            g (float16[1,2,8] Q, float[1,2,4,4] S)
+                => (Y, Next, NextCopy{graph_state_outputs}) {{
+                {unknown_state}
+                Y, Next{state_output} = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, update_rule="linear"
+                > (Q, Q, Q{state_argument})
+                NextCopy = Identity(Next)
+                {state_copy}
+            }}
+            """
+        )
+        if past == "unknown_shaped":
+            model.graph.value_info.append(
+                make_tensor_value_info("PS", TensorProto.UNDEFINED, (1, 2, 4, 4))
+            )
+        inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+        types = {
+            value.name: value.type.tensor_type
+            for value in [*inferred.graph.output, *inferred.graph.value_info]
+        }
+        expected = {
+            "absent": TensorProto.FLOAT16,
+            "known": TensorProto.FLOAT,
+            "unknown": TensorProto.UNDEFINED,
+            "unknown_shaped": TensorProto.UNDEFINED,
+        }[past]
+        assert types["Y"].elem_type == TensorProto.FLOAT16
+        state_values = ["Next", "NextCopy"]
+        if trajectory:
+            state_values.extend(["States", "StatesCopy"])
+        for name in state_values:
+            assert types[name].elem_type == expected, name
+        assert [dim.dim_value for dim in types["Next"].shape.dim] == [1, 2, 4, 4]
+        if trajectory:
+            assert [dim.dim_value for dim in types["States"].shape.dim] == [
+                1,
+                2,
+                2,
+                4,
+                4,
+            ]
+
+    @pytest.mark.parametrize("past", [False, True])
+    def test_linear_attention_trajectory_symbolic(self, past) -> None:
+        state_input = ", float[B,2,Dk,Dv] S" if past else ""
+        state_argument = ", S" if past else ""
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float16[B,T,QPack] Q, float16[B,T,KPack] K,
+               float16[B,T,VPack] V{state_input}) => (Y, Next, States) {{
+                Y, Next, States = LinearAttention <
+                    q_num_heads=4, kv_num_heads=2, update_rule="linear"
+                > (Q, K, V{state_argument})
+            }}
+            """
+        )
+        dtype = TensorProto.FLOAT if past else TensorProto.FLOAT16
+        self._assert_inferred(
+            model,
+            [
+                make_tensor_value_info("Y", TensorProto.FLOAT16, ("B", "T", None)),
+                make_tensor_value_info(
+                    "Next",
+                    dtype,
+                    ("B", 2, "Dk" if past else None, "Dv" if past else None),
+                ),
+                make_tensor_value_info(
+                    "States",
+                    dtype,
+                    ("B", "T", 2, "Dk" if past else None, "Dv" if past else None),
+                ),
+            ],
+        )
+
+    def test_linear_attention_trajectory_without_input_shapes(self) -> None:
+        graph = self._make_graph(
+            [
+                ("Q", TensorProto.FLOAT16, None),
+                ("K", TensorProto.FLOAT16, None),
+                ("V", TensorProto.FLOAT16, None),
+            ],
+            [
+                make_node(
+                    "LinearAttention",
+                    ["Q", "K", "V"],
+                    ["Y", "Next", "States"],
+                    q_num_heads=2,
+                    kv_num_heads=2,
+                    v_num_heads=6,
+                    update_rule="linear",
+                )
+            ],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("Y", TensorProto.FLOAT16, (None, None, None)),
+                make_tensor_value_info(
+                    "Next", TensorProto.FLOAT16, (None, 6, None, None)
+                ),
+                make_tensor_value_info(
+                    "States", TensorProto.FLOAT16, (None, None, 6, None, None)
+                ),
+            ],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 29)],
+        )
+
+    @pytest.mark.parametrize("shape", [(2, 4, 6, 3), (2, 4, 2, 3, 5), (2, 3, 6, 3, 5)])
+    def test_linear_attention_trajectory_inconsistent_output(self, shape) -> None:
+        model = onnx.parser.parse_model(
+            """
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[2,4,6] Q, float[2,4,6] K, float[2,4,30] V) => (Y, Next, States) {
+                Y, Next, States = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, v_num_heads=6, update_rule="linear"
+                > (Q, K, V)
+            }
+            """
+        )
+        model.graph.output[2].CopyFrom(
+            make_tensor_value_info("States", TensorProto.FLOAT, shape)
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @pytest.mark.parametrize("heads", [32, 48, 128])
+    @pytest.mark.parametrize("length", [0, 1, 4])
+    def test_linear_attention_expanded_heads(self, heads, length) -> None:
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float16[2,{length},2048] Q, float16[2,{length},2048] K,
+               float16[2,{length},{heads * 128}] V, float[2,{heads},128,128] S,
+               float16[2,{length},{heads}] D, float16[2,{length},1] Beta)
+                => (Y, Next) {{
+                Y, Next = LinearAttention <
+                    q_num_heads=16, kv_num_heads=16, v_num_heads={heads}
+                > (Q, K, V, S, D, Beta)
+            }}
+            """
+        )
+        self._assert_inferred(
+            model,
+            [
+                make_tensor_value_info(
+                    "Y", TensorProto.FLOAT16, (2, length, heads * 128)
+                ),
+                make_tensor_value_info("Next", TensorProto.FLOAT, (2, heads, 128, 128)),
+            ],
+        )
+
+    def test_linear_attention_expanded_symbolic(self) -> None:
+        model = onnx.parser.parse_model(
+            """
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[B,T,Q] Q, float[B,T,K] K, float[B,T,V] V,
+               float[B,6,4,5] S) => (Y, Next) {
+                Y, Next = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, v_num_heads=6, update_rule="linear"
+                > (Q, K, V, S)
+            }
+            """
+        )
+        self._assert_inferred(
+            model,
+            [
+                make_tensor_value_info("Y", TensorProto.FLOAT, ("B", "T", 30)),
+                make_tensor_value_info("Next", TensorProto.FLOAT, ("B", 6, 4, 5)),
+            ],
+        )
+
+    @pytest.mark.parametrize(
+        (
+            "q_heads",
+            "v_heads",
+            "value_width",
+            "state_heads",
+            "decay_width",
+            "beta_width",
+        ),
+        [
+            (2, -1, 12, 4, 4, 4),
+            (2, 3, 12, 4, 4, 4),
+            (4, 4, 12, 4, 4, 4),
+            (2, 4, 11, 4, 4, 4),
+            (2, 4, 12, 2, 4, 4),
+            (2, 4, 12, 4, 2, 4),
+            (2, 4, 12, 4, 4, 2),
+        ],
+    )
+    def test_linear_attention_expanded_invalid(
+        self, q_heads, v_heads, value_width, state_heads, decay_width, beta_width
+    ) -> None:
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[1,3,{q_heads * 4}] Q, float[1,3,8] K,
+               float[1,3,{value_width}] V, float[1,{state_heads},4,3] S,
+               float[1,3,{decay_width}] D, float[1,3,{beta_width}] Beta)
+                => (Y, Next) {{
+                Y, Next = LinearAttention <
+                    q_num_heads={q_heads}, kv_num_heads=2, v_num_heads={v_heads}
+                > (Q, K, V, S, D, Beta)
+            }}
+            """
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
     def test_linear_attention_basic_mha(self) -> None:
         # update_rule="linear" with no optional inputs: baseline shape/dtype plumbing.
@@ -5696,14 +5969,16 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize("version", all_versions_for("Gemm"))
-    def test_gemm_transA(self, version: int) -> None:
+    # 2**32 is non-zero as int64 but would read as 0 if narrowed to int32.
+    @pytest.mark.parametrize("trans", [1, 2**32])
+    def test_gemm_transA(self, version: int, trans: int) -> None:
         graph = self._make_graph(
             [
                 ("x", TensorProto.FLOAT, (5, 7)),
                 ("y", TensorProto.FLOAT, (5, 11)),
                 ("z", TensorProto.FLOAT, None),
             ],
-            [make_node("Gemm", ["x", "y", "z"], ["out"], transA=1)],
+            [make_node("Gemm", ["x", "y", "z"], ["out"], transA=trans)],
             [],
         )
         self._assert_inferred(
@@ -5713,14 +5988,15 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize("version", all_versions_for("Gemm"))
-    def test_gemm_transB(self, version: int) -> None:
+    @pytest.mark.parametrize("trans", [1, 2**32])
+    def test_gemm_transB(self, version: int, trans: int) -> None:
         graph = self._make_graph(
             [
                 ("x", TensorProto.FLOAT, (7, 5)),
                 ("y", TensorProto.FLOAT, (11, 5)),
                 ("z", TensorProto.FLOAT, None),
             ],
-            [make_node("Gemm", ["x", "y", "z"], ["out"], transB=1)],
+            [make_node("Gemm", ["x", "y", "z"], ["out"], transB=trans)],
             [],
         )
         self._assert_inferred(
@@ -5744,6 +6020,29 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph,
             [make_tensor_value_info("out", TensorProto.FLOAT, (7, 11))],
             opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    # Gemm-6 uses C's shape as the output shape only when A or B has no shape
+    # and C is not broadcast.
+    @pytest.mark.parametrize(
+        ("broadcast", "expected"), [(0, (7, 11)), (1, None), (2**32, None)]
+    )
+    def test_gemm_6_broadcast_output_from_c(
+        self, broadcast: int, expected: tuple[int, ...] | None
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, None),
+                ("y", TensorProto.FLOAT, (5, 11)),
+                ("z", TensorProto.FLOAT, (7, 11)),
+            ],
+            [make_node("Gemm", ["x", "y", "z"], ["out"], broadcast=broadcast)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("out", TensorProto.FLOAT, expected)],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, 6)],
         )
 
     # Gemm makes the bias input optional starting with version 11.
@@ -6019,10 +6318,20 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError):
             self._inferred(graph)
 
-    def test_split_negative_axis(self) -> None:
+    # Opset 10 exercises Split-2 with the helper's two-input Reshape.
+    @pytest.mark.parametrize("version", [10, *all_versions_for("Split")])
+    def test_split_negative_axis(self, version: int) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (2, 4))],
-            [make_node("Split", ["x"], ["y", "z"], axis=-1, num_outputs=2)],
+            [
+                make_node(
+                    "Split",
+                    ["x"],
+                    ["y", "z"],
+                    axis=-1,
+                    **({"num_outputs": 2} if version >= 18 else {}),
+                )
+            ],
             [],
         )
         self._assert_inferred(
@@ -6031,14 +6340,26 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("y", TensorProto.FLOAT, (2, 2)),
                 make_tensor_value_info("z", TensorProto.FLOAT, (2, 2)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_split_with_split_attribute(self) -> None:
+    # Opset 10 exercises Split-2 with the helper's two-input Reshape.
+    @pytest.mark.parametrize("version", [10, *all_versions_for("Split")])
+    def test_split_with_explicit_split(self, version: int) -> None:
         graph = self._make_graph(
-            [("x", TensorProto.FLOAT, (2, 4)), ("split", TensorProto.INT64, (2,))],
-            [make_node("Split", ["x", "split"], ["y", "z"], axis=1)],
+            [("x", TensorProto.FLOAT, (2, 4))]
+            + ([("split", TensorProto.INT64, (2,))] if version >= 13 else []),
+            [
+                make_node("Split", ["x", "split"], ["y", "z"], axis=1)
+                if version >= 13
+                else make_node("Split", ["x"], ["y", "z"], axis=1, split=[3, 1])
+            ],
             [],
-            initializer=[make_tensor("split", TensorProto.INT64, (2,), (3, 1))],
+            initializer=(
+                [make_tensor("split", TensorProto.INT64, (2,), (3, 1))]
+                if version >= 13
+                else []
+            ),
         )
         self._assert_inferred(
             graph,
@@ -6046,17 +6367,26 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("y", TensorProto.FLOAT, (2, 3)),
                 make_tensor_value_info("z", TensorProto.FLOAT, (2, 1)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_split_with_split_attribute_unknown_split_dim(self) -> None:
+    # Opset 10 exercises Split-2 with the helper's two-input Reshape.
+    @pytest.mark.parametrize("version", [10, *all_versions_for("Split")])
+    def test_split_with_explicit_split_unknown_split_dim(self, version: int) -> None:
         graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, "a", "b"))]
+            + ([("split", TensorProto.INT64, (2,))] if version >= 13 else []),
             [
-                ("x", TensorProto.FLOAT, (2, "a", "b")),
-                ("split", TensorProto.INT64, (2,)),
+                make_node("Split", ["x", "split"], ["y", "z"], axis=1)
+                if version >= 13
+                else make_node("Split", ["x"], ["y", "z"], axis=1, split=[3, 1])
             ],
-            [make_node("Split", ["x", "split"], ["y", "z"], axis=1)],
             [],
-            initializer=[make_tensor("split", TensorProto.INT64, (2,), (3, 1))],
+            initializer=(
+                [make_tensor("split", TensorProto.INT64, (2,), (3, 1))]
+                if version >= 13
+                else []
+            ),
         )
         self._assert_inferred(
             graph,
@@ -6064,12 +6394,23 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("y", TensorProto.FLOAT, (2, None, "b")),
                 make_tensor_value_info("z", TensorProto.FLOAT, (2, None, "b")),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_split_from_GLU(self) -> None:
+    # Opset 10 exercises Split-2 with the helper's two-input Reshape.
+    @pytest.mark.parametrize("version", [10, *all_versions_for("Split")])
+    def test_split_from_GLU(self, version: int) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5, 6, 7))],
-            [make_node("Split", ["x"], ["y", "z"], axis=1, num_outputs=2)],
+            [
+                make_node(
+                    "Split",
+                    ["x"],
+                    ["y", "z"],
+                    axis=1,
+                    **({"num_outputs": 2} if version >= 18 else {}),
+                )
+            ],
             [],
         )
         self._assert_inferred(
@@ -6078,9 +6419,13 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("y", TensorProto.FLOAT, (5, 3, 7)),
                 make_tensor_value_info("z", TensorProto.FLOAT, (5, 3, 7)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_split_uneven_split_2d(self) -> None:
+    @pytest.mark.parametrize(
+        "version", [version for version in all_versions_for("Split") if version >= 18]
+    )
+    def test_split_uneven_split_2d(self, version: int) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (8, 2))],
             [make_node("Split", ["x"], ["y", "z", "a"], axis=0, num_outputs=3)],
@@ -6093,9 +6438,13 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("z", TensorProto.FLOAT, (3, 2)),
                 make_tensor_value_info("a", TensorProto.FLOAT, (2, 2)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_split_uneven_split_3d(self) -> None:
+    @pytest.mark.parametrize(
+        "version", [version for version in all_versions_for("Split") if version >= 18]
+    )
+    def test_split_uneven_split_3d(self, version: int) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (2, 7, 3))],
             [make_node("Split", ["x"], ["y", "z", "a"], axis=1, num_outputs=3)],
@@ -6108,6 +6457,7 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("z", TensorProto.FLOAT, (2, 3, 3)),
                 make_tensor_value_info("a", TensorProto.FLOAT, (2, 1, 3)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
     def test_split_num_outputs_lt_number_of_named_outputs(self) -> None:
@@ -6134,6 +6484,53 @@ class TestShapeInference(TestShapeInferenceHelper):
             [
                 make_tensor_value_info("y", TensorProto.FLOAT, (4,)),
                 make_tensor_value_info("z", TensorProto.FLOAT, (4,)),
+            ],
+        )
+
+    def test_split_num_outputs_far_above_output_count(self) -> None:
+        # The attribute must not size an allocation, only the declared outputs do.
+        # Splitting 5 elements into 2**40 chunks leaves a negative last chunk,
+        # so no valid chunking exists and the split dimension stays unknown.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (5,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_last_chunk_product_overflows(self) -> None:
+        # Chunks of 2 elements: 2 * 2**62 overflows int64. The last chunk would
+        # be -1, so no valid chunking exists; inference must not overflow.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2**63 - 1,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**62 + 1)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_empty_dimension(self) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (0,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (0,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (0,)),
             ],
         )
 
@@ -9264,6 +9661,34 @@ class TestShapeInference(TestShapeInferenceHelper):
                 {"pattern": "a.*"},
                 TensorProto.BOOL,
             ),
+            (
+                "EyeLike",
+                ONNX_DOMAIN,
+                9,
+                {"dtype": TensorProto.INT64},
+                TensorProto.INT64,
+            ),
+            (
+                "EyeLike",
+                ONNX_DOMAIN,
+                22,
+                {"dtype": TensorProto.INT64},
+                TensorProto.INT64,
+            ),
+            (
+                "Unique",
+                ONNX_DOMAIN,
+                11,
+                {},
+                TensorProto.UNDEFINED,
+            ),
+            (
+                "Unique",
+                ONNX_DOMAIN,
+                28,
+                {},
+                TensorProto.UNDEFINED,
+            ),
         ],
     )
     def test_input_of_unknown_type(
@@ -9304,6 +9729,94 @@ class TestShapeInference(TestShapeInferenceHelper):
             else TensorProto.UNDEFINED
         )
         assert elem_type == expected_elem_type
+
+    @pytest.mark.parametrize("version", [11, 28])
+    def test_unique_partial_inference_with_unknown_input_type(
+        self, version: int
+    ) -> None:
+        graph = make_graph(
+            [
+                make_node("Custom", ["x"], ["t"], domain="custom.domain"),
+                make_node(
+                    "Unique",
+                    ["t"],
+                    ["y", "indices", "inverse_indices", "counts"],
+                ),
+            ],
+            "unique_unknown_input",
+            [make_tensor_value_info("x", TensorProto.FLOAT, (2, 3))],
+            [],
+        )
+        model = make_model(
+            graph,
+            opset_imports=[
+                make_opsetid(ONNX_DOMAIN, version),
+                make_opsetid("custom.domain", 1),
+            ],
+        )
+
+        inferred = onnx.shape_inference.infer_shapes(model)
+
+        value_infos = {vi.name: vi for vi in inferred.graph.value_info}
+        assert len(value_infos["y"].type.tensor_type.shape.dim) == 1
+        for name in ("indices", "inverse_indices", "counts"):
+            tensor_type = value_infos[name].type.tensor_type
+            assert tensor_type.elem_type == TensorProto.INT64
+            assert len(tensor_type.shape.dim) == 1
+
+    @pytest.mark.parametrize("version", [1, 11, 13, 16, 21])
+    def test_loop_partial_inference_with_unknown_state_type(self, version: int) -> None:
+        body = make_graph(
+            [
+                make_node("Identity", ["cond_in"], ["cond_out"]),
+                make_node("Size", ["v_unknown_in"], ["v_unknown_out"]),
+                make_node("Identity", ["v_known_in"], ["v_known_out"]),
+            ],
+            "loop_body",
+            [
+                make_tensor_value_info("iter", TensorProto.INT64, ()),
+                make_tensor_value_info("cond_in", TensorProto.BOOL, ()),
+                make_empty_tensor_value_info("v_unknown_in"),
+                make_tensor_value_info("v_known_in", TensorProto.INT64, None),
+            ],
+            [
+                make_empty_tensor_value_info("cond_out"),
+                make_empty_tensor_value_info("v_unknown_out"),
+                make_empty_tensor_value_info("v_known_out"),
+            ],
+        )
+        graph = make_graph(
+            [
+                make_node("Custom", ["x"], ["u"], domain="custom.domain"),
+                make_node(
+                    "Loop",
+                    ["M", "cond", "u", "k"],
+                    ["u_out", "k_out"],
+                    body=body,
+                ),
+            ],
+            "loop_unknown_state",
+            [
+                make_tensor_value_info("x", TensorProto.FLOAT, (2,)),
+                make_tensor_value_info("M", TensorProto.INT64, ()),
+                make_tensor_value_info("cond", TensorProto.BOOL, ()),
+                make_tensor_value_info("k", TensorProto.INT64, (3,)),
+            ],
+            [],
+        )
+        model = make_model(
+            graph,
+            opset_imports=[
+                make_opsetid(ONNX_DOMAIN, version),
+                make_opsetid("custom.domain", 1),
+            ],
+        )
+
+        inferred = onnx.shape_inference.infer_shapes(model)
+
+        value_infos = {vi.name: vi for vi in inferred.graph.value_info}
+        assert value_infos["u_out"].type.tensor_type.elem_type == TensorProto.INT64
+        assert value_infos["k_out"].type.tensor_type.elem_type == TensorProto.INT64
 
     @pytest.mark.parametrize(
         (
@@ -11995,6 +12508,61 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError):
             self._inferred(graph)
 
+    # GeGLU shares GatedActivationShapeInference with SwiGLU, so the exhaustive
+    # symbolic/failure matrix above is not repeated here. These cover that GeGLU
+    # is wired to it and that the no-broadcast contract holds.
+    def test_geglu_equal_shapes(self) -> None:
+        graph = self._make_graph(
+            [
+                ("A", TensorProto.FLOAT, (2, 3, 8)),
+                ("B", TensorProto.FLOAT, (2, 3, 8)),
+            ],
+            [make_node("GeGLU", ["A", "B"], ["Y"], approximate="tanh")],
+            [],
+        )
+        self._assert_inferred(
+            graph, [make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 8))]
+        )
+
+    def test_geglu_symbolic_partial_merge(self) -> None:
+        graph = self._make_graph(
+            [
+                ("A", TensorProto.FLOAT, ("N", 3, "D")),
+                ("B", TensorProto.FLOAT, ("N", "C", 8)),
+            ],
+            [make_node("GeGLU", ["A", "B"], ["Y"])],
+            [],
+        )
+        self._assert_inferred(
+            graph, [make_tensor_value_info("Y", TensorProto.FLOAT, ("N", 3, 8))]
+        )
+
+    def test_geglu_broadcast_size1_fails(self) -> None:
+        graph = self._make_graph(
+            [
+                ("A", TensorProto.FLOAT, (2, 1, 8)),
+                ("B", TensorProto.FLOAT, (2, 3, 8)),
+            ],
+            [make_node("GeGLU", ["A", "B"], ["Y"])],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(graph)
+
+    def test_geglu_invalid_approximate_fails(self) -> None:
+        graph = self._make_graph(
+            [
+                ("A", TensorProto.FLOAT, (2, 3, 8)),
+                ("B", TensorProto.FLOAT, (2, 3, 8)),
+            ],
+            [make_node("GeGLU", ["A", "B"], ["Y"], approximate="sigmoid")],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="'approximate' must be"
+        ):
+            self._inferred(graph)
+
     def prepare_input_initializer_tensors(self, initializer_shape, input_shape):
         nodes = [make_node("Add", ["x", "y"], "z")]
         if initializer_shape is None:
@@ -12166,7 +12734,13 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph, [make_tensor_value_info("y", TensorProto.INT32, (3, 1, 5))]
         )
 
-    def test_batch_norm_train(self) -> None:
+    @pytest.mark.parametrize(
+        "version",
+        [v for v in all_versions_for("BatchNormalization") if v >= 14],
+    )
+    # 2**32 is non-zero as int64 but would read as 0 if narrowed to int32.
+    @pytest.mark.parametrize("training_mode", [1, 2**32])
+    def test_batch_norm_train(self, version: int, training_mode: int) -> None:
         graph = self._make_graph(
             [
                 ("x", TensorProto.FLOAT, (3, 4, 5, 6, 7)),
@@ -12180,7 +12754,7 @@ class TestShapeInference(TestShapeInferenceHelper):
                     "BatchNormalization",
                     ["x", "scale", "b", "input_mean", "input_var"],
                     ["out", "output_mean", "output_var"],
-                    training_mode=1,
+                    training_mode=training_mode,
                 )
             ],
             [],
@@ -12192,6 +12766,7 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("output_mean", TensorProto.FLOAT, (4,)),
                 make_tensor_value_info("output_var", TensorProto.FLOAT, (4,)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
     def test_batch_norm_train_dim_param(self) -> None:
@@ -15217,6 +15792,86 @@ class TestShapeInference(TestShapeInferenceHelper):
             match=r"For Model paths \(str or os.PathLike\), use infer_shapes_path\(\)\.",
         ):
             onnx.shape_inference.infer_shapes(Path("model.onnx"))
+
+    _OPSET_RANGE_MODEL = """
+        <ir_version: 8, opset_import: ["" : 18, "local" : 1]>
+        agraph (float[2, 3] X) => (Y, Z) {
+            Y = Identity(X)
+            Z = local.F(X)
+        }
+        <domain: "local", opset_import: ["" : 18]>
+        F (x) => (y) { y = Identity(x) }
+        """
+
+    # 2**32 + 18 reads as opset 18 if narrowed to int.
+    _OUT_OF_RANGE_OPSETS = (2**32 + 18, 2**31, 2**63 - 1, -1, -(2**63))
+
+    @staticmethod
+    def _infer_shapes_both_ways(
+        model: onnx.ModelProto, tmp_path: Path
+    ) -> onnx.ModelProto:
+        inferred = onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        onnx.shape_inference.infer_shapes_path(model_path)
+        assert onnx.load(model_path) == inferred
+        return inferred
+
+    def test_opset_version_in_range(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        inferred = self._infer_shapes_both_ways(model, tmp_path)
+        for output in inferred.graph.output:
+            assert output.type.tensor_type.elem_type == TensorProto.FLOAT
+            dims = [d.dim_value for d in output.type.tensor_type.shape.dim]
+            assert dims == [2, 3]
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_model_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_function_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.functions[0].opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_infer_function_output_types_opset_version_out_of_range(
+        self, version: int
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        function = model.functions[0]
+        function.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_function_output_types(
+                function, [helper.make_tensor_type_proto(TensorProto.FLOAT, [2, 3])], []
+            )
 
 
 class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
