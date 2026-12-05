@@ -3,9 +3,24 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+
+
+def _to_compute_dtype(a, b, c):
+    # Accumulate float16/bfloat16 in float32 to avoid intermediate overflow and
+    # rounding drift before scaling by alpha and adding beta * c.
+    if a.dtype in _LOW_PRECISION_FLOATS:
+        return (
+            a.astype(np.float32),
+            b.astype(np.float32),
+            None if c is None else c.astype(np.float32),
+        )
+    return a, b, c
 
 
 def _gemm00(a, b, c, alpha, beta):
@@ -48,6 +63,8 @@ class Gemm_6(OpRun):
         transB=None,
         broadcast=None,
     ):
+        orig_dtype = a.dtype
+        a, b, c = _to_compute_dtype(a, b, c)
         if broadcast == 0:
             if transA:
                 _meth = _gemm11 if transB else _gemm10
@@ -55,32 +72,36 @@ class Gemm_6(OpRun):
                 _meth = _gemm01 if transB else _gemm00
             res = _meth(a, b, None, alpha, beta)
             if c is None:
-                return (res.astype(a.dtype),)
+                return (res.astype(orig_dtype),)
             if c.shape != res.shape:
                 raise ValueError(
                     f"Unable to add shape {c.shape} to shape {res.shape} without broadcast."
                 )
             if beta != 0:
                 res = res + c * beta
-            return (res.astype(a.dtype),)
+            return (res.astype(orig_dtype),)
         if transA:
             _meth = _gemm11 if transB else _gemm10
         else:
             _meth = _gemm01 if transB else _gemm00
-        return (_meth(a, b, c, alpha, beta).astype(a.dtype),)
+        return (_meth(a, b, c, alpha, beta).astype(orig_dtype),)
 
 
 class Gemm_7(OpRun):
     def _run(self, a, b, c=None, alpha=None, beta=None, transA=None, transB=None):
+        orig_dtype = a.dtype
+        a, b, c = _to_compute_dtype(a, b, c)
         if transA:
             _meth = _gemm11 if transB else _gemm10
         else:
             _meth = _gemm01 if transB else _gemm00
-        return (_meth(a, b, c, alpha, beta).astype(a.dtype),)
+        return (_meth(a, b, c, alpha, beta).astype(orig_dtype),)
 
 
 class Gemm_29(OpRun):
     def _run(self, a, b, c=None, alpha=None, beta=None, transA=None, transB=None):
+        orig_dtype = a.dtype
+        a, b, c = _to_compute_dtype(a, b, c)
         if a.ndim < 1:
             raise ValueError(f"Gemm input A must have rank >= 1, got {a.ndim}.")
         if b.ndim != 2:
@@ -100,4 +121,4 @@ class Gemm_29(OpRun):
                 )
             if beta != 0:
                 result += c * beta
-        return (result.astype(a.dtype),)
+        return (result.astype(orig_dtype),)
