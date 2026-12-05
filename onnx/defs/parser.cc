@@ -540,7 +540,17 @@ Common::Status OnnxParser::ParseFunctionInputOutput(IdList& idlist, ValueInfoLis
       std::string* name = idlist.Add();
       ValueInfoProto* vi = nullptr;
 
+      bool has_type = false;
       if (NextIsType()) {
+        SavePos();
+        (void)ParseOptionalIdentifier();
+        const char after = NextChar();
+        RestorePos();
+        // A bare type keyword followed immediately by ',' or ')' is an untyped
+        // input/output name (e.g. `Fn (x) => (seq)`), not a `Type Name` pair.
+        has_type = (after != ',' && after != ')');
+      }
+      if (has_type) {
         vi = vilist.Add();
         PARSE(*(vi->mutable_type()));
       }
