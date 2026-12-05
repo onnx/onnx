@@ -1222,19 +1222,34 @@ ONNX_OPERATOR_SET_SCHEMA(
                     ctx.getNumOutputs(),
                     ")");
               }
-              // Only the outputs of the node are read below, so do not size the vector by `num_outputs`.
-              const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
-              if (split_dim_value % num_outputs == 0) { // tensor is evenly splittable
-                int64_t chunk_size = split_dim_value / num_outputs;
-                split.assign(num_node_outputs, chunk_size);
-              } else { // tensor needs to be split unevenly
-                int64_t chunk_size = (split_dim_value / num_outputs) + 1;
-                int64_t last_chunk_size =
-                    checkedSubtract(split_dim_value, checkedMultiply(chunk_size, num_outputs - 1));
-                split.assign(num_node_outputs, chunk_size);
-                if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
-                  split.back() = last_chunk_size;
+              // All chunks have ceil(dim / num_outputs) elements, except the last,
+              // which holds the remainder.
+              const int64_t chunk_size = (split_dim_value / num_outputs) + (split_dim_value % num_outputs != 0 ? 1 : 0);
+              // The last chunk is split_dim_value - chunk_size * (num_outputs - 1).
+              // Decide whether it is negative before forming the product, which
+              // overflows int64 for a huge 'num_outputs'. A negative dimension
+              // always leaves a negative last chunk.
+              const bool has_valid_chunking =
+                  split_dim_value >= 0 && (chunk_size == 0 || num_outputs - 1 <= split_dim_value / chunk_size);
+              if (!has_valid_chunking) {
+                // No valid chunking exists, but the node may sit in an If branch
+                // that is not taken at runtime (AffineGrid's function body splits
+                // a 4- or 5-element shape both ways). Leave the split dimension
+                // unknown instead of failing or reporting a negative size.
+                for (size_t i = 0; i < ctx.getNumOutputs(); i++) {
+                  *ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape() = shape;
+                  ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape()->mutable_dim(axis)->clear_dim_value();
                 }
+                return;
+              }
+              // Cannot overflow: the product is at most split_dim_value here.
+              const int64_t last_chunk_size = split_dim_value - (chunk_size * (num_outputs - 1));
+              // Only the node's outputs need a size. Sizing the vector by
+              // 'num_outputs' would let a large attribute value force a huge allocation.
+              const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
+              split.assign(num_node_outputs, chunk_size);
+              if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
+                split.back() = last_chunk_size;
               }
             } else {
               fail_shape_inference("Neither 'split' input nor 'num_outputs' attribute has been given");
