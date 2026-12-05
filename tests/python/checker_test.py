@@ -2215,9 +2215,6 @@ class TestChecker:
         assert str(path) in str(excinfo.value)
         assert excinfo.value.code is None
 
-    @pytest.mark.skipif(
-        os.name == "nt", reason="Windows reports directories differently"
-    )
     def test_check_model_path_rejects_directory(self, tmp_path: Path) -> None:
         (tmp_path / "model.onnx").mkdir()
         with pytest.raises(
