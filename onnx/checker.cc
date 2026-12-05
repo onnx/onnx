@@ -1667,6 +1667,12 @@ void check_model(
   if (ec) {
     fail_check("Unable to determine the model directory for ", model_path, ": ", ec.message());
   }
+  // Report a missing model, or one in a missing directory, as a model error
+  // rather than an external-data error. The open below still goes through the
+  // pinned directory context.
+  if (!std::filesystem::exists(absolute_model_path, ec)) {
+    fail_check("Unable to open proto file: ", model_path, ". Please check if it is a valid proto. ");
+  }
   ctx.set_model_dir(path_to_utf8(absolute_model_path.parent_path()));
   auto external_data_context = std::make_shared<ExternalDataContext>(ctx.get_model_dir());
   ctx.set_external_data_context(external_data_context);
