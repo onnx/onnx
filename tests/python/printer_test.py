@@ -300,3 +300,21 @@ class TestBasicFunctions:
         assert printer.to_text(reparsed) == text
         assert list(reparsed.input) == [io_name]
         assert list(reparsed.output) == [io_name]
+
+    def test_empty_string_tensor_and_strings_attribute_roundtrip(self) -> None:
+        node = helper.make_node(
+            "Constant",
+            [],
+            ["Y"],
+            value=helper.make_tensor("u", onnx.TensorProto.STRING, [0], []),
+        )
+        empty_strings_attr = node.attribute.add()
+        empty_strings_attr.name = "tags"
+        empty_strings_attr.type = onnx.AttributeProto.STRINGS
+        text = printer.to_text(node)
+        assert "string[0] u {}" in text
+        assert "tags: strings = []" in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.attribute[0].t.string_data) == []
+        assert list(reparsed.attribute[1].strings) == []
