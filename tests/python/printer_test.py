@@ -284,3 +284,19 @@ class TestBasicFunctions:
         reparsed = parser.parse_function(text)
         assert printer.to_text(reparsed) == text
         assert list(reparsed.attribute) == ["bad-attr"]
+
+    @pytest.mark.parametrize("io_name", ["seq", "float", "map", "optional"])
+    def test_function_type_keyword_io_name_roundtrip(self, io_name: str) -> None:
+        fn = helper.make_function(
+            "my.domain",
+            "MyFn",
+            [io_name],
+            [io_name],
+            [helper.make_node("Identity", [io_name], [io_name])],
+            [helper.make_opsetid("", 19)],
+        )
+        text = printer.to_text(fn)
+        reparsed = parser.parse_function(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.input) == [io_name]
+        assert list(reparsed.output) == [io_name]

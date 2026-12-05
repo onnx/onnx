@@ -704,7 +704,7 @@ class TestVersionConverter:
                 helper.make_tensor_value_info("X1", TensorProto.FLOAT, (5, 2)),
                 helper.make_tensor_value_info("X2", TensorProto.FLOAT, (5,)),
             ],
-            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (5,))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (5, 2))],
         )
         converted_model = self._converted(graph, helper.make_operatorsetid("", 5), 8)
         # Assert equality of graph and converted_model
@@ -1148,7 +1148,9 @@ class TestVersionConverter:
 
     # Test Concat Adapter: 3 -> 5
     def test_concat_3_5(self) -> None:
-        nodes = [helper.make_node("Concat", ["X1", "X2", "X3", "X4", "X5"], ["Y"])]
+        nodes = [
+            helper.make_node("Concat", ["X1", "X2", "X3", "X4", "X5"], ["Y"], axis=0)
+        ]
         graph = helper.make_graph(
             nodes,
             "test",
@@ -1220,9 +1222,9 @@ class TestVersionConverter:
             [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (5,))],
         )
         converted_model = self._converted(graph, helper.make_operatorsetid("", 4), 6)
-        # Assert equality of graph and converted_model
-        assert converted_model.graph.node[0].op_type == "Constant"
-        assert converted_model.graph.node[1].op_type == "Reshape"
+        assert converted_model.graph.node[0].op_type == "Reshape"
+        assert len(converted_model.graph.initializer) == 1
+        assert converted_model.graph.initializer[0].data_type == TensorProto.INT64
         assert converted_model.opset_import[0].version == 6
 
     # Test Sum Adapter: 7 -> 8
@@ -1630,34 +1632,55 @@ class TestVersionConverter:
     def test_constant_9_8(self) -> None:
         from_opset = 9
         to_opset = 8
-        data_type = TensorProto.UINT64
-
         output_shape = [2, 3, 4]
-        output_value = np.arange(24)
 
-        nodes = [
-            helper.make_node(
-                "Constant",
-                inputs=[],
-                outputs=["Y"],
-                value=helper.make_tensor("", data_type, output_shape, output_value),
-            )
-        ]
-
-        graph = helper.make_graph(
-            nodes,
+        float_graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant",
+                    inputs=[],
+                    outputs=["Y"],
+                    value=helper.make_tensor(
+                        "",
+                        TensorProto.FLOAT,
+                        output_shape,
+                        np.arange(24, dtype=np.float32),
+                    ),
+                )
+            ],
             "test_constant",
             [],
-            [onnx.helper.make_tensor_value_info("Y", data_type, output_shape)],
+            [onnx.helper.make_tensor_value_info("Y", TensorProto.FLOAT, output_shape)],
         )
-
         converted_model = self._converted(
-            graph, helper.make_operatorsetid("", from_opset), to_opset
+            float_graph, helper.make_operatorsetid("", from_opset), to_opset
         )
-
         assert converted_model.graph.node[0].op_type == "Constant"
-        assert converted_model.graph.output[0].type.tensor_type.elem_type == data_type
+        assert (
+            converted_model.graph.output[0].type.tensor_type.elem_type
+            == TensorProto.FLOAT
+        )
         assert converted_model.opset_import[0].version == to_opset
+
+        uint64_graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant",
+                    inputs=[],
+                    outputs=["Y"],
+                    value=helper.make_tensor(
+                        "", TensorProto.UINT64, output_shape, np.arange(24)
+                    ),
+                )
+            ],
+            "test_constant_uint64",
+            [],
+            [onnx.helper.make_tensor_value_info("Y", TensorProto.UINT64, output_shape)],
+        )
+        with pytest.raises(onnx.version_converter.ConvertError):
+            self._converted(
+                uint64_graph, helper.make_operatorsetid("", from_opset), to_opset
+            )
 
     # Test Flatten Adapter: 8 -> 9
     def test_flatten_8_9(self) -> None:
@@ -2358,10 +2381,33 @@ class TestVersionConverter:
             [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 5))],
         )
         converted_model = self._converted(graph, helper.make_operatorsetid("", 4), 5)
-        # Should have added a Constant node for the shape
-        assert converted_model.graph.node[0].op_type == "Constant"
-        assert converted_model.graph.node[1].op_type == "Reshape"
+        assert converted_model.graph.node[0].op_type == "Reshape"
+        assert len(converted_model.graph.initializer) == 1
+        assert converted_model.graph.initializer[0].data_type == TensorProto.INT64
         assert converted_model.opset_import[0].version == 5
+
+    def test_reshape_4_5_ir3(self) -> None:
+        """Test Reshape 4->5 conversion keeps legacy IR-3 models valid."""
+        nodes = [helper.make_node("Reshape", ["X"], ["Y"], shape=[2, 5])]
+        graph = helper.make_graph(
+            nodes,
+            "test_reshape_4_5_ir3",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (10,))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 5))],
+        )
+        model = helper.make_model(
+            graph,
+            ir_version=3,
+            opset_imports=[helper.make_operatorsetid("", 4)],
+        )
+        checker.check_model(model, full_check=True)
+        converted_model = onnx.version_converter.convert_version(model, 5)
+        checker.check_model(converted_model, full_check=True)
+        assert converted_model.ir_version == 3
+        assert converted_model.opset_import[0].version == 5
+        assert len(converted_model.graph.initializer) == 1
+        init_name = converted_model.graph.initializer[0].name
+        assert any(inp.name == init_name for inp in converted_model.graph.input)
 
     # Test Resize Adapter: 10 -> 11
     def test_resize_10_11_bounds_check(self) -> None:
@@ -4607,3 +4653,117 @@ class TestVersionConverter:
     def test_mod_float_fmod_0_28_27_fails(self, dtype: int) -> None:
         with pytest.raises(RuntimeError):
             self._mod_converted(dtype, 0, MOD_OPSET_28, MOD_OPSET_27)
+
+    @pytest.mark.parametrize("saturate", [0, 1])
+    def test_cast_and_castlike_19_18_strips_saturate(self, saturate: int) -> None:
+        cast_graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Cast", ["X"], ["Y"], to=TensorProto.FLOAT, saturate=saturate
+                )
+            ],
+            "cast_19_18",
+            [helper.make_tensor_value_info("X", TensorProto.INT64, [2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+        )
+        converted = self._converted(cast_graph, helper.make_operatorsetid("", 19), 18)
+        assert not any(
+            attr.name == "saturate" for attr in converted.graph.node[0].attribute
+        )
+
+        castlike_graph = helper.make_graph(
+            [helper.make_node("CastLike", ["X", "T"], ["Y"], saturate=saturate)],
+            "castlike_19_18",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT64, [2]),
+                helper.make_tensor_value_info("T", TensorProto.FLOAT, [2]),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+        )
+        converted_like = self._converted(
+            castlike_graph, helper.make_operatorsetid("", 19), 18
+        )
+        assert not any(
+            attr.name == "saturate" for attr in converted_like.graph.node[0].attribute
+        )
+
+    def test_cast_19_18_rejects_float8_to_attr(self) -> None:
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "Cast", ["X"], ["Y"], to=TensorProto.FLOAT8E4M3FN, saturate=1
+                )
+            ],
+            "cast_fp8",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT8E4M3FN, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 19), 18)
+
+    def test_quantize_linear_19_18_strips_saturate(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"], saturate=0)],
+            "ql_19_18",
+            [
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                helper.make_tensor_value_info("S", TensorProto.FLOAT, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        converted = self._converted(graph, helper.make_operatorsetid("", 19), 18)
+        assert not any(
+            attr.name == "saturate" for attr in converted.graph.node[0].attribute
+        )
+
+    @pytest.mark.parametrize("dtype", [TensorProto.FLOAT16, TensorProto.BFLOAT16])
+    def test_q_dq_19_18_rejects_float16_and_bfloat16(self, dtype: int) -> None:
+        ql_graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_19_18_fail",
+            [
+                helper.make_tensor_value_info("X", dtype, [2]),
+                helper.make_tensor_value_info("S", dtype, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(ql_graph, helper.make_operatorsetid("", 19), 18)
+
+        dql_graph = helper.make_graph(
+            [helper.make_node("DequantizeLinear", ["X", "S"], ["Y"])],
+            "dql_19_18_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.UINT8, [2]),
+                helper.make_tensor_value_info("S", dtype, []),
+            ],
+            [helper.make_tensor_value_info("Y", dtype, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(dql_graph, helper.make_operatorsetid("", 19), 18)
+
+    def test_quantize_linear_18_19_rejects_int32_x_with_float_scale(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_18_19_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT32, [2]),
+                helper.make_tensor_value_info("S", TensorProto.FLOAT, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 18), 19)
+
+    def test_quantize_linear_19_18_rejects_int32_scale(self) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("QuantizeLinear", ["X", "S"], ["Y"])],
+            "ql_19_18_int32_scale_fail",
+            [
+                helper.make_tensor_value_info("X", TensorProto.INT32, [2]),
+                helper.make_tensor_value_info("S", TensorProto.INT32, []),
+            ],
+            [helper.make_tensor_value_info("Y", TensorProto.UINT8, [2])],
+        )
+        with pytest.raises(RuntimeError):
+            self._converted(graph, helper.make_operatorsetid("", 19), 18)
