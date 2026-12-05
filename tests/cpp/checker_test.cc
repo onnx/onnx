@@ -13,6 +13,7 @@
 
 #include "gtest/gtest.h"
 #include "onnx/checker.h"
+#include "onnx/common/external_data.h"
 #include "onnx/common/path.h"
 #include "onnx/common/scoped_resource.h"
 
@@ -212,6 +213,21 @@ TEST(CHECKER, OpenExternalDataTest) {
       ONNX_NAMESPACE::checker::open_external_data(
           dir_utf8, "../\xe3\x83\x86\xe3\x83\xb3\xe3\x82\xbd\xe3\x83\xab.bin", "t", true),
       ONNX_NAMESPACE::checker::ValidationError);
+  // ':' names an NTFS alternate data stream or a drive on Windows; it is rejected
+  // everywhere, before a write could create the file.
+  fs::create_directories(dir / "sub");
+  for (const char* location : {"w.bin:stream", "C:w.bin", "sub/a:b"}) {
+    for (bool read_only : {true, false}) {
+      try {
+        ONNX_NAMESPACE::checker::open_external_data(dir_utf8, location, "t", read_only);
+        ADD_FAILURE() << "Expected ValidationError for location " << location;
+      } catch (const ONNX_NAMESPACE::checker::ValidationError& error) {
+        EXPECT_EQ(error.code(), ONNX_NAMESPACE::checker::error_code::kExternalDataLocationInvalid) << location;
+      }
+    }
+  }
+  EXPECT_FALSE(fs::exists(dir / "w.bin"));
+  EXPECT_TRUE(fs::is_empty(dir / "sub"));
 
 #ifndef _WIN32
   // Symlink to outside directory
@@ -230,6 +246,89 @@ TEST(CHECKER, OpenExternalDataTest) {
 #endif
 
   fs::remove_all(dir);
+#endif
+}
+
+TEST(CHECKER, ExternalDataContextPinsBaseDirectoryIdentity) {
+#ifndef ONNX_NO_EXCEPTIONS
+  fs::path base = fs::temp_directory_path() / "onnx_external_data_authority_test";
+  fs::path original = fs::temp_directory_path() / "onnx_external_data_authority_original";
+  fs::remove_all(base);
+  fs::remove_all(original);
+  fs::create_directories(base);
+  {
+    std::ofstream ofs(base / "data.bin", std::ios::binary);
+    ofs << "original";
+  }
+  {
+    std::ofstream ofs(base / "model.onnx", std::ios::binary);
+    ofs << "main";
+  }
+
+  {
+    ONNX_NAMESPACE::checker::ExternalDataContext context(path_to_utf8(base));
+
+    // Replace the pathname after authorization. Later reads, metadata checks,
+    // and creations must stay attached to the originally opened directory.
+    fs::rename(base, original);
+    fs::create_directories(base);
+    {
+      std::ofstream ofs(base / "data.bin", std::ios::binary);
+      ofs << "replacement";
+    }
+    {
+      std::ofstream ofs(base / "model.onnx", std::ios::binary);
+      ofs << "evil";
+    }
+
+    EXPECT_EQ(context.file_size("data.bin", "t"), 8U);
+    const auto raw = context.open("data.bin", "t", true);
+    ASSERT_GE(raw, 0);
+    {
+      ScopedFd fd(static_cast<int>(raw));
+      char buf[8];
+#ifdef _WIN32
+      EXPECT_EQ(_read(fd.get(), buf, 8), 8);
+#else
+      EXPECT_EQ(read(fd.get(), buf, 8), 8);
+#endif
+      EXPECT_EQ(std::string(buf, 8), "original");
+    }
+
+    const auto created_raw = context.open("created.bin", "t", false);
+    ASSERT_GE(created_raw, 0);
+    ScopedFd created_fd(static_cast<int>(created_raw));
+    EXPECT_TRUE(fs::exists(original / "created.bin"));
+    EXPECT_FALSE(fs::exists(base / "created.bin"));
+
+
+  }
+
+  fs::remove_all(base);
+  fs::remove_all(original);
+#endif
+}
+
+TEST(CHECKER, ExternalDataContextRejectsParentSymlink) {
+#if !defined(ONNX_NO_EXCEPTIONS) && !defined(_WIN32)
+  fs::path base = fs::temp_directory_path() / "onnx_external_data_parent_test";
+  fs::path outside = fs::temp_directory_path() / "onnx_external_data_parent_outside";
+  fs::remove_all(base);
+  fs::remove_all(outside);
+  fs::create_directories(base);
+  fs::create_directories(outside);
+  {
+    std::ofstream ofs(outside / "data.bin", std::ios::binary);
+    ofs << "outside";
+  }
+  fs::create_directory_symlink(outside, base / "nested");
+
+  ONNX_NAMESPACE::checker::ExternalDataContext context(path_to_utf8(base));
+  EXPECT_THROW(context.open("nested/data.bin", "t", true), ONNX_NAMESPACE::checker::ValidationError);
+  EXPECT_THROW(context.file_size("nested/data.bin", "t"), ONNX_NAMESPACE::checker::ValidationError);
+
+  fs::remove_all(base);
+  fs::remove_all(outside);
 #endif
 }
 
