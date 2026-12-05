@@ -229,6 +229,8 @@ using NtCreateFileFn = NTSTATUS(NTAPI*)(
     PVOID,
     ULONG);
 using RtlNtStatusToDosErrorFn = ULONG(NTAPI*)(NTSTATUS);
+// STATUS_FILE_IS_A_DIRECTORY; ntstatus.h conflicts with windows.h.
+constexpr NTSTATUS kStatusFileIsADirectory = static_cast<NTSTATUS>(0xC00000BAL);
 
 static NtCreateFileFn get_nt_create_file() {
   static const auto nt_create_file =
@@ -245,6 +247,41 @@ static ULONG nt_status_to_dos_error(NTSTATUS status) {
   return convert == nullptr ? ERROR_GEN_FAILURE : convert(status);
 }
 
+// Opens one path component relative to root. Returns the NTSTATUS and leaves
+// error reporting to the caller.
+static NTSTATUS nt_open_relative(
+    HANDLE root,
+    const std::wstring& name,
+    ACCESS_MASK access,
+    ULONG disposition,
+    ULONG options,
+    ULONG share_access,
+    HANDLE* handle) {
+  UNICODE_STRING unicode_name{};
+  unicode_name.Buffer = const_cast<PWSTR>(name.data());
+  unicode_name.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  unicode_name.MaximumLength = unicode_name.Length;
+  OBJECT_ATTRIBUTES attributes{};
+  attributes.Length = sizeof(attributes);
+  attributes.RootDirectory = root;
+  attributes.ObjectName = &unicode_name;
+  attributes.Attributes = OBJ_CASE_INSENSITIVE;
+  IO_STATUS_BLOCK io_status{};
+  *handle = INVALID_HANDLE_VALUE;
+  return get_nt_create_file()(
+      handle,
+      access,
+      &attributes,
+      &io_status,
+      nullptr,
+      FILE_ATTRIBUTE_NORMAL,
+      share_access,
+      disposition,
+      options,
+      nullptr,
+      0);
+}
+
 static HANDLE open_windows_component(
     HANDLE root,
     const std::filesystem::path& component,
@@ -257,29 +294,8 @@ static HANDLE open_windows_component(
   if (name.size() > std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) {
     fail_check("External data path component is too long for tensor ", tensor_name, ".");
   }
-  UNICODE_STRING unicode_name{};
-  unicode_name.Buffer = const_cast<PWSTR>(name.data());
-  unicode_name.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
-  unicode_name.MaximumLength = unicode_name.Length;
-  OBJECT_ATTRIBUTES attributes{};
-  attributes.Length = sizeof(attributes);
-  attributes.RootDirectory = root;
-  attributes.ObjectName = &unicode_name;
-  attributes.Attributes = OBJ_CASE_INSENSITIVE;
-  IO_STATUS_BLOCK io_status{};
   HANDLE handle = INVALID_HANDLE_VALUE;
-  const NTSTATUS status = get_nt_create_file()(
-      &handle,
-      access,
-      &attributes,
-      &io_status,
-      nullptr,
-      FILE_ATTRIBUTE_NORMAL,
-      share_access,
-      disposition,
-      options,
-      nullptr,
-      0);
+  const NTSTATUS status = nt_open_relative(root, name, access, disposition, options, share_access, &handle);
   if (status < 0 || handle == INVALID_HANDLE_VALUE) {
     const ULONG error = nt_status_to_dos_error(status);
     fail_check_with_code(
@@ -314,6 +330,20 @@ validate_windows_handle(HANDLE handle, const std::string& tensor_name, bool expe
         " external data path has an unexpected file type.");
   }
   return info;
+}
+
+// The main model is opened through links. A reparse attribute that remains on
+// the opened file belongs to a reparse point that the file system resolves
+// transparently, such as a cloud-file placeholder or a deduplicated file, so it
+// is accepted here, unlike for external data.
+static void validate_windows_model_handle(HANDLE handle, const std::string& location) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(handle, &info)) {
+    fail_check("Cannot query model file information: ", location);
+  }
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || GetFileType(handle) != FILE_TYPE_DISK) {
+    fail_check("Model path is not a regular file: ", location);
+  }
 }
 
 static HANDLE open_windows_leaf(
@@ -549,19 +579,39 @@ int64_t ExternalDataContext::open_model_file_impl(const std::string& location, M
   const auto filename = model_filename(location);
   const bool read_only = mode == ModelFileOpenMode::kRead;
 #ifdef _WIN32
+  // The caller's main model may be a symlink; sidecars remain relative to the
+  // supplied directory. External data itself never follows links.
+  const auto& name = filename.native();
+  if (name.size() > std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) {
+    fail_check("Model filename is too long: ", location);
+  }
   const ULONG disposition = mode == ModelFileOpenMode::kCreateNew ? FILE_CREATE : FILE_OPEN;
+  HANDLE raw_handle = INVALID_HANDLE_VALUE;
   // Handle validation needs metadata access even for write-only model streams.
-  HANDLE handle = open_windows_component(
+  const NTSTATUS status = nt_open_relative(
       impl_->base_handle,
-      filename,
+      name,
       (read_only ? GENERIC_READ : GENERIC_WRITE) | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
       disposition,
       FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
           (mode == ModelFileOpenMode::kCreateNew ? FILE_OPEN_REPARSE_POINT : 0),
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-      "model");
-  ScopedHandle guard(handle);
-  validate_windows_handle(handle, "model", false);
+      &raw_handle);
+  if (status < 0 || raw_handle == INVALID_HANDLE_VALUE) {
+    if (status == kStatusFileIsADirectory) {
+      fail_check("Model path is not a regular file: ", location);
+    }
+    const ULONG error = nt_status_to_dos_error(status);
+    // Keep the missing-file code: callers use it to tell a missing model from
+    // other open failures. check_model(path) reports a missing model itself.
+    fail_check_with_code(
+        error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? error_code::kExternalDataFileMissing
+                                                                       : error_code::kExternalDataLocationInvalid,
+        "Cannot open model file: ",
+        location);
+  }
+  ScopedHandle guard(raw_handle);
+  validate_windows_model_handle(raw_handle, location);
   HANDLE released = guard.release();
   const int flags = read_only ? (_O_RDONLY | _O_BINARY) : (_O_WRONLY | _O_BINARY); // typos: ignore
   const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(released), flags);
