@@ -926,7 +926,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
       // Increase the highest version when you make BC-breaking changes to the
       // operator schema on specific domain. Update the lowest version when it's
       // determined to remove too old version history.
-      map_[ONNX_DOMAIN] = {1, 29};
+      map_[ONNX_DOMAIN] = {1, 30};
       map_[AI_ONNX_ML_DOMAIN] = {1, 5};
       map_[AI_ONNX_TRAINING_DOMAIN] = {1, 1};
       map_[AI_ONNX_PREVIEW_DOMAIN] = {1, 1};
