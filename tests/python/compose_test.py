@@ -767,6 +767,23 @@ class TestComposeFunctions:
             (y,) = ReferenceEvaluator(m2).run(None, {"X": x})
             assert list(y.shape) == expected_shape
 
+    @pytest.mark.parametrize("dim_idx", [3, -4])
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_expand_out_dim_invalid_axis(self, dim_idx: int, inplace: bool) -> None:
+        model = _load_model(
+            """
+            <ir_version: 8, opset_import: [ "": 13]>
+            agraph (float[2, 3] X) => (float[2, 3] Y)
+            {
+                Y = Identity(X)
+            }
+            """
+        )
+        original = model.SerializeToString()
+        with pytest.raises(ValueError, match="dim_idx"):
+            compose.expand_out_dim(model, dim_idx, inplace=inplace)
+        assert model.SerializeToString() == original
+
     def _test_overlapping_names(
         self,
         inputs0: Sequence[str] = ("i0", "i1"),
