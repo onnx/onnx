@@ -1188,7 +1188,7 @@ from the back. Accepted range is [-r, r-1] where r = rank(input).
       if (r == 0) {
         fail_shape_inference("Input rank must be >= 1 for ", name, ".");
       }
-      int axis = static_cast<int>(getAttribute(ctx, "axis", -1));
+      int64_t axis = getAttribute(ctx, "axis", -1);
       if (axis < -r || axis >= r) {
         fail_shape_inference("'axis' must be in [", -r, " , ", (r - 1), "]. Its actual value is: ", axis);
       }
@@ -2393,12 +2393,14 @@ static bool BuildContextDependentFunctionBody(
   std::string reduction_attr =
       reduction_attr_proto != nullptr && reduction_attr_proto->has_s() ? reduction_attr_proto->s() : "mean";
 
+  // Seed the gather and slice inputs shared by every loss-reduction path.
   FunctionBuilder builder(functionProto);
   builder.Const1D("const_zero", static_cast<int64_t>(0))
       .Const1D("const_one", static_cast<int64_t>(1))
       .Const1D("axes", static_cast<int64_t>(1))
       .Add("expanded_target = Unsqueeze (target, axes)");
 
+  // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     builder.Add(R"(
       input_gather_element = GatherElements <axis = 1> (input, expanded_target)
@@ -2436,6 +2438,7 @@ static bool BuildContextDependentFunctionBody(
       }
     }
   } else {
+    // Mask ignored targets before gathering so out-of-range ignore values are safe.
     builder.Const1D("const_ignore_index", ctx.getAttribute("ignore_index")->i());
     builder.Add(R"(
       const_zero_target_typed = Sub (expanded_target, expanded_target)
@@ -2489,6 +2492,7 @@ static bool BuildContextDependentFunctionBody(
     }
   }
 
+  // Materialize the selected weighting and reduction path as the function body.
   schema.BuildFunction(functionProto);
   return true;
 }
