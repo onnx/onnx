@@ -1,0 +1,26 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Read the Docs configuration, see
+# https://docs.readthedocs.com/platform/stable/config-file/v2.html
+#
+# Builds the same Sphinx site as .github/workflows/pages.yml, through the
+# pixi `docs` environment, so that each release gets its own documentation
+# version and pull requests can get preview builds (onnx/onnx#5190).
+
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.12"
+  commands:
+    # Install a pinned pixi release and verify its checksum before use.
+    - curl -fsSL -o "$HOME/pixi.tar.gz" https://github.com/prefix-dev/pixi/releases/download/v0.86.0/pixi-x86_64-unknown-linux-musl.tar.gz
+    - echo "2cc953162d7e5d2023d2063743c7c7a1a1f3230d603e25203943246309803479  $HOME/pixi.tar.gz" | sha256sum --check --strict
+    - mkdir -p "$HOME/.pixi/bin" && tar -xzf "$HOME/pixi.tar.gz" -C "$HOME/.pixi/bin"
+    # Build the C++ extension (operator schemas are read from it) and the docs.
+    - '"$HOME/.pixi/bin/pixi" run --locked -e docs docs-install'
+    - '"$HOME/.pixi/bin/pixi" run --locked -e docs docs-build'
+    - mkdir -p "$READTHEDOCS_OUTPUT" && cp -r docs/docsgen/build/html "$READTHEDOCS_OUTPUT/"

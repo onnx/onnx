@@ -78,6 +78,16 @@ cmd = "lintrunner init"
 [feature.lintrunner.tasks.lintrunner-run]
 cmd = "lintrunner --all-files"
 
+[feature.docs.tasks.docs-install]
+# Lighter variant of `install` for documentation-only builds (Read the Docs):
+# no C++ tests and no -Werror, so the build stays within the hosted time limit.
+description = "Build the ONNX Python extension for a documentation build"
+cmd = 'export CMAKE_ARGS="$CMAKE_ARGS $CMAKE_EXTRA_ARGS" && pip install --no-deps --ignore-installed --verbose --no-build-isolation --force --editable .'
+[feature.docs.tasks.docs-install.env]
+ONNX_ML="1"
+ONNX_BUILD_TESTS="0"
+CMAKE_EXTRA_ARGS="-DONNX_USE_PROTOBUF_SHARED_LIBS=ON"
+
 [feature.docs.tasks.docs-build]
 description = "Build sphinx documentation"
 cmd = "cd docs/docsgen && make html"
