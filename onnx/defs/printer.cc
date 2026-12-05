@@ -420,7 +420,8 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
         printSet(" {", ",", "}", tensor.double_data());
         break;
       case TensorProto::DataType::TensorProto_DataType_STRING: {
-        const char* sep = "{";
+        output_ << " {";
+        const char* sep = "";
         for (const auto& elt : tensor.string_data()) {
           output_ << sep;
           printQuoted(elt);
@@ -513,7 +514,8 @@ void ProtoPrinter::print(const AttributeProto& attr) {
       printQuoted(attr.s());
       break;
     case AttributeProto_AttributeType_STRINGS: {
-      const char* sep = "[";
+      output_ << "[";
+      const char* sep = "";
       for (const auto& elt : attr.strings()) {
         output_ << sep;
         printQuoted(elt);
