@@ -561,8 +561,12 @@ int64_t ExternalDataContext::open_model_file(const std::string& location) const 
 #endif
   ScopedFd fd(openat(impl_->base_fd, filename.c_str(), flags));
   if (fd.get() < 0) {
-    // The main model is not external data, so no external-data error code.
-    fail_check("Cannot open model file: ", location);
+    // Keep the missing-file code: callers use it to tell a missing model from
+    // other open failures. check_model(path) reports a missing model itself.
+    fail_check_with_code(
+        errno == ENOENT ? error_code::kExternalDataFileMissing : error_code::kExternalDataLocationInvalid,
+        "Cannot open model file: ",
+        location);
   }
   struct stat file_stat{};
   if (fstat(fd.get(), &file_stat) != 0 || !S_ISREG(file_stat.st_mode)) {
