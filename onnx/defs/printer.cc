@@ -213,17 +213,17 @@ class ProtoPrinter {
 
   template <typename Collection>
   void printSet(const char* open, const char* separator, const char* close, const Collection& coll) {
-    printDelimited(open, separator, close, coll, [this](const auto& elt) { print(elt); });
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->print(elt); });
   }
 
   template <typename Collection>
   void printIdSet(const char* open, const char* separator, const char* close, const Collection& coll) {
-    printDelimited(open, separator, close, coll, [this](const auto& elt) { printId(elt); });
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printId(elt); });
   }
 
   template <typename Collection>
   void printQuotedSet(const char* open, const char* separator, const char* close, const Collection& coll) {
-    printDelimited(open, separator, close, coll, [this](const auto& elt) { printQuoted(elt); });
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printQuoted(elt); });
   }
 
   std::ostream& output_;
