@@ -30,12 +30,14 @@ static bool BuildContextDependentFunctionBody_opset13(
   std::string reduction_attr =
       reduction_attr_proto != nullptr && reduction_attr_proto->has_s() ? reduction_attr_proto->s() : "mean";
 
+  // Seed the gather and slice inputs shared by every loss-reduction path.
   FunctionBuilder builder(functionProto);
   builder.Const1D("const_zero", static_cast<int64_t>(0))
       .Const1D("const_one", static_cast<int64_t>(1))
       .Const1D("axes", static_cast<int64_t>(1))
       .Add("expanded_target = Unsqueeze (target, axes)");
 
+  // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     builder.Add(R"(
       input_gather_element = GatherElements <axis = 1> (input, expanded_target)
@@ -73,6 +75,7 @@ static bool BuildContextDependentFunctionBody_opset13(
       }
     }
   } else {
+    // Mask ignored targets before gathering so out-of-range ignore values are safe.
     builder.Const1D("const_ignore_index", ctx.getAttribute("ignore_index")->i());
     builder.Add(R"(
       const_zero_target_typed = Sub (expanded_target, expanded_target)
@@ -126,6 +129,7 @@ static bool BuildContextDependentFunctionBody_opset13(
     }
   }
 
+  // Materialize the selected weighting and reduction path as the function body.
   schema.BuildFunction(functionProto);
   return true;
 }
@@ -1571,6 +1575,7 @@ static bool BuildContextDependentFunctionBody_opset12(
   const auto* const reduction_attr_proto = ctx.getAttribute("reduction");
   std::string reduction_attr =
       reduction_attr_proto != nullptr && reduction_attr_proto->has_s() ? reduction_attr_proto->s() : "mean";
+  // Seed the node list with constants and target expansion shared by every reduction path.
   std::vector<FunctionBodyHelper::NodeDef> body;
   body.reserve(23);
   body.push_back({{"const_zero"}, "Constant", {}, {MakeAttribute("value", ToDimensionOneTensor_old(0))}});
@@ -1579,6 +1584,7 @@ static bool BuildContextDependentFunctionBody_opset12(
 
   body.push_back({{"expanded_target"}, "Unsqueeze", {"target"}, {MakeAttribute("axes", std::vector<int64_t>({1}))}});
 
+  // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     body.push_back(
         {{"input_gather_element"},
@@ -1624,6 +1630,7 @@ static bool BuildContextDependentFunctionBody_opset12(
       }
     }
   } else {
+    // Mask ignored targets before gathering so out-of-range ignore values are safe.
     body.push_back(
         {{"const_ignore_index"},
          "Constant",
@@ -1710,6 +1717,7 @@ static bool BuildContextDependentFunctionBody_opset12(
     }
   }
 
+  // Convert the selected weighting and reduction path into the function body.
   auto func_nodes = FunctionBodyHelper::BuildNodes(body);
   for (const auto& node : func_nodes) {
     auto* new_node = functionProto.add_node();
@@ -3472,5 +3480,45 @@ ONNX_OPERATOR_SET_SCHEMA(
                 ctx.getInputTypeOrFail(1).tensor_type().shape(),
                 *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape());
         }));
+
+ONNX_OPERATOR_SET_SCHEMA(
+    HammingWindow,
+    17,
+    OpSchema()
+        .FillUsing(defs::math::utils::CosineSumWindowOpDocGenerator("Hamming"))
+        .TypeConstraint("T1", {types::Int32, types::Int64}, "Constrain the input size to int32_t or int64_t.")
+        .TypeConstraint("T2", OpSchema::all_numeric_types_ir4(), "Constrain output types to numeric tensors.")
+        .FunctionBody((std::string(R"ONNX(
+        {
+          A0 = Constant <value = float {0.54347826087}>()
+          A1 = Constant <value = float {0.45652173913}>()
+          A2 = Constant <value = float {0.0}>()
+          Zero = Constant <value = float {0.0}>()
+          One = Constant <value = float {1.0}>()
+          Two = Constant <value = float {2.0}>()
+          )ONNX") + defs::math::utils::FloatConstantNode("Tau", defs::math::utils::kTau) +
+                       R"ONNX(
+          Periodic_Size_FP = Cast <to = 1> (size)
+          Symmetric_Size_FP = Sub(Periodic_Size_FP, One)
+          IsPeriodic = Constant <value_int : int = @periodic>()
+          IsPeriodic_FP = Cast <to = 1> (IsPeriodic)
+          IsSymmetric_FP = Sub(One, IsPeriodic_FP)
+          Periodic_Component = Mul(Periodic_Size_FP, IsPeriodic_FP)
+          Symmetric_Component = Mul(Symmetric_Size_FP, IsSymmetric_FP)
+          Size_FP = Add(Periodic_Component, Symmetric_Component)
+          AngularIncrement = Div (Tau, Size_FP)
+          Range = Range (Zero, Periodic_Size_FP, One)
+          RangeAngular = Mul (Range, AngularIncrement)
+          TwoRangeAngular = Mul (RangeAngular, Two)
+          CosTwoRangeAngular = Cos (TwoRangeAngular)
+          A2_Component = Mul (A2, CosTwoRangeAngular)
+          CosRangeAngular = Cos (RangeAngular)
+          A1_Component = Mul (A1, CosRangeAngular)
+          Temp0 = Sub (A0, A1_Component)
+          Temp1 = Add (Temp0, A2_Component)
+          output = Cast <to : int = @output_datatype> (Temp1)
+        }
+        )ONNX")
+                          .c_str()));
 
 } // namespace ONNX_NAMESPACE

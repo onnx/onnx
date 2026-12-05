@@ -1246,9 +1246,9 @@ ONNX_OPERATOR_SET_SCHEMA(
               const int64_t last_chunk_size = split_dim_value - (chunk_size * (num_outputs - 1));
               // Only the node's outputs need a size. Sizing the vector by
               // 'num_outputs' would let a large attribute value force a huge allocation.
-              const auto num_node_outputs = static_cast<int64_t>(ctx.getNumOutputs());
+              const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
               split.assign(num_node_outputs, chunk_size);
-              if (num_node_outputs == num_outputs) {
+              if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
                 split.back() = last_chunk_size;
               }
             } else {
