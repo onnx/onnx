@@ -65,4 +65,4 @@ Entries should not contain local file paths, user names, host names or other per
 
 `onnx.checker` does not validate this property, and a consumer that cannot parse the value should ignore it: the lineage is informational and does not affect how a model is loaded or run.
 
-In Python, use `onnx.helper.append_lineage` to add an entry and `onnx.helper.get_lineage` to read the lineage. Both raise `ValueError` if the existing value does not follow this format.
+In Python, use `onnx.helper.append_model_lineage` to add an entry and `onnx.helper.get_model_lineage` to read the lineage. Both raise `ValueError` if the existing value does not follow this format.

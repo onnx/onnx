@@ -4,7 +4,7 @@
 """Parsing and validation of the ``onnx.lineage`` model metadata property.
 
 The convention is described in docs/MetadataProps.md#model-lineage. The public
-API is onnx.helper.append_lineage and onnx.helper.get_lineage.
+API is onnx.helper.append_model_lineage and onnx.helper.get_model_lineage.
 """
 
 from __future__ import annotations

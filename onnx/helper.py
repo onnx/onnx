@@ -367,7 +367,7 @@ def set_model_props(model: ModelProto, dict_value: dict[str, str]) -> None:
     set_metadata_props(model, dict_value)
 
 
-def get_lineage(model: ModelProto) -> list[dict[str, Any]]:
+def get_model_lineage(model: ModelProto) -> list[dict[str, Any]]:
     """Return the tool lineage recorded in the model's ``onnx.lineage`` metadata.
 
     The lineage lists the tools that produced and processed the model, oldest
@@ -395,7 +395,7 @@ def get_lineage(model: ModelProto) -> list[dict[str, Any]]:
     return _lineage.parse(values[0])
 
 
-def append_lineage(
+def append_model_lineage(
     model: ModelProto,
     tool: str,
     version: str,
@@ -443,7 +443,7 @@ def append_lineage(
         entry["details"] = details
     if input_sha256 is not None:
         entry["input_sha256"] = input_sha256
-    entries = get_lineage(model)
+    entries = get_model_lineage(model)
     _lineage.check_entry(entry, len(entries))
     entries.append(entry)
     value = json.dumps(entries, allow_nan=False, separators=(",", ":"))

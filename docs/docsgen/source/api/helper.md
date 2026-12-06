@@ -149,9 +149,9 @@ All functions used to create an ONNX graph.
 ```{eval-rst}
 .. autosummary::
 
-    append_lineage
+    append_model_lineage
     get_attribute_value
-    get_lineage
+    get_model_lineage
     get_node_attr_value
     set_metadata_props
     set_model_props

@@ -1292,14 +1292,14 @@ def _lineage_values(model: ModelProto) -> list[str]:
 
 
 class TestLineage:
-    def test_get_lineage_without_lineage(self) -> None:
-        assert helper.get_lineage(_lineage_model()) == []
+    def test_get_model_lineage_without_lineage(self) -> None:
+        assert helper.get_model_lineage(_lineage_model()) == []
 
     def test_append_creates_and_extends_lineage(self) -> None:
         model = _lineage_model()
         helper.set_model_props(model, {"model_author": "someone"})
-        helper.append_lineage(model, "exporter", "1.0", "export")
-        helper.append_lineage(
+        helper.append_model_lineage(model, "exporter", "1.0", "export")
+        helper.append_model_lineage(
             model,
             "quantizer",
             "2.0",
@@ -1308,7 +1308,7 @@ class TestLineage:
             timestamp="2026-01-02T03:04:05Z",
             input_sha256="ab" * 32,
         )
-        assert helper.get_lineage(model) == [
+        assert helper.get_model_lineage(model) == [
             {"tool": "exporter", "version": "1.0", "action": "export"},
             {
                 "tool": "quantizer",
@@ -1327,7 +1327,9 @@ class TestLineage:
 
     def test_append_keeps_producer_when_requested(self) -> None:
         model = _lineage_model()
-        helper.append_lineage(model, "packager", "3", "package", set_producer=False)
+        helper.append_model_lineage(
+            model, "packager", "3", "package", set_producer=False
+        )
         assert model.producer_name == "exporter"
         assert model.producer_version == "1"
 
@@ -1335,8 +1337,8 @@ class TestLineage:
         model = _lineage_model()
         earlier = [{"tool": "t", "version": "1", "action": "export", "extra": [1]}]
         model.metadata_props.add(key="onnx.lineage", value=json.dumps(earlier))
-        helper.append_lineage(model, "u", "2", "optimize")
-        assert helper.get_lineage(model) == [
+        helper.append_model_lineage(model, "u", "2", "optimize")
+        assert helper.get_model_lineage(model) == [
             *earlier,
             {"tool": "u", "version": "2", "action": "optimize"},
         ]
@@ -1359,14 +1361,16 @@ class TestLineage:
         arguments: dict[str, Any] = {"tool": "t", "version": "1", "action": "export"}
         arguments.update(kwargs)
         with pytest.raises(ValueError, match=r"lineage|JSON|Out of range"):
-            helper.append_lineage(model, **arguments)
+            helper.append_model_lineage(model, **arguments)
         assert _lineage_values(model) == []
         assert model.producer_name == "exporter"
 
     def test_append_rejects_details_not_serializable(self) -> None:
         model = _lineage_model()
         with pytest.raises(TypeError):
-            helper.append_lineage(model, "t", "1", "export", details={"x": object()})
+            helper.append_model_lineage(
+                model, "t", "1", "export", details={"x": object()}
+            )
         assert _lineage_values(model) == []
 
     @pytest.mark.parametrize(
@@ -1388,17 +1392,17 @@ class TestLineage:
             "deeply_nested",
         ],
     )
-    def test_get_lineage_rejects_invalid_value(self, value: str) -> None:
+    def test_get_model_lineage_rejects_invalid_value(self, value: str) -> None:
         model = _lineage_model()
         model.metadata_props.add(key="onnx.lineage", value=value)
         with pytest.raises(ValueError):
-            helper.get_lineage(model)
+            helper.get_model_lineage(model)
         with pytest.raises(ValueError):
-            helper.append_lineage(model, "t", "1", "export")
+            helper.append_model_lineage(model, "t", "1", "export")
 
-    def test_get_lineage_rejects_duplicate_key(self) -> None:
+    def test_get_model_lineage_rejects_duplicate_key(self) -> None:
         model = _lineage_model()
         model.metadata_props.add(key="onnx.lineage", value="[]")
         model.metadata_props.add(key="onnx.lineage", value="[]")
         with pytest.raises(ValueError, match="more than once"):
-            helper.get_lineage(model)
+            helper.get_model_lineage(model)
