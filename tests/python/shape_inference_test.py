@@ -411,6 +411,7 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._make_matmul_test_all_dims_known(version, (3, 4, 2), (3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (5, 1, 4, 2), (1, 3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (4, 2), (3, 2, 3))
+        self._make_matmul_test_all_dims_known(version, (2, 0), (0, 3))
 
     def _make_matmul_test_allow_unknown(
         self, version, shape1: Any, shape2: Any, expected_out_shape: Any
@@ -6488,6 +6489,8 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_split_num_outputs_far_above_output_count(self) -> None:
         # The attribute must not size an allocation, only the declared outputs do.
+        # Splitting 5 elements into 2**40 chunks leaves a negative last chunk,
+        # so no valid chunking exists and the split dimension stays unknown.
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5,))],
             [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
@@ -6496,8 +6499,38 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._assert_inferred(
             graph,
             [
-                make_tensor_value_info("y", TensorProto.FLOAT, (1,)),
-                make_tensor_value_info("z", TensorProto.FLOAT, (1,)),
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_last_chunk_product_overflows(self) -> None:
+        # Chunks of 2 elements: 2 * 2**62 overflows int64. The last chunk would
+        # be -1, so no valid chunking exists; inference must not overflow.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2**63 - 1,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**62 + 1)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_empty_dimension(self) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (0,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (0,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (0,)),
             ],
         )
 

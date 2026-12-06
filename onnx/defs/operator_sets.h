@@ -1558,6 +1558,14 @@ class OpSet_Onnx_ver29 {
   }
 };
 
+// Iterate over schema from ai.onnx version 30
+class OpSet_Onnx_ver30 {
+ public:
+  static void ForEachSchema(const std::function<void(OpSchema&&)>& /*fn*/) {
+    // TODO: Restore parameter name after introducing the first schema to opset 30
+  }
+};
+
 ONNX_API inline void RegisterOnnxOperatorSetSchema() {
   RegisterOpSetSchema<OpSet_Onnx_ver1>();
   RegisterOpSetSchema<OpSet_Onnx_ver2>();
@@ -1588,6 +1596,7 @@ ONNX_API inline void RegisterOnnxOperatorSetSchema() {
   RegisterOpSetSchema<OpSet_Onnx_ver27>();
   RegisterOpSetSchema<OpSet_Onnx_ver28>();
   RegisterOpSetSchema<OpSet_Onnx_ver29>();
+  RegisterOpSetSchema<OpSet_Onnx_ver30>();
   // 0 means all versions of ONNX schema have been loaded
   OpSchemaRegistry::SetLoadedSchemaVersion(0);
 }
@@ -1597,6 +1606,7 @@ ONNX_API inline void RegisterOnnxOperatorSetSchema(int target_version, bool fail
   // These calls for schema registration here are required to be in descending order for this to work correctly
   //
   // Version-specific registration sees duplicate schema version request as error if fail_duplicate_schema
+  RegisterOpSetSchema<OpSet_Onnx_ver30>(target_version, fail_duplicate_schema);
   RegisterOpSetSchema<OpSet_Onnx_ver29>(target_version, fail_duplicate_schema);
   RegisterOpSetSchema<OpSet_Onnx_ver28>(target_version, fail_duplicate_schema);
   RegisterOpSetSchema<OpSet_Onnx_ver27>(target_version, fail_duplicate_schema);
