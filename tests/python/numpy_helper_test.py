@@ -355,6 +355,35 @@ class TestNumpyHelper:
         optional = helper.make_optional("outer", onnx.OptionalProto.OPTIONAL, inner)
         np.testing.assert_equal(numpy_helper.to_optional(optional), value)
 
+    @staticmethod
+    def _sparse_tensor(indices: list[int], indices_dims: list[int]):
+        values = helper.make_tensor("values", onnx.TensorProto.FLOAT, [2], [1.5, -2.0])
+        indices_tensor = helper.make_tensor(
+            "indices", onnx.TensorProto.INT64, indices_dims, indices
+        )
+        return helper.make_sparse_tensor(values, indices_tensor, [2, 3])
+
+    _SPARSE_EXPECTED = np.array([[0, 1.5, 0], [0, 0, -2.0]], dtype=np.float32)
+
+    @pytest.mark.parametrize(
+        ("indices", "indices_dims"),
+        [([1, 5], [2]), ([0, 1, 1, 2], [2, 2])],
+        ids=["linear_indices", "coordinate_indices"],
+    )
+    def test_to_list_sparse_tensor_elements(self, indices, indices_dims) -> None:
+        sequence = onnx.SequenceProto(elem_type=onnx.SequenceProto.SPARSE_TENSOR)
+        sequence.sparse_tensor_values.append(self._sparse_tensor(indices, indices_dims))
+        result = numpy_helper.to_list(sequence)
+        assert len(result) == 1
+        np.testing.assert_array_equal(result[0], self._SPARSE_EXPECTED, strict=True)
+
+    def test_to_optional_sparse_tensor(self) -> None:
+        optional = onnx.OptionalProto(elem_type=onnx.OptionalProto.SPARSE_TENSOR)
+        optional.sparse_tensor_value.CopyFrom(self._sparse_tensor([1, 5], [2]))
+        np.testing.assert_array_equal(
+            numpy_helper.to_optional(optional), self._SPARSE_EXPECTED, strict=True
+        )
+
     def test_to_optional_unsupported_type(self) -> None:
         optional = onnx.OptionalProto(elem_type=999)
         with pytest.raises(TypeError, match="not supported"):

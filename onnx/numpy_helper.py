@@ -477,6 +477,29 @@ def from_array(array: np.ndarray, /, name: str | None = None) -> onnx.TensorProt
     return tensor
 
 
+def _sparse_tensor_to_array(
+    sparse: onnx.SparseTensorProto, base_dir: str | None = None
+) -> np.ndarray:
+    """Converts a sparse tensor def to a dense numpy array.
+
+    Elements not listed in ``indices`` are zero (an empty string for STRING).
+    ``indices`` holds either one linearized index per value (shape ``[NNZ]``)
+    or one coordinate per value (shape ``[NNZ, rank]``).
+    """
+    values = to_array(sparse.values, base_dir)
+    indices = to_array(sparse.indices, base_dir)
+    shape = tuple(sparse.dims)
+    if values.dtype == object:
+        dense = np.full(shape, "", dtype=object)
+    else:
+        dense = np.zeros(shape, dtype=values.dtype)
+    if indices.ndim == 1:
+        dense.reshape(-1)[indices] = values
+    else:
+        dense[tuple(indices.T)] = values
+    return dense
+
+
 def to_list(sequence: onnx.SequenceProto, base_dir: str | None = None) -> list[Any]:
     """Converts a sequence def to a Python list.
 
@@ -491,7 +514,9 @@ def to_list(sequence: onnx.SequenceProto, base_dir: str | None = None) -> list[A
     if elem_type == onnx.SequenceProto.TENSOR:
         return [to_array(v, base_dir) for v in sequence.tensor_values]
     if elem_type == onnx.SequenceProto.SPARSE_TENSOR:
-        return [to_array(v, base_dir) for v in sequence.sparse_tensor_values]  # type: ignore[arg-type]
+        return [
+            _sparse_tensor_to_array(v, base_dir) for v in sequence.sparse_tensor_values
+        ]
     if elem_type == onnx.SequenceProto.SEQUENCE:
         return [to_list(v, base_dir) for v in sequence.sequence_values]
     if elem_type == onnx.SequenceProto.MAP:
@@ -707,7 +732,7 @@ def to_optional(
         )
     if elem_type == onnx.OptionalProto.SPARSE_TENSOR:
         return (
-            to_array(optional.sparse_tensor_value, base_dir)  # type: ignore[arg-type]
+            _sparse_tensor_to_array(optional.sparse_tensor_value, base_dir)
             if optional.HasField("sparse_tensor_value")
             else None
         )
