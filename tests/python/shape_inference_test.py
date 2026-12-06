@@ -10365,7 +10365,7 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_cumprod(self) -> None:
         graph = self._make_graph(
-            [("x", TensorProto.FLOAT, (3, 2)), ("axis", TensorProto.INT64, (1,))],
+            [("x", TensorProto.FLOAT, (3, 2)), ("axis", TensorProto.INT64, ())],
             [make_node("CumProd", ["x", "axis"], "z")],
             [],
         )
@@ -10375,7 +10375,7 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_cumsum(self) -> None:
         graph = self._make_graph(
-            [("x", TensorProto.FLOAT, (2, 3)), ("axis", TensorProto.INT64, (1,))],
+            [("x", TensorProto.FLOAT, (2, 3)), ("axis", TensorProto.INT64, ())],
             [make_node("CumSum", ["x", "axis"], "z")],
             [],
         )
