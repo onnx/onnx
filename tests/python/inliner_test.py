@@ -319,6 +319,50 @@ class TestInliner:
         inlined_nodes = inlined.graph.node
         assert "Abs" in [n.op_type for n in inlined_nodes]
 
+    def test_context_dependent_function_with_unknown_input_type(self):
+        # The CastLike inside the If branch reads a value local to that branch,
+        # whose type the inliner cannot look up. It must be left as a call
+        # rather than aborting the whole inlining pass.
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: [ "" : 21 ]>
+            agraph (bool cond, float[2] X) => (float[2] Y, float[2] Z)
+            {
+                one = Constant <value_int = 1> ()
+                Y = CastLike (one, X)
+                Z = If (cond) <
+                    then_branch = then_graph () => (float[2] out) {
+                        two = Constant <value_int = 2> ()
+                        two_f = CastLike (two, X)
+                        local = Mul (X, two_f)
+                        out = CastLike (two, local)
+                    },
+                    else_branch = else_graph () => (float[2] out) {
+                        out = Identity (X)
+                    }
+                >
+            }
+        """
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [("", "CastLike")], inline_schema_functions=True
+        )
+        checker.check_model(inlined)
+
+        top_level_ops = [n.op_type for n in inlined.graph.node]
+        assert "CastLike" not in top_level_ops
+        assert "Cast" in top_level_ops
+        branch = next(
+            a.g for a in inlined.graph.node[-1].attribute if a.name == "then_branch"
+        )
+        assert "CastLike" in [n.op_type for n in branch.node]
+
+        feeds = {"cond": np.array(True), "X": np.array([1.5, -2.0], dtype=np.float32)}
+        expected = ReferenceEvaluator(model).run(None, feeds)
+        actual = ReferenceEvaluator(inlined).run(None, feeds)
+        for e, a in zip(expected, actual, strict=True):
+            np.testing.assert_array_equal(e, a)
+
     def test_sequence_map_inlining_rejects_missing_input_type(self):
         model = parser.parse_model(
             """

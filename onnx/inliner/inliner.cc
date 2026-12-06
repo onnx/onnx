@@ -432,20 +432,27 @@ ConstNodeMap FindConstantNodes(const GraphProto& graph) {
   return result;
 }
 
-const TypeProto& GetType(const ModelProto& model, const std::string& var) {
+// Returns the type recorded for `var` in the main graph, or nullptr if there is none.
+const TypeProto* FindType(const ModelProto& model, const std::string& var) {
   for (const auto& vi : model.graph().value_info()) {
     if (vi.name() == var)
-      return vi.type();
+      return &vi.type();
   }
   for (const auto& vi : model.graph().input()) {
     if (vi.name() == var)
-      return vi.type();
+      return &vi.type();
   }
   for (const auto& vi : model.graph().output()) {
     if (vi.name() == var)
-      return vi.type();
+      return &vi.type();
   }
-  ONNX_ASSERTM(false, "Type unknown for ", var)
+  return nullptr;
+}
+
+const TypeProto& GetType(const ModelProto& model, const std::string& var) {
+  const TypeProto* type = FindType(model, var);
+  ONNX_ASSERTM(type != nullptr, "Type unknown for ", var)
+  return *type;
 }
 
 void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto& function, int target_version) {
@@ -608,11 +615,12 @@ struct InlinerImpl {
         shape_inference::InferShapes(model); // TODO(ONNX): do shape inference incrementally
         std::vector<TypeProto> input_types;
         for (const auto& input : node.input()) {
-          if (input.empty()) {
-            input_types.emplace_back();
-          } else {
-            input_types.emplace_back(GetType(model, input));
-          }
+          // A missing or unknown type is passed on as a default TypeProto, which the
+          // build context reports as unknown. Values local to a subgraph, for example,
+          // have no type in the main graph. The builder then decides whether it can
+          // still produce a body, and the call is kept if it cannot.
+          const TypeProto* type = input.empty() ? nullptr : FindType(model, input);
+          input_types.emplace_back(type != nullptr ? *type : TypeProto());
         }
         ONNX_NAMESPACE::FunctionBodyBuildContextImpl function_body_ctx(node, input_types);
         target_version = kNoConversion;
