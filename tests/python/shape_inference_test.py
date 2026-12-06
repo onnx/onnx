@@ -16306,3 +16306,29 @@ class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
             self._inferred(
                 graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
             )
+
+    @pytest.mark.parametrize("version", all_versions_for("TfIdfVectorizer"))
+    def test_tfidf_vectorizer_ngram_index_overflow(self, version: int) -> None:
+        int64_max = (1 << 63) - 1
+        graph = self._make_graph(
+            [("x", TensorProto.INT64, (4,))],
+            [
+                make_node(
+                    "TfIdfVectorizer",
+                    ["x"],
+                    ["y"],
+                    max_gram_length=1,
+                    min_gram_length=1,
+                    max_skip_count=0,
+                    mode="TF",
+                    ngram_counts=[0],
+                    ngram_indexes=[int64_max],
+                    pool_int64s=[1],
+                )
+            ],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match="overflow"):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
