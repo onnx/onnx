@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import io
 import os
 import pathlib
@@ -1026,6 +1027,129 @@ class TestCheckExternalDataBounds:
         )
         checker.check_model(model_filename)
         onnx.load(model_filename)
+
+    @pytest.mark.parametrize(
+        "suffix_size", [0, 23, 24, 31, 32, 33, 65503, 65504, 65505]
+    )
+    def test_checksum_covers_whole_file(self, suffix_size: int) -> None:
+        prefix = b"prefix!!"
+        suffix = bytes(suffix_size)
+        data = prefix + self.value.tobytes() + suffix
+        checksum = hashlib.sha1(data, usedforsecurity=False).hexdigest().upper()
+        model_filename = self.create_test_model(
+            {
+                "offset": str(len(prefix)),
+                "length": str(self.value.nbytes),
+                "checksum": checksum,
+            },
+            data,
+        )
+
+        checker.check_model(model_filename)
+        loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
+
+    def test_checksum_mismatch_rejected_by_checker_warned_by_loader(self) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "0" * 40}, self.value.tobytes()
+        )
+
+        # Metadata-only checking must retain its no-file-access behavior.
+        checker.check_model(model_filename, check_external_data_files=False)
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename)
+        assert excinfo.value.code == "external-data-checksum-mismatch"
+
+        # Loaders ignored checksums before, so a mismatch only warns.
+        with pytest.warns(UserWarning, match="checksum mismatch"):
+            loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
+
+    def test_checksum_digest_is_cached_per_location(self) -> None:
+        data = self.value.tobytes()
+        data_path = os.path.join(self.temp_dir, "data.bin")
+        with open(data_path, "wb") as data_file:
+            data_file.write(data)
+        checksum = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        context = onnx.external_data_helper._ExternalDataContext(self.temp_dir)
+
+        def verify() -> None:
+            fd = context.open("data.bin", "weight", True)
+            try:
+                context.verify_checksum(fd, "data.bin", "weight", checksum)
+            finally:
+                os.close(fd)
+
+        verify()
+        # Same size and modification time: the cached digest is reused, so
+        # tensors sharing one file hash it once.
+        stat = os.stat(data_path)
+        with open(data_path, "r+b") as data_file:
+            data_file.write(b"\xff")
+        os.utime(data_path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        verify()
+        # A size change invalidates the cached digest.
+        with open(data_path, "ab") as data_file:
+            data_file.write(b"\0")
+        with pytest.raises(checker.ValidationError) as excinfo:
+            verify()
+        assert excinfo.value.code == "external-data-checksum-mismatch"
+
+    def test_empty_file_checksum(self) -> None:
+        data_path = os.path.join(self.temp_dir, "empty.bin")
+        with open(data_path, "wb"):
+            pass
+        tensor = TensorProto(
+            name="empty",
+            data_type=TensorProto.UINT8,
+            dims=[0],
+            data_location=TensorProto.EXTERNAL,
+        )
+        tensor.external_data.add(key="location", value="empty.bin")
+        tensor.external_data.add(
+            key="checksum",
+            value=hashlib.sha1(b"", usedforsecurity=False).hexdigest(),
+        )
+
+        load_external_data_for_tensor(tensor, self.temp_dir)
+        assert tensor.raw_data == b""
+
+    @pytest.mark.parametrize("check_files", [False, True])
+    def test_malformed_checksum_is_invalid_metadata(self, check_files: bool) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "sha1:not-a-digest"}, self.value.tobytes()
+        )
+
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename, check_external_data_files=check_files)
+        assert excinfo.value.code == "external-data-entry-invalid"
+
+    def test_malformed_checksum_warned_by_loader(self) -> None:
+        model_filename = self.create_test_model(
+            {"checksum": "sha1:not-a-digest"}, self.value.tobytes()
+        )
+
+        with pytest.warns(UserWarning, match="40-character hexadecimal SHA1"):
+            loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
+
+    def test_check_model_inspects_every_location(self) -> None:
+        model_filename = self.create_test_model({}, self.value.tobytes())
+        model = onnx.load(model_filename, load_external_data=False)
+        external_data = model.graph.initializer[0].external_data
+        # The last location describes the data, but earlier ones are still checked.
+        entries = [("location", "missing.bin")] + [
+            (entry.key, entry.value) for entry in external_data
+        ]
+        del external_data[:]
+        for key, value in entries:
+            external_data.add(key=key, value=value)
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+
+        with pytest.raises(checker.ValidationError) as excinfo:
+            checker.check_model(model_filename)
+        assert excinfo.value.code == "external-data-file-missing"
 
     def test_check_model_in_memory_does_not_resolve_against_cwd(self) -> None:
         model_filename = self.create_test_model({}, self.value.tobytes())

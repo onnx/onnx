@@ -42,6 +42,7 @@ inline constexpr std::string_view kExternalDataEntryInvalid = "external-data-ent
 inline constexpr std::string_view kExternalDataLocationInvalid = "external-data-location-invalid";
 inline constexpr std::string_view kExternalDataFileMissing = "external-data-file-missing";
 inline constexpr std::string_view kExternalDataOutOfRange = "external-data-out-of-range";
+inline constexpr std::string_view kExternalDataChecksumMismatch = "external-data-checksum-mismatch";
 } // namespace error_code
 
 // std::string member means copy may throw when allocation fails
