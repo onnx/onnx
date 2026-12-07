@@ -6,6 +6,8 @@
 
 #include "onnx/version_converter/helper.h"
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace ONNX_NAMESPACE::version_conversion {
@@ -76,5 +78,24 @@ void assertInputsAvailable(const ArrayRef<Value*>& inputs, const char* name, uin
     ONNX_ASSERTM(inputs[i]->has_sizes(), "Shape of input ", i, " is not available.")
     assertNotParams(inputs[i]->sizes());
   }
+}
+
+int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_axis) {
+  const int64_t axis = node->hasAttribute(kaxis) ? node->i(kaxis) : default_axis;
+  if (input->has_sizes()) {
+    const auto rank = static_cast<int64_t>(input->sizes().size());
+    ONNX_ASSERTM(
+        axis >= -rank && axis < rank,
+        "'axis' must be in [-rank, rank) for an input of rank ",
+        rank,
+        ". Its actual value is: ",
+        axis)
+  } else {
+    ONNX_ASSERTM(
+        axis >= std::numeric_limits<int>::min() && axis <= std::numeric_limits<int>::max(),
+        "'axis' is out of range. Its actual value is: ",
+        axis)
+  }
+  return axis;
 }
 } // namespace ONNX_NAMESPACE::version_conversion
