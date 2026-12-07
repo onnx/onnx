@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cassert>
 #include <fstream>
+#include <limits>
 #include <list>
 #include <string>
 #include <unordered_map>
@@ -294,12 +295,19 @@ static std::string GetFunctionIdentifier(const NodeProto& node) {
 }
 
 namespace {
-// Either ModelProto or FunctionProto
+// Either ModelProto or FunctionProto. Opset versions are int64 in the proto but
+// int in the inference maps, so reject versions that are negative or do not fit
+// rather than let them wrap to a different, valid-looking opset.
 template <class T>
 std::unordered_map<std::string, int> GetOpsetImportsFromProto(const T& proto) {
   std::unordered_map<std::string, int> opset_imports;
   for (const auto& opset_import : proto.opset_import()) {
-    opset_imports[opset_import.domain()] = static_cast<int>(opset_import.version());
+    const int64_t version = opset_import.version();
+    if (version < 0 || version > std::numeric_limits<int>::max()) {
+      fail_shape_inference(
+          "Opset import version ", version, " for domain '", opset_import.domain(), "' is out of supported range");
+    }
+    opset_imports[opset_import.domain()] = static_cast<int>(version);
   }
   return opset_imports;
 }
@@ -407,7 +415,7 @@ class ShapeInferenceImplBase {
   }
 
   void UpdateType(ValueInfoProto& valueInfo) {
-    if (valueInfo.has_type()) {
+    if (valueInfo.has_type() && valueInfo.type().value_case() != TypeProto::ValueCase::VALUE_NOT_SET) {
       value_types_by_name[valueInfo.name()] = valueInfo.mutable_type();
     } else {
       undefined_value_types_by_name[valueInfo.name()] = valueInfo.mutable_type();
@@ -581,7 +589,6 @@ class ShapeInferenceImplBase {
     // use shape info from input (input has priority over initializer)
     if (iter != value_types_by_name.end()) {
       checkShapesAndTypes(initializer_type, *iter->second);
-      // CheckTensorShapesAndTypes(*initializer_tensor_type, *iter->second->mutable_tensor_type());
     } else if (ir_version >= 4) {
       // Support IR>=4: some tensors can only exist in initializer and not in input
       // So shape_inference should make use of initializer shapes
@@ -874,6 +881,10 @@ void InferShapes(
   SymbolTableImpl symbol_table;
   ModelLocalFunctionsMap model_local_functions_by_id;
   for (const auto& function_proto : m.functions()) {
+    // Check the opset imports of model-local functions here: calls to them are
+    // inferred under per-node error handling, which drops errors unless
+    // strict mode is on.
+    static_cast<void>(GetOpsetImportsFromProto(function_proto));
     model_local_functions_by_id.insert({GetFunctionIdentifier(function_proto), &function_proto});
   }
   checker::check_function_call_cycles(m);
