@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <locale>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -23,130 +24,104 @@
 
 #include "onnx/common/common.h"
 
-// Locale-independent float/double parsing implementation.
-// Uses std::from_chars when the stdlib supports it (__cpp_lib_to_chars >= 201611L),
-// otherwise strtof_l/strtod_l with an explicit "C" locale. The strto*_l helpers
-// also resolve from_chars range errors: underflow rounds to zero or a subnormal
-// and is accepted; only overflow is an error.
+// Use from_chars where available; older standard libraries use the C locale.
+// Numeric conversion errors are reported without throwing.
 
 namespace {
 
-#ifdef _WIN32
 struct CLocale {
-  _locale_t loc;
-  CLocale() : loc(_create_locale(LC_ALL, "C")) {}
+  CLocale() = default;
+#ifdef _WIN32
+  _locale_t loc = _create_locale(LC_ALL, "C");
   ~CLocale() {
     if (loc)
       _free_locale(loc);
   }
-  CLocale(const CLocale&) = delete;
-  CLocale& operator=(const CLocale&) = delete;
-};
-#else // POSIX (Linux, macOS)
-struct CLocale {
-  locale_t loc;
-  CLocale() : loc(newlocale(LC_ALL_MASK, "C", nullptr)) {}
+#else
+  locale_t loc = newlocale(LC_ALL_MASK, "C", nullptr);
   ~CLocale() {
     if (loc)
       freelocale(loc);
   }
+#endif
   CLocale(const CLocale&) = delete;
   CLocale& operator=(const CLocale&) = delete;
 };
-#endif
 
 const CLocale& GetCLocale() {
   static const CLocale instance;
   return instance;
 }
 
-float StrtofC(const std::string& s) {
-  const auto& cloc = GetCLocale();
-  if (!cloc.loc) {
-    ONNX_THROW("Failed to create C locale for float parsing");
+bool TryParseFloat(std::string_view s, float& value) {
+  float parsed = 0.0f;
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  const char* last = s.data() + s.size();
+  // from_chars uses an explicit end pointer, not a NUL terminator.
+  // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+  const auto result = std::from_chars(s.data(), last, parsed);
+  if (result.ec == std::errc{} && result.ptr == last) {
+    value = parsed;
+    return true;
   }
+  if (result.ec != std::errc::result_out_of_range || result.ptr != last)
+    return false;
+#endif
+  // Recover the rounded zero or subnormal on a range error; reject overflow.
+  const auto& cloc = GetCLocale();
+  if (!cloc.loc)
+    return false;
+  const std::string text(s); // strto*_l requires a NUL-terminated buffer.
   char* end = nullptr;
   errno = 0;
 #ifdef _WIN32
-  const float val = _strtof_l(s.c_str(), &end, cloc.loc);
+  parsed = _strtof_l(text.c_str(), &end, cloc.loc);
 #else
-  const float val = strtof_l(s.c_str(), &end, cloc.loc);
+  parsed = strtof_l(text.c_str(), &end, cloc.loc);
 #endif
-  // ERANGE with a finite result is underflow: the value is still the correctly
-  // rounded zero or subnormal. Only overflow (±inf) is an error.
-  if (end == s.c_str() || end != s.c_str() + s.size() || (errno == ERANGE && std::isinf(val))) {
-    ONNX_THROW("Failed to parse float from string: " + s);
-  }
-  return val;
+  if (end == text.c_str() || end != text.c_str() + text.size())
+    return false;
+  if (errno == ERANGE && std::isinf(parsed))
+    return false;
+  value = parsed;
+  return true;
 }
 
-double StrtodC(const std::string& s) {
-  const auto& cloc = GetCLocale();
-  if (!cloc.loc) {
-    ONNX_THROW("Failed to create C locale for double parsing");
+bool TryParseFloat(std::string_view s, double& value) {
+  double parsed = 0.0;
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+  const char* last = s.data() + s.size();
+  // from_chars uses an explicit end pointer, not a NUL terminator.
+  // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+  const auto result = std::from_chars(s.data(), last, parsed);
+  if (result.ec == std::errc{} && result.ptr == last) {
+    value = parsed;
+    return true;
   }
+  if (result.ec != std::errc::result_out_of_range || result.ptr != last)
+    return false;
+#endif
+  // Recover the rounded zero or subnormal on a range error; reject overflow.
+  const auto& cloc = GetCLocale();
+  if (!cloc.loc)
+    return false;
+  const std::string text(s); // strto*_l requires a NUL-terminated buffer.
   char* end = nullptr;
   errno = 0;
 #ifdef _WIN32
-  const double val = _strtod_l(s.c_str(), &end, cloc.loc);
+  parsed = _strtod_l(text.c_str(), &end, cloc.loc);
 #else
-  const double val = strtod_l(s.c_str(), &end, cloc.loc);
+  parsed = strtod_l(text.c_str(), &end, cloc.loc);
 #endif
-  if (end == s.c_str() || end != s.c_str() + s.size() || (errno == ERANGE && std::isinf(val))) {
-    ONNX_THROW("Failed to parse double from string: " + s);
-  }
-  return val;
+  if (end == text.c_str() || end != text.c_str() + text.size())
+    return false;
+  if (errno == ERANGE && std::isinf(parsed))
+    return false;
+  value = parsed;
+  return true;
 }
 
 } // anonymous namespace
-
-namespace ONNX_NAMESPACE {
-
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
-
-float LocaleIndependentStof(const std::string& s) {
-  float val = 0.0f;
-  const char* const begin = s.data();
-  const char* const end = begin + s.size();
-  const auto result = std::from_chars(begin, end, val);
-  if (result.ec == std::errc::result_out_of_range && result.ptr == end) {
-    // from_chars leaves val unspecified on range errors; re-parse to accept
-    // underflow (rounds to zero/subnormal) and reject only overflow.
-    return StrtofC(s);
-  }
-  if (result.ec != std::errc{} || result.ptr != end) {
-    ONNX_THROW("Failed to parse float from string: " + s);
-  }
-  return val;
-}
-
-double LocaleIndependentStod(const std::string& s) {
-  double val = 0.0;
-  const char* const begin = s.data();
-  const char* const end = begin + s.size();
-  const auto result = std::from_chars(begin, end, val);
-  if (result.ec == std::errc::result_out_of_range && result.ptr == end) {
-    return StrtodC(s);
-  }
-  if (result.ec != std::errc{} || result.ptr != end) {
-    ONNX_THROW("Failed to parse double from string: " + s);
-  }
-  return val;
-}
-
-#else // No floating-point from_chars (e.g. Apple Clang)
-
-float LocaleIndependentStof(const std::string& s) {
-  return StrtofC(s);
-}
-
-double LocaleIndependentStod(const std::string& s) {
-  return StrtodC(s);
-}
-
-#endif // __cpp_lib_to_chars
-
-} // namespace ONNX_NAMESPACE
 
 #define PARSE_TOKEN(x) CHECK_PARSER_STATUS(ParserBase::Parse(x))
 #define PARSE(...) CHECK_PARSER_STATUS(Parse(__VA_ARGS__))
@@ -154,39 +129,44 @@ double LocaleIndependentStod(const std::string& s) {
 
 namespace ONNX_NAMESPACE {
 
+Common::Status ParserBase::Parse(float& val) {
+  Literal literal;
+  CHECK_PARSER_STATUS(Parse(literal));
+  if (literal.type != LiteralType::INT_LITERAL && literal.type != LiteralType::FLOAT_LITERAL)
+    return ParseError("Unexpected literal type.");
+  if (!TryParseFloat(literal.value, val))
+    return ParseError("Invalid floating-point literal: ", literal.value);
+  return Common::Status::OK();
+}
+
+Common::Status ParserBase::Parse(double& val) {
+  Literal literal;
+  CHECK_PARSER_STATUS(Parse(literal));
+  if (literal.type != LiteralType::INT_LITERAL && literal.type != LiteralType::FLOAT_LITERAL)
+    return ParseError("Unexpected literal type.");
+  if (!TryParseFloat(literal.value, val))
+    return ParseError("Invalid floating-point literal: ", literal.value);
+  return Common::Status::OK();
+}
+
 Common::Status ParserBase::Parse(Literal& result) {
   bool decimal_point = false;
   auto nextch = NextChar();
   size_t from = pos_;
   if (nextch == '"') {
     ++pos_;
-    bool has_escape = false;
-    while (!AtEnd() && (Cur() != '"')) {
-      if (Cur() == '\\') {
-        has_escape = true;
-        ++pos_;
-        if (AtEnd())
-          return ParseError("Incomplete string literal.");
-      }
-      ++pos_;
+    while (!AtEnd()) {
+      pos_ = std::min(input_.find_first_of("\\\"", pos_), input_.size());
+      if (AtEnd() || Cur() == '"')
+        break;
+      // A backslash escapes the following character, including a quote or backslash.
+      pos_ = std::min(pos_ + 2, input_.size());
     }
     if (AtEnd())
       return ParseError("Incomplete string literal.");
     ++pos_;
     result.type = LiteralType::STRING_LITERAL;
-    if (has_escape) {
-      std::string& target = result.value;
-      target.clear();
-      target.reserve(pos_ - from - 2); // upper bound
-      // input_[from] is the starting quote. input_[pos_-1] is the ending quote.
-      // Copy what is in-between, except for the escape character
-      while (++from < pos_ - 1) {
-        // Copy current char, if not escape, or next char otherwise.
-        target.push_back(input_[from] != '\\' ? input_[from] : input_[++from]);
-      }
-    } else {
-      result.value = std::string(input_.substr(from + 1, pos_ - from - 2)); // skip enclosing quotes
-    }
+    result.value = input_.substr(from + 1, pos_ - from - 2); // skip enclosing quotes
     return Common::Status::OK();
   }
 
@@ -203,14 +183,11 @@ Common::Status ParserBase::Parse(Literal& result) {
       while (!AtEnd() && IsAlpha(Cur())) {
         ++pos_;
       }
-      ONNX_TRY {
-        static_cast<void>(LocaleIndependentStof(std::string(input_.substr(from, pos_ - from))));
-        result.type = LiteralType::FLOAT_LITERAL;
-        result.value = std::string(input_.substr(from, pos_ - from));
-      }
-      ONNX_CATCH(...) {
-        ONNX_HANDLE_EXCEPTION([&]() { return ParseError("Encountered invalid float literal!"); });
-      }
+      float value = 0.0f;
+      result.value = input_.substr(from, pos_ - from);
+      if (!TryParseFloat(result.value, value))
+        return ParseError("Encountered invalid float literal!");
+      result.type = LiteralType::FLOAT_LITERAL;
     } else {
       return ParseError("Encountered invalid float literal!");
     }
@@ -243,7 +220,7 @@ Common::Status ParserBase::Parse(Literal& result) {
         ++pos_;
     }
 
-    result.value = std::string(input_.substr(from, pos_ - from));
+    result.value = input_.substr(from, pos_ - from);
     result.type = decimal_point ? LiteralType::FLOAT_LITERAL : LiteralType::INT_LITERAL;
   }
   return Common::Status::OK();
@@ -264,19 +241,14 @@ bool ParserBase::NextIsValidFloatString() {
       return false;
     }
 
-    std::string candidate = std::string(input_.substr(from, pos_ - from));
-
-    // Reset parser location before continuing.
+    const auto candidate = input_.substr(from, pos_ - from);
     pos_ = from;
-
-    std::transform(candidate.begin(), candidate.end(), candidate.begin(), [](char c) {
-      // ASCII-only lowercasing; std::tolower is locale-dependent.
-      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    });
-    if (candidate == std::string_view("inf") || candidate == std::string_view("infinity") ||
-        candidate == std::string_view("nan")) {
-      return true;
-    }
+    const auto matches = [candidate](std::string_view expected) {
+      return std::equal(candidate.begin(), candidate.end(), expected.begin(), expected.end(), [](char a, char b) {
+        return std::tolower(a, std::locale::classic()) == b;
+      });
+    };
+    return matches("inf") || matches("infinity") || matches("nan");
   }
   return false;
 }
@@ -382,9 +354,13 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
   std::string id;
   CHECK_PARSER_STATUS(ParseIdentifier(id));
   int dtype = PrimitiveTypeNameMap::Lookup(id);
-  if (dtype != 0) {
+  if (dtype != 0 || id == "undefined") {
     auto* tensortype = typeProto.mutable_tensor_type();
-    tensortype->set_elem_type(dtype);
+    if (dtype != 0) {
+      tensortype->set_elem_type(dtype);
+    } else {
+      tensortype->clear_elem_type();
+    }
     tensortype->clear_shape();
     // Grammar:
     // float indicates scalar (rank 0)
@@ -402,34 +378,44 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
   } else {
     switch (KeyWordMap::Lookup(id)) {
       case KeyWordMap::KeyWord::SEQ_TYPE: {
-        // Grammar: seq ( type )
+        // Grammar: seq ( [type] )
         MATCH('(');
         auto* seqtype = typeProto.mutable_sequence_type();
-        PARSE(*seqtype->mutable_elem_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*seqtype->mutable_elem_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::MAP_TYPE: {
-        // Grammar: map ( prim-type , type )
+        // Grammar: map ( prim-type , [type] )
         MATCH('(');
         auto* maptype = typeProto.mutable_map_type();
         CHECK_PARSER_STATUS(ParseIdentifier(id));
         dtype = PrimitiveTypeNameMap::Lookup(id);
-        if (dtype == 0) {
+        if (dtype == 0 && id != "undefined") {
           return ParseError("Expecting primitive type as map key type.");
         }
-        maptype->set_key_type(dtype);
+        if (dtype != 0) {
+          maptype->set_key_type(dtype);
+        } else {
+          maptype->clear_key_type();
+        }
         MATCH(',');
-        PARSE(*maptype->mutable_value_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*maptype->mutable_value_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::OPTIONAL_TYPE: {
-        // Grammar: optional ( type )
+        // Grammar: optional ( [type] )
         MATCH('(');
         auto* opttype = typeProto.mutable_optional_type();
-        PARSE(*opttype->mutable_elem_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*opttype->mutable_elem_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::SPARSE_TENSOR_TYPE: {
@@ -437,9 +423,13 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
         MATCH('(');
         CHECK_PARSER_STATUS(ParseIdentifier(id));
         dtype = PrimitiveTypeNameMap::Lookup(id);
-        if (dtype != 0) {
+        if (dtype != 0 || id == "undefined") {
           auto* sparsetype = typeProto.mutable_sparse_tensor_type();
-          sparsetype->set_elem_type(dtype);
+          if (dtype != 0) {
+            sparsetype->set_elem_type(dtype);
+          } else {
+            sparsetype->clear_elem_type();
+          }
           sparsetype->clear_shape();
           // Grammar:
           // float indicates scalar (rank 0)
@@ -474,19 +464,28 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
         opaquetype->clear_domain();
         opaquetype->clear_name();
         if (!Matches(')')) {
+          auto parse_opaque_part = [&](std::string& out) -> Common::Status {
+            if (NextChar() == '"') {
+              return ParserBase::Parse(out);
+            }
+            CHECK_PARSER_STATUS(ParseIdentifier(out));
+            while (Matches('.')) {
+              std::string next_component;
+              CHECK_PARSER_STATUS(ParseIdentifier(next_component));
+              out += '.';
+              out += next_component;
+            }
+            return Common::Status::OK();
+          };
           std::string domain_or_name;
-          CHECK_PARSER_STATUS(ParseIdentifier(domain_or_name));
-          while (Matches('.')) {
-            std::string next_component;
-            CHECK_PARSER_STATUS(ParseIdentifier(next_component));
-            domain_or_name += '.';
-            domain_or_name += next_component;
-          }
+          CHECK_PARSER_STATUS(parse_opaque_part(domain_or_name));
           if (Matches(',')) {
             opaquetype->set_domain(domain_or_name);
-            std::string name;
-            CHECK_PARSER_STATUS(ParseIdentifier(name));
-            opaquetype->set_name(name);
+            if (NextChar() != ')') {
+              std::string name;
+              CHECK_PARSER_STATUS(parse_opaque_part(name));
+              opaquetype->set_name(name);
+            }
           } else {
             opaquetype->set_name(domain_or_name);
           }
@@ -541,7 +540,17 @@ Common::Status OnnxParser::ParseFunctionInputOutput(IdList& idlist, ValueInfoLis
       std::string* name = idlist.Add();
       ValueInfoProto* vi = nullptr;
 
+      bool has_type = false;
       if (NextIsType()) {
+        SavePos();
+        (void)ParseOptionalIdentifier();
+        const char after = NextChar();
+        RestorePos();
+        // A bare type keyword followed immediately by ',' or ')' is an untyped
+        // input/output name (e.g. `Fn (x) => (seq)`), not a `Type Name` pair.
+        has_type = (after != ',' && after != ')');
+      }
+      if (has_type) {
         vi = vilist.Add();
         PARSE(*(vi->mutable_type()));
       }
@@ -722,7 +731,7 @@ bool OnnxParser::NextIsIdentifier() {
 
 bool OnnxParser::NextIsType() {
   auto id = PeekIdentifier();
-  if (PrimitiveTypeNameMap::IsTypeName(id))
+  if (PrimitiveTypeNameMap::Lookup(id) != 0 || id == "undefined")
     return true;
   switch (KeyWordMap::Lookup(id)) {
     case KeyWordMap::KeyWord::SEQ_TYPE:
@@ -756,10 +765,10 @@ Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, Attri
       }
     } else {
       if (NextIsValidFloatString()) {
-        Literal literal;
-        PARSE_TOKEN(literal);
+        float value = 0.0f;
+        PARSE_TOKEN(value);
         attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(LocaleIndependentStof(literal.value));
+        attr.set_f(value);
       } else {
         attr.set_type(AttributeProto_AttributeType_GRAPH);
         PARSE(*attr.mutable_g());
@@ -776,22 +785,31 @@ Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, Attri
       case LiteralType::UNDEFINED:
         return ParseError("Internal error");
       case LiteralType::INT_LITERAL:
-        if (expected == AttributeProto_AttributeType_FLOAT) {
-          // Implicit INT->FLOAT cast; parse the text as float to preserve "-0".
-          attr.set_type(AttributeProto_AttributeType_FLOAT);
-          attr.set_f(LocaleIndependentStof(literal.value));
-        } else {
+        if (expected != AttributeProto_AttributeType_FLOAT) {
+          int64_t value = 0;
+          const char* end = literal.value.data() + literal.value.size();
+          // from_chars uses an explicit end pointer, not a NUL terminator.
+          // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+          const auto result = std::from_chars(literal.value.data(), end, value);
+          if (result.ec != std::errc{} || result.ptr != end)
+            return ParseError("Integer literal is invalid or out of range: ", literal.value);
           attr.set_type(AttributeProto_AttributeType_INT);
-          attr.set_i(std::stoll(literal.value));
+          attr.set_i(value);
+          break;
         }
-        break;
-      case LiteralType::FLOAT_LITERAL:
+        // Parse explicit float attributes as float to preserve "-0".
+        [[fallthrough]];
+      case LiteralType::FLOAT_LITERAL: {
+        float value = 0.0f;
+        if (!TryParseFloat(literal.value, value))
+          return ParseError("Invalid floating-point literal: ", literal.value);
         attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(LocaleIndependentStof(literal.value));
+        attr.set_f(value);
         break;
+      }
       case LiteralType::STRING_LITERAL:
         attr.set_type(AttributeProto_AttributeType_STRING);
-        attr.set_s(literal.value);
+        literal.DecodeString(*attr.mutable_s());
         break;
     }
   }
@@ -808,7 +826,7 @@ Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, Attri
 Common::Status OnnxParser::Parse(AttributeProto& attr) {
   attr.Clear();
   std::string name;
-  CHECK_PARSER_STATUS(ParseIdentifier(name));
+  CHECK_PARSER_STATUS(ParseQuotableIdentifier(name));
   return Parse(attr, name);
 }
 
@@ -918,19 +936,20 @@ Common::Status OnnxParser::Parse(NodeProto& node) {
   PARSE(*node.mutable_output());
   MATCH('=');
   std::string domain;
-  std::string id = ParseOptionalIdentifier();
+  std::string id;
+  CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(id));
   while (Matches('.')) {
     if (!domain.empty())
       domain += '.';
     domain += id;
-    CHECK_PARSER_STATUS(ParseIdentifier(id));
+    CHECK_PARSER_STATUS(ParseQuotableIdentifier(id));
   }
   node.set_domain(domain);
   node.set_op_type(id);
 
   if (Matches(':')) {
     std::string overload;
-    CHECK_PARSER_STATUS(ParseIdentifier(overload));
+    CHECK_PARSER_STATUS(ParseQuotableIdentifier(overload));
     node.set_overload(overload);
   }
   PARSE(*node.mutable_attribute());

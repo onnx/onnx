@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "gtest/gtest.h"
+#include "onnx/defs/data_propagators.h"
 #include "onnx/defs/parser.h"
 #include "onnx/defs/schema.h"
 #include "onnx/shape_inference/implementation.h"
@@ -406,5 +407,46 @@ agraph (int32[1,2,3,4,5,6,7,8] x) => (int32[3] w)
   const auto propagated_tsp = RunDataPropagation(code);
   EXPECT_TRUE(CompareShape(propagated_tsp, expected_tsp));
 }
+
+// Calls axisIsZero directly with a rank-1 input. Operator shape validation
+// rejects these axes before data propagation runs, so only a direct call
+// shows whether the helper itself narrows the int64 attribute.
+static bool AxisIsZeroForRank1Input(int64_t axis) {
+  NodeProto node;
+  node.set_op_type("Gather");
+  node.add_input("x");
+  node.add_output("y");
+  auto* attr = node.add_attribute();
+  attr->set_name("axis");
+  attr->set_type(AttributeProto::INT);
+  attr->set_i(axis);
+
+  TypeProto input_type;
+  auto* tensor_type = input_type.mutable_tensor_type();
+  tensor_type->set_elem_type(TensorProto::INT64);
+  tensor_type->mutable_shape()->add_dim()->set_dim_value(3);
+  std::unordered_map<std::string, TypeProto*> valueTypesByName{{"x", &input_type}};
+  std::unordered_map<std::string, const TensorProto*> inputDataByName;
+  std::unordered_map<std::string, TensorShapeProto> generatedShapeDataByName;
+  shape_inference::DataPropagationContextImpl ctx(node, valueTypesByName, inputDataByName, generatedShapeDataByName);
+  return axisIsZero(ctx);
+}
+
+TEST(DataPropagationImplTest, AxisIsZeroAcceptsZeroAndMinusOneForRank1) {
+  EXPECT_TRUE(AxisIsZeroForRank1Input(0));
+  EXPECT_TRUE(AxisIsZeroForRank1Input(-1));
+}
+
+TEST(DataPropagationImplTest, AxisIsZeroDoesNotNarrowLargePositiveAxis) {
+  // 2**32 narrows to 0 as a 32-bit int.
+  EXPECT_FALSE(AxisIsZeroForRank1Input(4294967296LL));
+}
+
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(DataPropagationImplTest, AxisIsZeroRejectsLargeNegativeAxis) {
+  // -(2**32 + 1) narrows to -1 as a 32-bit int, which is axis 0 for rank 1.
+  EXPECT_THROW(AxisIsZeroForRank1Input(-4294967297LL), InferenceError);
+}
+#endif
 
 } // namespace ONNX_NAMESPACE::Test
