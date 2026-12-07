@@ -1,0 +1,78 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Protobuf incremental build
+
+on:
+  pull_request:
+    paths:
+      - CMakeLists.txt
+      - cmake/**
+      - onnx/gen_proto.py
+      - onnx/*.in.proto
+      - pixi.toml
+      - pixi.lock
+      - .github/workflows/proto_incremental_build.yml
+  push:
+    branches: [main]
+    paths:
+      - CMakeLists.txt
+      - cmake/**
+      - onnx/gen_proto.py
+      - onnx/*.in.proto
+      - pixi.toml
+      - pixi.lock
+      - .github/workflows/proto_incremental_build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  incremental-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        namespace: [onnx, onnx_torch]
+        onnx_ml: ['ON', 'OFF']
+    env:
+      ONNX_TEST_NAMESPACE: ${{ matrix.namespace }}
+      ONNX_TEST_ML: ${{ matrix.onnx_ml }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pixi
+        uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          environments: default
+      - name: Build ONNX and check incremental regeneration
+        shell: bash
+        run: |
+          build_dir="$RUNNER_TEMP/onnx-proto-build"
+          pixi run cmake -S . -B "$build_dir" -G Ninja \
+            -DONNX_BUILD_PYTHON=OFF -DONNX_BUILD_TESTS=OFF \
+            -DONNX_USE_PROTOBUF_SHARED_LIBS=ON \
+            -DONNX_NAMESPACE="$ONNX_TEST_NAMESPACE" -DONNX_ML="$ONNX_TEST_ML"
+
+          check_build() {
+            pixi run cmake --build "$build_dir" --target onnx --parallel 2
+            # A second build must not discover work missed by the first one.
+            pixi run ninja -C "$build_dir" -n onnx | tee "$RUNNER_TEMP/onnx-build-plan.txt"
+            grep -Fx 'ninja: no work to do.' "$RUNNER_TEMP/onnx-build-plan.txt"
+          }
+
+          check_build
+          touch onnx/onnx.in.proto onnx/onnx-operators.in.proto onnx/onnx-data.in.proto
+          check_build
+          # Missing protoc and namespace-wrapper headers must be regenerated.
+          rm "$build_dir"/onnx/*.pb.h
+          check_build
