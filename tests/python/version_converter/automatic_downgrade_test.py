@@ -56,6 +56,50 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         mode = "strict_downgrade" if strict_check else "downgrade"
         self._test_op_conversion(op, *args, **kwargs, mode=mode)
 
+    @pytest.mark.parametrize("ceil_mode", [None, 0])
+    def test_average_pool_10_to_9(self, ceil_mode) -> None:
+        attrs = {
+            "kernel_shape": [2, 2],
+            "strides": [2, 2],
+            **({} if ceil_mode is None else {"ceil_mode": ceil_mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("AveragePool", ["input"], ["output"], **attrs)],
+            "average_pool",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "ceil_mode"
+            for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_average_pool_10_to_9_rejects_ceil_mode(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            average_pool (float[1, 1, 4, 4] input) => (float[1, 1, 2, 2] output) {
+                output = AveragePool
+                    <kernel_shape = [2, 2], strides = [2, 2], ceil_mode = 1>
+                    (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="ceil_mode must have value 0"):
+            onnx.version_converter.convert_version(model, 9)
+
     def test_Pack(self) -> None:
         self._test_op_downgrade(
             "Pack",
