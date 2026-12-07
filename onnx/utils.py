@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import tarfile
+import tempfile
 from collections import deque
 from typing import TYPE_CHECKING
 
@@ -217,6 +218,7 @@ def extract_model(
     Arguments:
         input_path (str | os.PathLike): The path to original ONNX model.
         output_path (str | os.PathLike): The path to save the extracted ONNX model.
+            It must not refer to the same file as `input_path`.
         input_names (list of string): The names of the input tensors that to be extracted.
         output_names (list of string): The names of the output tensors that to be extracted.
         check_model (bool): Whether to run model checker on the original model and the extracted model.
@@ -226,6 +228,11 @@ def extract_model(
         raise ValueError(f"Invalid input model path: {input_path}")
     if not output_path:
         raise ValueError("Output model path shall not be empty!")
+    if os.path.exists(output_path) and os.path.samefile(input_path, output_path):
+        raise ValueError(
+            "Output model path shall not refer to the input model: "
+            f"{output_path}. Write the extracted model to a different path."
+        )
     if not input_names:
         raise ValueError("Input tensor names shall not be empty!")
     if not output_names:
@@ -240,8 +247,22 @@ def extract_model(
         onnx.checker.check_model(input_path)
 
     if infer_shapes and os.path.getsize(input_path) > onnx.checker.MAXIMUM_PROTOBUF:
-        onnx.shape_inference.infer_shapes_path(input_path, output_path)
-        model = onnx.load(output_path)
+        # Write the inferred model to a temporary file, not to output_path, so
+        # output_path is only written once extraction has succeeded. The file
+        # goes next to the output, which must be writable anyway. Its external
+        # data still lives next to input_path, so resolve it from there.
+        fd, inferred_path = tempfile.mkstemp(
+            suffix=".onnx",
+            prefix=".extract_model_",
+            dir=os.path.dirname(os.path.abspath(output_path)),
+        )
+        os.close(fd)
+        try:
+            onnx.shape_inference.infer_shapes_path(input_path, inferred_path)
+            model = onnx.load(inferred_path, load_external_data=False)
+        finally:
+            os.remove(inferred_path)
+        onnx.load_external_data_for_model(model, os.path.dirname(input_path))
     elif infer_shapes:
         model = onnx.load(input_path, load_external_data=False)
         model = onnx.shape_inference.infer_shapes(model)

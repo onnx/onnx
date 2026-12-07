@@ -453,14 +453,15 @@ def uses_external_data(tensor: TensorProto) -> bool:
 def remove_external_data_field(tensor: TensorProto, field_key: str) -> None:
     """Removes a field from a Tensor's external_data key-value store.
 
-    Modifies tensor object in place.
+    Every entry with the given key is removed. Modifies tensor object in place.
 
     Arguments:
         tensor (TensorProto): Tensor object from which value will be removed
         field_key (string): The key of the field to be removed
     """
-    for i, field in enumerate(tensor.external_data):
-        if field.key == field_key:
+    # Walk backwards so deleting an entry does not shift the ones still to visit.
+    for i in reversed(range(len(tensor.external_data))):
+        if tensor.external_data[i].key == field_key:
             del tensor.external_data[i]
 
 

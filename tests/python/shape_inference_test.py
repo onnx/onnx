@@ -411,6 +411,7 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._make_matmul_test_all_dims_known(version, (3, 4, 2), (3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (5, 1, 4, 2), (1, 3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (4, 2), (3, 2, 3))
+        self._make_matmul_test_all_dims_known(version, (2, 0), (0, 3))
 
     def _make_matmul_test_allow_unknown(
         self, version, shape1: Any, shape2: Any, expected_out_shape: Any
@@ -6488,6 +6489,8 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_split_num_outputs_far_above_output_count(self) -> None:
         # The attribute must not size an allocation, only the declared outputs do.
+        # Splitting 5 elements into 2**40 chunks leaves a negative last chunk,
+        # so no valid chunking exists and the split dimension stays unknown.
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5,))],
             [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
@@ -6496,8 +6499,38 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._assert_inferred(
             graph,
             [
-                make_tensor_value_info("y", TensorProto.FLOAT, (1,)),
-                make_tensor_value_info("z", TensorProto.FLOAT, (1,)),
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_last_chunk_product_overflows(self) -> None:
+        # Chunks of 2 elements: 2 * 2**62 overflows int64. The last chunk would
+        # be -1, so no valid chunking exists; inference must not overflow.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2**63 - 1,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**62 + 1)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_empty_dimension(self) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (0,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (0,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (0,)),
             ],
         )
 
@@ -15759,6 +15792,86 @@ class TestShapeInference(TestShapeInferenceHelper):
             match=r"For Model paths \(str or os.PathLike\), use infer_shapes_path\(\)\.",
         ):
             onnx.shape_inference.infer_shapes(Path("model.onnx"))
+
+    _OPSET_RANGE_MODEL = """
+        <ir_version: 8, opset_import: ["" : 18, "local" : 1]>
+        agraph (float[2, 3] X) => (Y, Z) {
+            Y = Identity(X)
+            Z = local.F(X)
+        }
+        <domain: "local", opset_import: ["" : 18]>
+        F (x) => (y) { y = Identity(x) }
+        """
+
+    # 2**32 + 18 reads as opset 18 if narrowed to int.
+    _OUT_OF_RANGE_OPSETS = (2**32 + 18, 2**31, 2**63 - 1, -1, -(2**63))
+
+    @staticmethod
+    def _infer_shapes_both_ways(
+        model: onnx.ModelProto, tmp_path: Path
+    ) -> onnx.ModelProto:
+        inferred = onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        onnx.shape_inference.infer_shapes_path(model_path)
+        assert onnx.load(model_path) == inferred
+        return inferred
+
+    def test_opset_version_in_range(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        inferred = self._infer_shapes_both_ways(model, tmp_path)
+        for output in inferred.graph.output:
+            assert output.type.tensor_type.elem_type == TensorProto.FLOAT
+            dims = [d.dim_value for d in output.type.tensor_type.shape.dim]
+            assert dims == [2, 3]
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_model_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_function_opset_version_out_of_range(
+        self, version: int, tmp_path: Path
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        model.functions[0].opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes(model)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path)
+
+    @pytest.mark.parametrize("version", _OUT_OF_RANGE_OPSETS)
+    def test_infer_function_output_types_opset_version_out_of_range(
+        self, version: int
+    ) -> None:
+        model = onnx.parser.parse_model(self._OPSET_RANGE_MODEL)
+        function = model.functions[0]
+        function.opset_import[0].version = version
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="out of supported range"
+        ):
+            onnx.shape_inference.infer_function_output_types(
+                function, [helper.make_tensor_type_proto(TensorProto.FLOAT, [2, 3])], []
+            )
 
 
 class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
