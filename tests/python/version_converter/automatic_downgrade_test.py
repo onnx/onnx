@@ -907,6 +907,46 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             attrs={"blocksize": 2, "mode": "CRD"},
         )
 
+    @pytest.mark.parametrize("mode", [None, "DCR"])
+    def test_depth_to_space_11_to_10(self, mode) -> None:
+        attrs = {
+            "blocksize": 2,
+            **({} if mode is None else {"mode": mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("DepthToSpace", ["input"], ["output"], **attrs)],
+            "depth_to_space",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 4, 2, 2]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "mode" for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_depth_to_space_11_to_10_rejects_crd(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            depth_to_space (float[1, 4, 2, 2] input) => (float[1, 1, 4, 4] output) {
+                output = DepthToSpace <blocksize = 2, mode = "CRD"> (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="mode must have value DCR"):
+            onnx.version_converter.convert_version(model, 10)
+
     def test_space_to_depth_dcr(self) -> None:
         self._test_op_downgrade(
             "SpaceToDepth",
