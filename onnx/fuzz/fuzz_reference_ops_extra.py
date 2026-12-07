@@ -169,7 +169,8 @@ def _rotary_embedding(fdp):
     else:
         x = _floats(fdp, [batch, steps, heads * head_size])
         attrs = {"num_heads": heads}
-    rotary_dim = _pick(fdp, (0, head_size, head_size // 2 * 2))
+    # Zero means full rotation; smaller even sizes leave an unrotated suffix.
+    rotary_dim = _pick(fdp, (0, 2 * _int(fdp, 1, head_size // 2)))
     attrs.update(_optional_attrs(fdp, {"interleaved": _int(fdp, 0, 1)}))
     if rotary_dim:
         attrs["rotary_embedding_dim"] = rotary_dim
