@@ -215,6 +215,7 @@ jobs:
         run: python onnx/fuzz/fuzz_reference_evaluator.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/reference_evaluator/ corpus/reference_evaluator
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Print backtraces for crashes
         if: failure()
