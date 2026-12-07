@@ -16,6 +16,15 @@
 
 namespace ONNX_NAMESPACE::defs::math::utils {
 
+inline constexpr double kPi = 3.14159265358979323846;
+inline constexpr double kTau = 2.0 * kPi;
+
+// Returns ONNX text for a scalar float Constant node. The value is written with enough digits to
+// round-trip a double, so the parser rounds it to float exactly once.
+std::string FloatConstantNode(std::string_view name, double value);
+
+std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name);
+
 std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_types);
 
 std::function<void(OpSchema&)> EinsumOpGenerator(std::vector<std::string> allowed_types);
