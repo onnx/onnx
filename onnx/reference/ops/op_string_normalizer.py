@@ -63,15 +63,22 @@ class StringNormalizer(OpRun):
             )
         else:
             raise RuntimeTypeError("x must be a matrix or a vector.")
+        # Drop only elements emptied by stopword removal; input empty strings stay.
         if len(res.shape) == 2 and res.shape[0] == 1:
-            res = np.array([[w for w in res.tolist()[0] if len(w) > 0]])
+            res = np.array([StringNormalizer._drop_removed(x[0], res[0])])
             if res.shape[1] == 0:
                 res = np.array([[""]])
         elif len(res.shape) == 1:
-            res = np.array([w for w in res.tolist() if len(w) > 0])
+            res = np.array(StringNormalizer._drop_removed(x, res))
             if len(res) == 0:
                 res = np.array([""])
         return (res,)
+
+    @staticmethod
+    def _drop_removed(cin, cout):
+        return [
+            o for i, o in zip(cin.tolist(), cout.tolist(), strict=True) if o or i == ""
+        ]
 
     @staticmethod
     def _run_column(
