@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops._op_common_rnn import get_rnn_activation_functions
 
 
 class CommonRNN(OpRun):
@@ -19,61 +20,22 @@ class CommonRNN(OpRun):
         else:
             raise RuntimeError(f"Unknown direction {self.direction!r}.")
 
-        if (
-            self.activation_alpha is not None
-            and len(self.activation_alpha) != self.num_directions
-        ):
-            raise RuntimeError(
-                f"activation_alpha must have the same size as num_directions={self.num_directions}."
-            )
-        if (
-            self.activation_beta is not None
-            and len(self.activation_beta) != self.num_directions
-        ):
-            raise RuntimeError(
-                f"activation_beta must have the same size as num_directions={self.num_directions}."
-            )
-
-        self.f1 = self.choose_act(
-            self.activations[0],
-            (
-                self.activation_alpha[0]
-                if self.activation_alpha is not None and len(self.activation_alpha) > 0
-                else None
-            ),
-            (
-                self.activation_beta[0]
-                if self.activation_beta is not None and len(self.activation_beta) > 0
-                else None
-            ),
+        # The schema default provides one activation per direction, so
+        # extra values are ignored for a single direction.
+        activations = self.activations
+        if len(activations) > self.num_directions:
+            activations = activations[: self.num_directions]
+        self._activations = get_rnn_activation_functions(
+            activations,
+            self.activation_alpha,
+            self.activation_beta,
+            1,
+            ["Tanh"] * self.num_directions,
         )
-        if len(self.activations) > 1:
-            self.f2 = self.choose_act(
-                self.activations[1],
-                (
-                    self.activation_alpha[1]
-                    if self.activation_alpha is not None
-                    and len(self.activation_alpha) > 1
-                    else None
-                ),
-                (
-                    self.activation_beta[1]
-                    if self.activation_beta is not None
-                    and len(self.activation_beta) > 1
-                    else None
-                ),
-            )
+        self.f1 = self._activations[0][0]
+        if self.num_directions > 1:
+            self.f2 = self._activations[1][0]
         self.n_outputs = len(onnx_node.output)
-
-    def choose_act(self, name, alpha, beta):
-        if name in ("Tanh", "tanh"):
-            return self._f_tanh
-        if name in ("Affine", "affine"):
-            return lambda x: x * alpha + beta
-        raise RuntimeError(f"Unknown activation function {name!r}.")
-
-    def _f_tanh(self, x):
-        return np.tanh(x)
 
     def _run_forward(
         self,
@@ -82,6 +44,7 @@ class CommonRNN(OpRun):
         B: np.ndarray,
         W: np.ndarray,
         H_0: np.ndarray,
+        f,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run a forward pass of the RNN.
 
@@ -91,7 +54,7 @@ class CommonRNN(OpRun):
         h_list = []
         H_t = H_0
         for x in X:
-            H = self.f1(
+            H = f(
                 np.dot(x, np.transpose(W))
                 + np.dot(H_t, np.transpose(R))
                 + np.add(*np.split(B, 2))
@@ -117,7 +80,7 @@ class CommonRNN(OpRun):
         hidden_size=None,
         layout=None,
     ):
-        # TODO: support overridden attributes.
+        # TODO: support clip and sequence_lens.
         self.num_directions = W.shape[0]
 
         hidden_size = R.shape[-1]
@@ -152,6 +115,7 @@ class CommonRNN(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                self.f1,
             )
             # Singleton num_directions axis
             Y = np.expand_dims(Y, 1)
@@ -163,6 +127,7 @@ class CommonRNN(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                self.f1,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -174,6 +139,7 @@ class CommonRNN(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                self.f1,
             )
             Yb, Yb_h = self._run_forward(
                 np.flip(X, axis=0),
@@ -181,6 +147,7 @@ class CommonRNN(OpRun):
                 B[1],
                 W[1],
                 H_0[1],
+                self.f2,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
