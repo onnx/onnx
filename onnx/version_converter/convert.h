@@ -376,6 +376,17 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    // Hardmax-11 accepts a negative axis; Hardmax-1 does not.
+    registerAdapter("Hardmax", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 1);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Hardmax with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
