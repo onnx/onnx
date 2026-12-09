@@ -406,6 +406,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
           axis += rank;
         }
       }
+      // Squeeze-1 shape inference expects the axes in ascending order.
+      std::sort(axes.begin(), axes.end());
       node->is_(kaxes, std::move(axes));
       return node;
     });

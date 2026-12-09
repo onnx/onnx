@@ -1044,3 +1044,16 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="input rank is known"):
             onnx.version_converter.convert_version(model, 10)
+
+    def test_squeeze_11_to_10_mixed_sign_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            squeeze (float[2, 1, 1] x) => (float[2] y) {
+                y = Squeeze <axes = [-1, 1]> (x)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert list(converted.graph.node[0].attribute[0].ints) == [1, 2]
