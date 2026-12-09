@@ -1043,3 +1043,16 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             ReferenceEvaluator(converted).run(None, feeds)[0],
             ReferenceEvaluator(model).run(None, feeds)[0],
         )
+
+    def test_gemm_11_to_8(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            gemm (float[2, 3] a, float[3, 4] b) => (float[2, 4] y) {
+                y = Gemm (a, b)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 8)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Constant", "Gemm"]

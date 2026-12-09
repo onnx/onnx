@@ -55,6 +55,9 @@ class Gemm_11_10 final : public Adapter {
     constant->insertBefore(node);
     constant->t_(kvalue, zero);
     Value* c = constant->output();
+    // Later downgrade steps read the type of this value, e.g. the Constant 9 -> 8 adapter.
+    c->setElemType(elem_type);
+    c->setSizes({});
     if (node->inputs().size() > 2) {
       node->replaceInput(2, c);
     } else {
