@@ -79,6 +79,7 @@ __all__ = [
     "CumSum",
     "DeformConv",
     "DepthToSpace",
+    "DequantizeLinear_10",
     "DequantizeLinear_19",
     "DequantizeLinear_21",
     "DequantizeLinear_23",
@@ -364,6 +365,7 @@ from onnx.reference.ops.op_cum_sum import CumSum
 from onnx.reference.ops.op_deform_conv import DeformConv
 from onnx.reference.ops.op_depth_to_space import DepthToSpace
 from onnx.reference.ops.op_dequantize_linear import (
+    DequantizeLinear_10,
     DequantizeLinear_19,
     DequantizeLinear_21,
     DequantizeLinear_23,

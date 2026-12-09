@@ -62,11 +62,15 @@ class _CommonDequantizeLinear(OpRun):
         )
 
 
-class DequantizeLinear_19(_CommonDequantizeLinear):
+class DequantizeLinear_10(_CommonDequantizeLinear):
     def _run(self, x, x_scale, x_zero_point=None, axis: int = 1):
         if len(x_scale.shape) > 1:
             raise ValueError("Input 2 must be a vector or a number.")
         return super()._run(x, x_scale, x_zero_point, axis)
+
+
+class DequantizeLinear_19(DequantizeLinear_10):
+    pass
 
 
 class DequantizeLinear_21(_CommonDequantizeLinear):
