@@ -1013,3 +1013,35 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("attrs", ["", ", ceil_mode = 0", ", dilations = [1, 1]"])
+    def test_max_pool_10_to_9(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 4, 4] x) => (float[1, 1, 2, 2] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2]{attrs}> (x)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {attribute.name for attribute in converted.graph.node[0].attribute} == {
+            "kernel_shape",
+            "strides",
+        }
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [("ceil_mode = 1", "ceil_mode"), ("dilations = [2, 2]", "dilation")],
+    )
+    def test_max_pool_10_to_9_unsupported_fails(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 5, 5] x) => (float[1, 1, N, M] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2], {attrs}> (x)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 9)
