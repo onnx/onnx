@@ -1075,3 +1075,85 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="must be a constant"):
             onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_negative_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[2, 3] x) => (float[2, 2] y) {
+                starts = Constant <value = int64[1] {1}> ()
+                ends = Constant <value = int64[1] {3}> ()
+                axes = Constant <value = int64[1] {-1}> ()
+                y = Slice (x, starts, ends, axes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        axes = next(a for a in converted.graph.node[0].attribute if a.name == "axes")
+        assert list(axes.ints) == [1]
+
+    def test_slice_10_to_9_custom_domain_constant_fails(self) -> None:
+        starts = helper.make_node(
+            "Constant",
+            [],
+            ["starts"],
+            domain="custom",
+            value=helper.make_tensor("starts", onnx.TensorProto.INT64, [1], [1]),
+        )
+        ends = helper.make_node(
+            "Constant",
+            [],
+            ["ends"],
+            value=helper.make_tensor("ends", onnx.TensorProto.INT64, [1], [3]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    starts,
+                    ends,
+                    helper.make_node("Slice", ["x", "starts", "ends"], ["y"]),
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_unloaded_external_steps_fails(self, tmp_path) -> None:
+        initializers = [
+            onnx.numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+            for name, values in (
+                ("starts", [0]),
+                ("ends", [4]),
+                ("axes", [0]),
+                ("steps", [2]),
+            )
+        ]
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Slice", ["x", "starts", "ends", "axes", "steps"], ["y"]
+                    )
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2])],
+                initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 9)

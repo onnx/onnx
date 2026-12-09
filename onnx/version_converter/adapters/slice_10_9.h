@@ -34,7 +34,7 @@ class Slice_10_9 final : public Adapter {
     }
     if (node->inputs().size() > 3) {
       if (isPresent(node->inputs()[3])) {
-        node->is_(kaxes, readIndices(*graph, node->inputs()[3], "axes"));
+        node->is_(kaxes, normalizeAxes(node, readIndices(*graph, node->inputs()[3], "axes")));
       }
       removeInput(graph, node, 3);
     }
@@ -50,9 +50,28 @@ class Slice_10_9 final : public Adapter {
     return value->node()->kind() != kUndefined;
   }
 
+  static bool isDefaultConstant(const Node* node) {
+    return node->kind() == kConstant && (node->domain().empty() || node->domain() == "ai.onnx");
+  }
+
+  // Slice-1 does not define negative axes.
+  static std::vector<int64_t> normalizeAxes(const Node* node, std::vector<int64_t> axes) {
+    const Value* data = node->inputs()[0];
+    for (int64_t& axis : axes) {
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            data->has_sizes(), "Slice with negative axes can be converted to opset 9 only when the data rank is known")
+        const auto rank = static_cast<int64_t>(data->sizes().size());
+        ONNX_ASSERTM(axis >= -rank, "Slice axis ", axis, " is out of range for data of rank ", rank)
+        axis += rank;
+      }
+    }
+    return axes;
+  }
+
   static std::vector<int64_t> readIndices(const Graph& graph, const Value* value, const char* input_name) {
     const Tensor* tensor = nullptr;
-    if (value->node()->kind() == kConstant && value->node()->hasAttribute(kvalue)) {
+    if (isDefaultConstant(value->node()) && value->node()->hasAttribute(kvalue)) {
       tensor = &value->node()->t(kvalue);
     } else if (graph.is_constant_initializer(value)) {
       const auto it = graph.getInitializer(value->uniqueName());
@@ -62,6 +81,11 @@ class Slice_10_9 final : public Adapter {
     }
     ONNX_ASSERTM(
         tensor != nullptr, "Slice input '", input_name, "' must be a constant to convert it to an attribute of opset 9")
+    ONNX_ASSERTM(
+        tensor->external_data().empty(),
+        "Slice input '",
+        input_name,
+        "' is stored as external data; load the data before converting the model")
     if (tensor->elem_type() == TensorProto_DataType_INT32) {
       const auto values = ParseData<int32_t>(tensor);
       return {values.begin(), values.end()};
@@ -73,7 +97,7 @@ class Slice_10_9 final : public Adapter {
     Value* value = node->inputs()[index];
     node->removeInput(index);
     if (value->uses().empty()) {
-      if (value->node()->kind() == kConstant) {
+      if (isDefaultConstant(value->node())) {
         value->node()->destroy();
       } else if (graph->is_constant_initializer(value)) {
         graph->eraseInitializerAndInput(value);
