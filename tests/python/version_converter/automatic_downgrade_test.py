@@ -1013,3 +1013,40 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("axes", ["-1", "1"])
+    def test_slice_11_to_10(self, axes) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            slice (float[2, 3] x) => (float[2, 2] y) {{
+                starts = Constant <value = int64[1] {{1}}> ()
+                ends = Constant <value = int64[1] {{3}}> ()
+                axes = Constant <value = int64[1] {{{axes}}}> ()
+                y = Slice (x, starts, ends, axes)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_slice_11_to_10_negative_axes_unknown_rank_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            slice (float[2, 3] x) => (float[2, 2] y) {
+                starts = Constant <value = int64[1] {1}> ()
+                ends = Constant <value = int64[1] {3}> ()
+                axes = Constant <value = int64[1] {-1}> ()
+                y = Slice (x, starts, ends, axes)
+            }
+        """)
+        model.graph.input[0].type.tensor_type.ClearField("shape")
+        model.graph.output[0].type.tensor_type.ClearField("shape")
+
+        with pytest.raises(RuntimeError, match="data rank is known"):
+            onnx.version_converter.convert_version(model, 10)
