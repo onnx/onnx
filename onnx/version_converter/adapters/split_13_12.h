@@ -31,34 +31,15 @@ class Split_13_12 : public Adapter {
       node->removeInput(1);
       return node;
     }
-    // Get 'split' from initializer or constant operator
-    // Identify whether we have a Constant Op or an Initializer
+    // Get 'split' from a Constant node or a constant initializer
     Value* const_val = inputs[1];
-    Node* node_ptr = const_val->node();
-    if (node_ptr->kind() == kConstant) {
-      node->is_(ksplit, ReadInt64Tensor(node_ptr->t(kvalue)));
-      // If Constant node isn't used anywhere else, remove it
-      node->removeInput(1);
-      if (const_val->uses().empty()) {
-        node_ptr->destroy();
-      }
-    } else {
-      ONNX_ASSERTM(
-          graph->is_constant_initializer(const_val),
-          "Split input must be constant; dynamic inputs and overridable initializers cannot be converted to attributes.")
-      // Get Value name, find Initializer with same name
-      for (const auto& initializer : graph->initializers()) {
-        if (initializer.name() == inputs[1]->uniqueName()) {
-          node->is_(ksplit, ReadInt64Tensor(initializer));
-          node->removeInput(1);
-          // Remove initializer
-          if (const_val->uses().empty())
-            graph->eraseInitializerAndInput(const_val);
-          break;
-        }
-      }
-    }
-    ONNX_ASSERTM(node->hasAttribute(ksplit), "No initializer or constant input to node found")
+    const Tensor* split = FindConstantTensor(*graph, const_val);
+    ONNX_ASSERTM(
+        split != nullptr,
+        "Split input must be constant; dynamic inputs and overridable initializers cannot be converted to attributes.")
+    node->is_(ksplit, ReadInt64Tensor(*split));
+    node->removeInput(1);
+    RemoveUnusedConstant(*graph, const_val);
     return node;
   }
 };

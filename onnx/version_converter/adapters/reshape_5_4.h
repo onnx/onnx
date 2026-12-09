@@ -27,31 +27,26 @@ class Reshape_5_4 final : public Adapter {
       // No shape input provided, nothing to convert
       return;
     }
-    // Get shape from initializer or constant operator, not actual shape
-    // Identify whether we have a Constant Op or an Initializer
+    // Get shape from a Constant node or an initializer, not actual shape
     Value* const_val = inputs[1];
-    Node* node_ptr = const_val->node();
-    if (node_ptr->kind() == kConstant) {
-      node->is_(kshape, ReadInt64Tensor(node_ptr->t(kvalue)));
-      // If Constant node isn't used anywhere else, remove it
-      node->removeInput(1);
-      if (const_val->uses().empty()) {
-        node_ptr->destroy();
-      }
-    } else {
-      // Get Value name, find Initializer with same name
-      for (const auto& initializer : graph->initializers()) {
-        if (initializer.name() == inputs[1]->uniqueName()) {
-          node->is_(kshape, ReadInt64Tensor(initializer));
-          node->removeInput(1);
-          // Remove initializer
-          if (const_val->uses().empty())
-            graph->eraseInitializerAndInput(const_val);
-          break;
-        }
+    const Tensor* shape = FindConstantTensor(*graph, const_val);
+    if (shape == nullptr) {
+      // Models with IR version < 4 also list every initializer as a graph input.
+      const auto it = graph->getInitializer(const_val->uniqueName());
+      if (it != graph->initializers().end()) {
+        shape = &*it;
       }
     }
-    ONNX_ASSERTM(node->hasAttribute(kshape), "No initializer or constant input to Reshape node found")
+    ONNX_ASSERTM(shape != nullptr, "No initializer or constant input to Reshape node found")
+    node->is_(kshape, ReadInt64Tensor(*shape));
+    node->removeInput(1);
+    if (const_val->uses().empty()) {
+      if (IsDefaultDomainConstant(const_val->node())) {
+        const_val->node()->destroy();
+      } else if (graph->getInitializer(const_val->uniqueName()) != graph->initializers().end()) {
+        graph->eraseInitializerAndInput(const_val);
+      }
+    }
   }
 
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
