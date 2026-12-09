@@ -1013,3 +1013,68 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            'mode = "nearest", coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"',
+            'mode = "linear", coordinate_transformation_mode = "asymmetric"',
+        ],
+    )
+    def test_resize_11_to_10(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        resize = converted.graph.node[-1]
+        assert len(resize.input) == 2
+        assert [attribute.name for attribute in resize.attribute] == ["mode"]
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [
+            (
+                'mode = "cubic", coordinate_transformation_mode = "asymmetric"',
+                "nearest and linear",
+            ),
+            ('mode = "linear"', "asymmetric"),
+            (
+                'mode = "nearest", coordinate_transformation_mode = "asymmetric"',
+                "floor",
+            ),
+        ],
+    )
+    def test_resize_11_to_10_unsupported_attributes_fail(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_sizes_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {
+                roi = Constant <value = float[8] {0, 0, 0, 0, 1, 1, 1, 1}> ()
+                scales = Constant <value = float[0] {}> ()
+                sizes = Constant <value = int64[4] {1, 1, 4, 4}> ()
+                y = Resize <coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"> (x, roi, scales, sizes)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="sizes"):
+            onnx.version_converter.convert_version(model, 10)
