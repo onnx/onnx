@@ -1013,3 +1013,52 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("mode", ["constant", "reflect", "edge"])
+    def test_pad_11_to_10(self, mode) -> None:
+        value = (
+            "value = Constant <value = float {1.5}> ()" if mode == "constant" else ""
+        )
+        pad_inputs = "x, pads, value" if mode == "constant" else "x, pads"
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (float[2, 3] x) => (float[4, 5] y) {{
+                pads = Constant <value = int64[4] {{1, 1, 1, 1}}> ()
+                {value}
+                y = Pad <mode = "{mode}"> ({pad_inputs})
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Pad"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_pad_11_to_10_dynamic_pads_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (float[2, 3] x, int64[4] pads) => (float[M, N] y) {
+                y = Pad (x, pads)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_pad_11_to_10_integer_data_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (int32[2, 3] x) => (int32[4, 5] y) {
+                pads = Constant <value = int64[4] {1, 1, 1, 1}> ()
+                y = Pad (x, pads)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="float16, float and double"):
+            onnx.version_converter.convert_version(model, 10)
