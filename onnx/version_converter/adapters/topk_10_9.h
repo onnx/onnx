@@ -23,8 +23,7 @@ class TopK_10_9 final : public Adapter {
     ONNX_ASSERTM(node->inputs().size() == 2, "TopK in opset 10 requires the K input")
     Value* k = node->inputs()[1];
     const Tensor* tensor = nullptr;
-    if (k->node()->kind() == kConstant &&
-        (k->node()->domain().empty() || k->node()->domain() == "ai.onnx") && k->node()->hasAttribute(kvalue)) {
+    if (isDefaultConstant(k->node()) && k->node()->hasAttribute(kvalue)) {
       tensor = &k->node()->t(kvalue);
     } else if (graph->is_constant_initializer(k)) {
       const auto it = graph->getInitializer(k->uniqueName());
@@ -33,19 +32,27 @@ class TopK_10_9 final : public Adapter {
       }
     }
     ONNX_ASSERTM(tensor != nullptr, "TopK input 'K' must be a constant to convert it to an attribute of opset 9")
+    ONNX_ASSERTM(
+        tensor->external_data().empty(),
+        "TopK input 'K' is stored as external data; load the data before converting the model")
     const std::vector<int64_t> values = ReadInt64Tensor(*tensor);
     ONNX_ASSERTM(values.size() == 1, "TopK input 'K' must hold exactly one value")
     node->i_(kk, values[0]);
 
     node->removeInput(1);
     if (k->uses().empty()) {
-      if (k->node()->kind() == kConstant) {
+      if (isDefaultConstant(k->node())) {
         k->node()->destroy();
       } else if (graph->is_constant_initializer(k)) {
         graph->eraseInitializerAndInput(k);
       }
     }
     return node;
+  }
+
+ private:
+  static bool isDefaultConstant(const Node* node) {
+    return node->kind() == kConstant && (node->domain().empty() || node->domain() == "ai.onnx");
   }
 };
 

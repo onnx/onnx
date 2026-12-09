@@ -1046,3 +1046,34 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="must be a constant"):
             onnx.version_converter.convert_version(model, 9)
+
+    def test_topk_10_to_9_custom_domain_constant_fails(self) -> None:
+        k = helper.make_node(
+            "Constant",
+            [],
+            ["k"],
+            domain="custom",
+            value=helper.make_tensor("k", onnx.TensorProto.INT64, [1], [2]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [k, helper.make_node("TopK", ["x", "k"], ["values", "indices"])],
+                "topk",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+                [
+                    helper.make_tensor_value_info(
+                        "values", onnx.TensorProto.FLOAT, None
+                    ),
+                    helper.make_tensor_value_info(
+                        "indices", onnx.TensorProto.INT64, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
