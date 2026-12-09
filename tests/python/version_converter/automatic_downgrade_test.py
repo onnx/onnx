@@ -1013,3 +1013,40 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    def test_if_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            if_same (bool cond) => (float[2] y) {
+                y = If (cond) <
+                    then_branch = then_graph () => (float[2] a) {
+                        a = Constant <value = float[2] {1, 2}> ()
+                    },
+                    else_branch = else_graph () => (float[2] b) {
+                        b = Constant <value = float[2] {3, 4}> ()
+                    }
+                >
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+
+    def test_if_11_to_10_different_branch_shapes_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            if_different (bool cond) => (float[N] y) {
+                y = If (cond) <
+                    then_branch = then_graph () => (float[2] a) {
+                        a = Constant <value = float[2] {1, 2}> ()
+                    },
+                    else_branch = else_graph () => (float[3] b) {
+                        b = Constant <value = float[3] {3, 4, 5}> ()
+                    }
+                >
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="same shape"):
+            onnx.version_converter.convert_version(model, 10)
