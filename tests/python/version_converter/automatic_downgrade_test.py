@@ -1025,6 +1025,8 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         converted = onnx.version_converter.convert_version(model, 10)
 
         onnx.checker.check_model(converted, full_check=True)
+        axis = next(a for a in converted.graph.node[0].attribute if a.name == "axis")
+        assert axis.i == 1
         x = np.arange(6, dtype=np.float32).reshape(2, 3)
         for got, expected in zip(
             ReferenceEvaluator(converted).run(None, {"x": x}),
