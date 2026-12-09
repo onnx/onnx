@@ -1066,7 +1066,7 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         # A custom-domain operator named Constant need not produce its `value`
         # attribute, so it must not be folded into an attribute.
         model, to_opset = _make_constant_input_model(op, custom_constant=True)
-        with pytest.raises(RuntimeError, match=r"[Cc]onstant|unavailable input"):
+        with pytest.raises(RuntimeError, match=r"(?i)constant|unavailable input"):
             onnx.version_converter.convert_version(model, to_opset)
 
     @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
