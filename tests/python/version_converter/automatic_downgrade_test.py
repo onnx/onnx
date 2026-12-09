@@ -1038,3 +1038,29 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             if attribute.name.endswith("_axes")
         }
         assert axes == {"scan_input_axes": [1], "scan_output_axes": [1]}
+
+    @pytest.mark.parametrize("attr", ["scan_input_axes", "scan_output_axes"])
+    def test_scan_11_to_10_negative_axes_unknown_rank_fails(self, attr) -> None:
+        body = helper.make_graph(
+            [helper.make_node("Identity", ["e"], ["o"])],
+            "body",
+            [helper.make_tensor_value_info("e", onnx.TensorProto.FLOAT, None)],
+            [helper.make_tensor_value_info("o", onnx.TensorProto.FLOAT, None)],
+        )
+        scan = helper.make_node(
+            "Scan", ["x"], ["y"], num_scan_inputs=1, body=body, **{attr: [-1]}
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [scan],
+                "scan",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, None)],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        with pytest.raises(
+            RuntimeError, match="rank of each affected scan value is known"
+        ):
+            onnx.version_converter.convert_version(model, 10)
