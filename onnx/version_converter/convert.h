@@ -369,6 +369,19 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMin", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(11), OpSetID(10)));
+    // Compress-11 accepts a negative axis; Compress-9 does not.
+    registerAdapter("Compress", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (node->hasAttribute(kaxis)) {
+        const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+        if (axis < 0) {
+          ONNX_ASSERTM(
+              node->inputs()[0]->has_sizes(),
+              "Compress with a negative axis can be converted to opset 10 only when the input rank is known")
+          node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+        }
+      }
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("Concat", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Conv", OpSetID(11), OpSetID(10)));
