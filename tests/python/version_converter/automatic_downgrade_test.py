@@ -1046,3 +1046,50 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="negative indices"):
             onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("dtype", [np.int8, np.int16, np.float16])
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_one_hot_11_to_10_negative_small_type_indices_fails(
+        self, dtype, raw
+    ) -> None:
+        values = np.array([1, -1], dtype=dtype)
+        if raw:
+            tensor = onnx.numpy_helper.from_array(values, "indices")
+        else:
+            tensor = helper.make_tensor(
+                "indices",
+                helper.np_dtype_to_tensor_dtype(values.dtype),
+                values.shape,
+                values.tolist(),
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Constant", [], ["indices"], value=tensor),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["depth"],
+                        value=helper.make_tensor(
+                            "depth", onnx.TensorProto.INT64, [], [4]
+                        ),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["values"],
+                        value=helper.make_tensor(
+                            "values", onnx.TensorProto.FLOAT, [2], [0, 1]
+                        ),
+                    ),
+                    helper.make_node("OneHot", ["indices", "depth", "values"], ["y"]),
+                ],
+                "one_hot",
+                [],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        with pytest.raises(RuntimeError, match="negative indices"):
+            onnx.version_converter.convert_version(model, 10)
