@@ -62,6 +62,7 @@
 #include "onnx/version_converter/adapters/scatter_10_11.h"
 #include "onnx/version_converter/adapters/scatter_16_15.h"
 #include "onnx/version_converter/adapters/scatter_18_17.h"
+#include "onnx/version_converter/adapters/slice_10_9.h"
 #include "onnx/version_converter/adapters/slice_9_10.h"
 #include "onnx/version_converter/adapters/softmax_12_13.h"
 #include "onnx/version_converter/adapters/softmax_13_12.h"
@@ -309,6 +310,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     /******** 10 -> 9 ********/
     registerAdapter("AveragePool", 10, 9, RemoveAttribute(kceil_mode, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(10), OpSetID(9)));
+    registerAdapter(std::make_unique<Slice_10_9>());
 
     /******** 10 -> 11 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(10), OpSetID(11)));

@@ -1013,3 +1013,65 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("extra", [[], ["axes"], ["axes", "steps"]])
+    def test_slice_10_to_9(self, extra) -> None:
+        constants = {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1], "steps": [1, 1]}
+        names = ["starts", "ends", *extra]
+        nodes = [
+            helper.make_node(
+                "Constant",
+                [],
+                [name],
+                value=helper.make_tensor(
+                    name, onnx.TensorProto.INT64, [2], constants[name]
+                ),
+            )
+            for name in names
+        ]
+        nodes.append(helper.make_node("Slice", ["x", *names], ["y"]))
+        graph = helper.make_graph(
+            nodes,
+            "slice",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Slice"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_slice_10_to_9_steps_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x) => (float[1, 2] y) {
+                starts = Constant <value = int64[2] {1, 0}> ()
+                ends = Constant <value = int64[2] {3, 4}> ()
+                axes = Constant <value = int64[2] {0, 1}> ()
+                steps = Constant <value = int64[2] {2, 2}> ()
+                y = Slice (x, starts, ends, axes, steps)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="every step must be 1"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_dynamic_starts_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x, int64[2] starts) => (float[M, N] y) {
+                ends = Constant <value = int64[2] {3, 3}> ()
+                y = Slice (x, starts, ends)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
