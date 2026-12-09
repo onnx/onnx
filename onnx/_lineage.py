@@ -51,6 +51,54 @@ def check_entry(entry: Any, index: int) -> None:
             )
 
 
+def _check_json_strings(value: Any, index: int) -> None:
+    """Reject object keys that JSON would coerce and invalid Unicode strings."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(
+                f"lineage entry {index} contains a string that is not valid UTF-8"
+            ) from None
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"lineage entry {index}: JSON object keys must be strings"
+                )
+            _check_json_strings(key, index)
+            _check_json_strings(child, index)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _check_json_strings(child, index)
+
+
+def append(value: str | None, entry: dict[str, Any]) -> str:
+    """Validate and append ``entry`` without re-serializing existing entries."""
+    entries = [] if value is None else parse(value)
+    index = len(entries)
+    check_entry(entry, index)
+
+    # Serialize before mutating the model. In particular, allow_nan=False
+    # rejects non-finite floats and json.dumps detects unsupported values and
+    # circular references. Check keys separately because json.dumps otherwise
+    # coerces integer, float, boolean, and null object keys to strings.
+    serialized_entry = json.dumps(entry, allow_nan=False, separators=(",", ":"))
+    _check_json_strings(entry, index)
+
+    if value is None:
+        return f"[{serialized_entry}]"
+
+    # parse() established that the last closing bracket terminates the array.
+    # Insert before it so every byte of the earlier entries remains unchanged.
+    closing_bracket = value.rfind("]")
+    separator = "," if entries else ""
+    return (
+        f"{value[:closing_bracket]}{separator}{serialized_entry}"
+        f"{value[closing_bracket:]}"
+    )
+
+
 def parse(value: str) -> list[dict[str, Any]]:
     """Parse the value of an ``onnx.lineage`` metadata property.
 

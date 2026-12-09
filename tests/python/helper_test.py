@@ -1343,6 +1343,41 @@ class TestLineage:
             {"tool": "u", "version": "2", "action": "optimize"},
         ]
 
+    def test_append_preserves_existing_json_text(self) -> None:
+        model = _lineage_model()
+        earlier = (
+            '[ {"tool":"t","version":"1","action":"export",'
+            '"details":{"precise":9007199254740993.0,"huge":1e400}} ]\n'
+        )
+        model.metadata_props.add(key="onnx.lineage", value=earlier)
+        helper.append_model_lineage(model, "u", "2", "optimize")
+        expected = (
+            earlier[: earlier.rfind("]")]
+            + ',{"tool":"u","version":"2","action":"optimize"}'
+            + earlier[earlier.rfind("]") :]
+        )
+        assert _lineage_values(model) == [expected]
+
+    def test_append_rejects_non_string_details_keys(self) -> None:
+        model = _lineage_model()
+        with pytest.raises(TypeError, match="JSON object keys must be strings"):
+            helper.append_model_lineage(
+                model,
+                "t",
+                "1",
+                "export",
+                details={"inner": {1: "one", "1": "two"}},
+            )
+        assert _lineage_values(model) == []
+
+    def test_append_rejects_invalid_unicode_atomically(self) -> None:
+        model = _lineage_model()
+        with pytest.raises(ValueError, match="valid UTF-8"):
+            helper.append_model_lineage(model, "t", "\ud800", "export")
+        assert _lineage_values(model) == []
+        assert model.producer_name == "exporter"
+        assert model.producer_version == "1"
+
     @pytest.mark.parametrize(
         "kwargs",
         [

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import collections.abc
 import functools
-import json
 import math
 import numbers
 import typing
@@ -443,17 +442,18 @@ def append_model_lineage(
         entry["details"] = details
     if input_sha256 is not None:
         entry["input_sha256"] = input_sha256
-    entries = get_model_lineage(model)
-    _lineage.check_entry(entry, len(entries))
-    entries.append(entry)
-    value = json.dumps(entries, allow_nan=False, separators=(",", ":"))
+    lineage_props = [
+        prop for prop in model.metadata_props if prop.key == _lineage.LINEAGE_KEY
+    ]
+    if len(lineage_props) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    lineage_prop = lineage_props[0] if lineage_props else None
+    value = _lineage.append(lineage_prop.value if lineage_prop else None, entry)
 
-    for prop in model.metadata_props:
-        if prop.key == _lineage.LINEAGE_KEY:
-            prop.value = value
-            break
-    else:
+    if lineage_prop is None:
         model.metadata_props.add(key=_lineage.LINEAGE_KEY, value=value)
+    else:
+        lineage_prop.value = value
     if set_producer:
         model.producer_name = tool
         model.producer_version = version
