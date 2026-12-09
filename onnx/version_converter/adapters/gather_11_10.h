@@ -25,9 +25,11 @@ class Gather_11_10 final : public Adapter {
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
     ONNX_ASSERTM(node->inputs().size() == 2, "Gather requires the data and indices inputs")
     const Value* indices = node->inputs()[1];
+    const Node* producer = indices->node();
     const Tensor* tensor = nullptr;
-    if (indices->node()->kind() == kConstant && indices->node()->hasAttribute(kvalue)) {
-      tensor = &indices->node()->t(kvalue);
+    if (producer->kind() == kConstant && (producer->domain().empty() || producer->domain() == "ai.onnx") &&
+        producer->hasAttribute(kvalue)) {
+      tensor = &producer->t(kvalue);
     } else if (graph->is_constant_initializer(indices)) {
       const auto it = graph->getInitializer(indices->uniqueName());
       if (it != graph->initializers().end()) {
@@ -37,6 +39,10 @@ class Gather_11_10 final : public Adapter {
     if (tensor == nullptr) {
       return node;
     }
+    ONNX_ASSERTM(
+        tensor->external_data().empty(),
+        "Gather indices are stored as external data and cannot be checked for negative values; load the data before "
+        "converting the model")
     std::vector<int64_t> values;
     if (tensor->elem_type() == TensorProto_DataType_INT32) {
       const auto int32_values = ParseData<int32_t>(tensor);

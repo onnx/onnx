@@ -1055,3 +1055,22 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="negative indices"):
             onnx.version_converter.convert_version(model, 10)
+
+    def test_gather_11_to_10_unloaded_external_indices_fails(self, tmp_path) -> None:
+        indices = onnx.numpy_helper.from_array(
+            np.array([0, -1], dtype=np.int64), "indices"
+        )
+        graph = helper.make_graph(
+            [helper.make_node("Gather", ["data", "indices"], ["y"])],
+            "gather",
+            [helper.make_tensor_value_info("data", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 4])],
+            [indices],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 10)
