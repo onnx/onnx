@@ -100,8 +100,8 @@ class OneHot_11_10 final : public Adapter {
         values.push_back(static_cast<int8_t>(raw[i]));
       } else {
         const auto bits = static_cast<uint16_t>(
-            static_cast<uint16_t>(static_cast<unsigned char>(raw[i])) |
-            static_cast<uint16_t>(static_cast<unsigned char>(raw[i + 1]) << 8));
+            static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) |
+            (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8U));
         values.push_back(static_cast<int16_t>(bits));
       }
     }
@@ -118,16 +118,17 @@ class OneHot_11_10 final : public Adapter {
       for (size_t i = 0; i < raw.size(); i += 2) {
         patterns.push_back(
             static_cast<uint16_t>(
-                static_cast<uint16_t>(static_cast<unsigned char>(raw[i])) |
-                static_cast<uint16_t>(static_cast<unsigned char>(raw[i + 1]) << 8)));
+                static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) |
+                (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8U)));
       }
     } else {
       for (int32_t value : tensor.int32s()) {
-        patterns.push_back(static_cast<uint16_t>(value & 0xffff));
+        patterns.push_back(static_cast<uint16_t>(static_cast<uint32_t>(value) & 0xffffU));
       }
     }
-    for (uint16_t bits : patterns) {
-      ONNX_ASSERTM((bits & 0x8000) == 0 || (bits & 0x7fff) == 0, "OneHot in opset 10 does not accept negative indices")
+    for (const uint32_t bits : patterns) {
+      ONNX_ASSERTM(
+          (bits & 0x8000U) == 0U || (bits & 0x7fffU) == 0U, "OneHot in opset 10 does not accept negative indices")
     }
   }
 };
