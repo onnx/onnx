@@ -1062,3 +1062,52 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="float16, float and double"):
             onnx.version_converter.convert_version(model, 10)
+
+    def test_pad_11_to_10_float16_value(self) -> None:
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["pads"],
+                        value=helper.make_tensor(
+                            "pads", onnx.TensorProto.INT64, [2], [1, 1]
+                        ),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["value"],
+                        value=onnx.numpy_helper.from_array(
+                            np.array(1.5, dtype=np.float16), "value"
+                        ),
+                    ),
+                    helper.make_node("Pad", ["x", "pads", "value"], ["y"]),
+                ],
+                "pad",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT16, [2])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT16, [4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {
+            a.name: a.f for a in converted.graph.node[0].attribute if a.name == "value"
+        } == {"value": 1.5}
+
+    def test_pad_11_to_10_inexact_double_value_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (double[1] x) => (double[3] y) {
+                pads = Constant <value = int64[2] {1, 1}> ()
+                value = Constant <value = double {16777217}> ()
+                y = Pad (x, pads, value)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="cannot be represented exactly"):
+            onnx.version_converter.convert_version(model, 10)

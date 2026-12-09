@@ -6,7 +6,11 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <string>
 
 #include "onnx/defs/tensor_util.h"
 #include "onnx/version_converter/adapters/adapter.h"
@@ -16,7 +20,8 @@ namespace ONNX_NAMESPACE::version_conversion {
 // Pad-11 reads pads and constant_value from inputs and accepts integer data.
 // Pad-2 reads them from the pads and value attributes and accepts only
 // float16, float and double data. Constant inputs move back to attributes;
-// dynamic inputs and integer data are rejected.
+// dynamic inputs, values that a float attribute cannot hold exactly, and
+// integer data are rejected.
 class Pad_11_10 final : public Adapter {
  public:
   explicit Pad_11_10() : Adapter("Pad", OpSetID(11), OpSetID(10)) {}
@@ -38,6 +43,9 @@ class Pad_11_10 final : public Adapter {
         ONNX_ASSERTM(tensor.elem_num() == 1, "Pad input 'constant_value' must hold exactly one value")
         double constant_value = 0;
         switch (tensor.elem_type()) {
+          case TensorProto_DataType_FLOAT16:
+            constant_value = halfToFloat(readHalfBits(tensor));
+            break;
           case TensorProto_DataType_FLOAT:
             constant_value = ParseData<float>(&tensor).at(0);
             break;
@@ -51,6 +59,12 @@ class Pad_11_10 final : public Adapter {
                 tensor.elem_type(),
                 " cannot be converted to the float attribute 'value' of opset 10")
         }
+        // Float attributes are serialized as float32.
+        ONNX_ASSERTM(
+            std::isnan(constant_value) || static_cast<double>(static_cast<float>(constant_value)) == constant_value,
+            "Pad input 'constant_value' value ",
+            constant_value,
+            " cannot be represented exactly by the float attribute 'value' of opset 10")
         node->f_(kvalue, constant_value);
       }
       removeInput(graph, node, 2);
@@ -62,9 +76,13 @@ class Pad_11_10 final : public Adapter {
   }
 
  private:
+  static bool isDefaultConstant(const Node* node) {
+    return node->kind() == kConstant && (node->domain().empty() || node->domain() == "ai.onnx");
+  }
+
   static const Tensor& constantTensor(const Graph& graph, const Value* value, const char* input_name) {
     const Tensor* tensor = nullptr;
-    if (value->node()->kind() == kConstant && value->node()->hasAttribute(kvalue)) {
+    if (isDefaultConstant(value->node()) && value->node()->hasAttribute(kvalue)) {
       tensor = &value->node()->t(kvalue);
     } else if (graph.is_constant_initializer(value)) {
       const auto it = graph.getInitializer(value->uniqueName());
@@ -74,6 +92,11 @@ class Pad_11_10 final : public Adapter {
     }
     ONNX_ASSERTM(
         tensor != nullptr, "Pad input '", input_name, "' must be a constant to convert it to an attribute of opset 10")
+    ONNX_ASSERTM(
+        tensor->external_data().empty(),
+        "Pad input '",
+        input_name,
+        "' is stored as external data; load the data before converting the model")
     return *tensor;
   }
 
@@ -81,12 +104,39 @@ class Pad_11_10 final : public Adapter {
     Value* value = node->inputs()[index];
     node->removeInput(index);
     if (value->uses().empty()) {
-      if (value->node()->kind() == kConstant) {
+      if (isDefaultConstant(value->node())) {
         value->node()->destroy();
       } else if (graph->is_constant_initializer(value)) {
         graph->eraseInitializerAndInput(value);
       }
     }
+  }
+
+  // float16 values are stored as 16-bit patterns, either in int32_data or as
+  // two little-endian bytes of raw_data.
+  static uint16_t readHalfBits(const Tensor& tensor) {
+    if (tensor.is_raw_data()) {
+      const std::string& raw = tensor.raw();
+      ONNX_ASSERTM(raw.size() == 2, "float16 tensor must hold 2 raw bytes per value")
+      return static_cast<uint16_t>(
+          static_cast<uint16_t>(static_cast<unsigned char>(raw[0])) |
+          static_cast<uint16_t>(static_cast<unsigned char>(raw[1]) << 8));
+    }
+    return static_cast<uint16_t>(tensor.int32s().at(0) & 0xffff);
+  }
+
+  static double halfToFloat(uint16_t bits) {
+    const int exponent = (bits >> 10) & 0x1f;
+    const int mantissa = bits & 0x3ff;
+    double magnitude = 0;
+    if (exponent == 0) {
+      magnitude = std::ldexp(static_cast<double>(mantissa), -24);
+    } else if (exponent == 0x1f) {
+      magnitude = mantissa == 0 ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
+    } else {
+      magnitude = std::ldexp(static_cast<double>(mantissa | 0x400), exponent - 25);
+    }
+    return (bits & 0x8000) != 0 ? -magnitude : magnitude;
   }
 };
 
