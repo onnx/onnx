@@ -28,7 +28,7 @@ class Slice_11_10 final : public Adapter {
     }
     Value* axes = node->inputs()[3];
     const Tensor* tensor = nullptr;
-    if (axes->node()->kind() == kConstant && axes->node()->hasAttribute(kvalue)) {
+    if (isDefaultConstant(axes->node()) && axes->node()->hasAttribute(kvalue)) {
       tensor = &axes->node()->t(kvalue);
     } else if (graph->is_constant_initializer(axes)) {
       const auto it = graph->getInitializer(axes->uniqueName());
@@ -39,6 +39,10 @@ class Slice_11_10 final : public Adapter {
     if (tensor == nullptr) {
       return node;
     }
+    ONNX_ASSERTM(
+        tensor->external_data().empty(),
+        "Slice axes are stored as external data and cannot be checked for negative values; load the data before "
+        "converting the model")
 
     const auto elem_type = tensor->elem_type();
     std::vector<int64_t> values;
@@ -75,15 +79,22 @@ class Slice_11_10 final : public Adapter {
     Node* constant = graph->create(kConstant);
     constant->insertBefore(node);
     constant->t_(kvalue, normalized);
+    constant->output()->setElemType(elem_type);
+    constant->output()->setSizes({Dimension(static_cast<int64_t>(values.size()))});
     node->replaceInput(3, constant->output());
     if (axes->uses().empty()) {
-      if (axes->node()->kind() == kConstant) {
+      if (isDefaultConstant(axes->node())) {
         axes->node()->destroy();
       } else if (graph->is_constant_initializer(axes)) {
         graph->eraseInitializerAndInput(axes);
       }
     }
     return node;
+  }
+
+ private:
+  static bool isDefaultConstant(const Node* node) {
+    return node->kind() == kConstant && (node->domain().empty() || node->domain() == "ai.onnx");
   }
 };
 

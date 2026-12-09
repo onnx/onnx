@@ -1029,6 +1029,13 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         converted = onnx.version_converter.convert_version(model, 10)
 
         onnx.checker.check_model(converted, full_check=True)
+        slice_node = converted.graph.node[-1]
+        axes_node = next(
+            node
+            for node in converted.graph.node
+            if node.output[0] == slice_node.input[3]
+        )
+        assert onnx.numpy_helper.to_array(axes_node.attribute[0].t).tolist() == [1]
         x = np.arange(6, dtype=np.float32).reshape(2, 3)
         assert_allclose(
             ReferenceEvaluator(converted).run(None, {"x": x})[0],
