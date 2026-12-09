@@ -1013,3 +1013,28 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    def test_scan_11_to_10_negative_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            scan (float[2, 3] x) => (float[2, 3] y) {
+                y = Scan (x) <
+                    num_scan_inputs = 1,
+                    scan_input_axes = [-1],
+                    scan_output_axes = [-1],
+                    body = body_graph (float[2] e) => (float[2] o) {
+                        o = Identity (e)
+                    }
+                >
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        axes = {
+            attribute.name: list(attribute.ints)
+            for attribute in converted.graph.node[0].attribute
+            if attribute.name.endswith("_axes")
+        }
+        assert axes == {"scan_input_axes": [1], "scan_output_axes": [1]}
