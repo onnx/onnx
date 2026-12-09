@@ -1013,3 +1013,55 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("bounds", [("lo", "hi"), ("lo",), ("", "hi"), ()])
+    def test_clip_11_to_10(self, bounds) -> None:
+        nodes = []
+        if "lo" in bounds:
+            nodes.append(
+                helper.make_node(
+                    "Constant",
+                    [],
+                    ["lo"],
+                    value=helper.make_tensor("lo", onnx.TensorProto.FLOAT, [], [-0.5]),
+                )
+            )
+        if "hi" in bounds:
+            nodes.append(
+                helper.make_node(
+                    "Constant",
+                    [],
+                    ["hi"],
+                    value=helper.make_tensor("hi", onnx.TensorProto.FLOAT, [], [0.5]),
+                )
+            )
+        nodes.append(helper.make_node("Clip", ["x", *bounds], ["y"]))
+        graph = helper.make_graph(
+            nodes,
+            "clip",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Clip"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.linspace(-1, 1, 6, dtype=np.float32).reshape(2, 3)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_clip_11_to_10_dynamic_bound_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            clip (float[2, 3] x, float lo) => (float[2, 3] y) {
+                y = Clip (x, lo)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 10)
