@@ -35,6 +35,16 @@ struct OpsetMap : public OpsetMapBase {
  public:
   // Construct a map representing the opset versions required by a model.
   explicit OpsetMap(const ModelProto& model) {
+    // Reject negative and out-of-range imports, including unused domains and
+    // unselected local functions, before the caller mutates the model.
+    for (const auto& opset : model.opset_import()) {
+      checker::check_opset_version(opset.version(), opset.domain());
+    }
+    for (const auto& function : model.functions()) {
+      for (const auto& opset : function.opset_import()) {
+        checker::check_opset_version(opset.version(), opset.domain());
+      }
+    }
     (void)Add(model.opset_import());
   }
 
@@ -585,7 +595,7 @@ struct InlinerImpl {
       }
     }
     if (schema_registry != nullptr) {
-      const int domain_version = static_cast<int>(GetDomainVersion(model, domain));
+      const int domain_version = checker::check_opset_version(GetDomainVersion(model, domain), domain);
       const auto* const op_schema = schema_registry->GetSchema(node.op_type(), domain_version, domain);
 
       if (op_schema == nullptr) {
