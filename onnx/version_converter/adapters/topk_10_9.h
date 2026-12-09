@@ -23,7 +23,8 @@ class TopK_10_9 final : public Adapter {
     ONNX_ASSERTM(node->inputs().size() == 2, "TopK in opset 10 requires the K input")
     Value* k = node->inputs()[1];
     const Tensor* tensor = nullptr;
-    if (k->node()->kind() == kConstant && k->node()->hasAttribute(kvalue)) {
+    if (k->node()->kind() == kConstant &&
+        (k->node()->domain().empty() || k->node()->domain() == "ai.onnx") && k->node()->hasAttribute(kvalue)) {
       tensor = &k->node()->t(kvalue);
     } else if (graph->is_constant_initializer(k)) {
       const auto it = graph->getInitializer(k->uniqueName());
