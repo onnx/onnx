@@ -124,24 +124,25 @@ class Clip_11_10 final : public Adapter {
       const std::string& raw = tensor.raw();
       ONNX_ASSERTM(raw.size() == 2, "float16 tensor must hold 2 raw bytes per value")
       return static_cast<uint16_t>(
-          static_cast<uint16_t>(static_cast<unsigned char>(raw[0])) |
-          static_cast<uint16_t>(static_cast<unsigned char>(raw[1]) << 8));
+          static_cast<uint32_t>(static_cast<unsigned char>(raw[0])) |
+          (static_cast<uint32_t>(static_cast<unsigned char>(raw[1])) << 8U));
     }
-    return static_cast<uint16_t>(tensor.int32s().at(0) & 0xffff);
+    return static_cast<uint16_t>(static_cast<uint32_t>(tensor.int32s().at(0)) & 0xffffU);
   }
 
-  static double halfToFloat(uint16_t bits) {
-    const int exponent = (bits >> 10) & 0x1f;
-    const int mantissa = bits & 0x3ff;
+  static double halfToFloat(uint16_t half) {
+    const uint32_t bits = half;
+    const uint32_t exponent = (bits >> 10U) & 0x1fU;
+    const uint32_t mantissa = bits & 0x3ffU;
     double magnitude = 0;
-    if (exponent == 0) {
+    if (exponent == 0U) {
       magnitude = std::ldexp(static_cast<double>(mantissa), -24);
-    } else if (exponent == 0x1f) {
-      magnitude = mantissa == 0 ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
+    } else if (exponent == 0x1fU) {
+      magnitude = mantissa == 0U ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
     } else {
-      magnitude = std::ldexp(static_cast<double>(mantissa | 0x400), exponent - 25);
+      magnitude = std::ldexp(static_cast<double>(mantissa | 0x400U), static_cast<int>(exponent) - 25);
     }
-    return (bits & 0x8000) != 0 ? -magnitude : magnitude;
+    return (bits & 0x8000U) != 0U ? -magnitude : magnitude;
   }
 };
 
