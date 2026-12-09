@@ -98,4 +98,35 @@ int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_a
   }
   return axis;
 }
+
+void AssertTensorDataLoaded(const Tensor& tensor) {
+  ONNX_ASSERTM(
+      tensor.external_data().empty(),
+      "Tensor '",
+      tensor.name(),
+      "' is stored as external data that has not been loaded; load the external data before converting the model")
+}
+
+const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
+  const Node* producer = value->node();
+  if (IsDefaultDomainConstant(producer)) {
+    return producer->hasAttribute(kvalue) ? &producer->t(kvalue) : nullptr;
+  }
+  if (!graph.is_constant_initializer(value)) {
+    return nullptr;
+  }
+  const auto it = graph.getInitializer(value->uniqueName());
+  return it == graph.initializers().end() ? nullptr : &*it;
+}
+
+void RemoveUnusedConstant(Graph& graph, Value* value) {
+  if (!value->uses().empty()) {
+    return;
+  }
+  if (IsDefaultDomainConstant(value->node())) {
+    value->node()->destroy();
+  } else if (graph.is_constant_initializer(value)) {
+    graph.eraseInitializerAndInput(value);
+  }
+}
 } // namespace ONNX_NAMESPACE::version_conversion

@@ -9,8 +9,55 @@ import pytest
 from numpy.testing import assert_allclose
 
 import onnx
-from onnx import helper
+from onnx import TensorProto, helper, numpy_helper
 from onnx.reference import ReferenceEvaluator
+
+# Downgrades that turn a constant input into an attribute: (operator, initial opset,
+# target opset, input name, constant value, node inputs, output count, input shape).
+_CONSTANT_INPUT_CASES = {
+    "Reshape": (5, 4, "shape", np.array([3, 2], np.int64), ["x", "shape"], 1, [2, 3]),
+    "Squeeze": (13, 12, "axes", np.array([1], np.int64), ["x", "axes"], 1, [2, 1]),
+    "Split": (13, 12, "split", np.array([1, 2], np.int64), ["x", "split"], 2, [3]),
+    "Upsample": (
+        9,
+        8,
+        "scales",
+        np.array([1, 1, 2, 2], np.float32),
+        ["x", "scales"],
+        1,
+        [1, 1, 2, 2],
+    ),
+    "DFT": (20, 19, "axis", np.array(1, np.int64), ["x", "", "axis"], 1, [1, 4, 1]),
+}
+
+
+def _make_constant_input_model(
+    op: str, *, custom_constant: bool
+) -> tuple[onnx.ModelProto, int]:
+    from_opset, to_opset, name, value, inputs, num_outputs, shape = (
+        _CONSTANT_INPUT_CASES[op]
+    )
+    outputs = [f"y{i}" for i in range(num_outputs)]
+    nodes = [helper.make_node(op, inputs, outputs)]
+    initializers = []
+    opset_imports = [helper.make_opsetid("", from_opset)]
+    tensor = numpy_helper.from_array(value, name)
+    if custom_constant:
+        nodes.insert(
+            0, helper.make_node("Constant", [], [name], domain="custom", value=tensor)
+        )
+        opset_imports.append(helper.make_opsetid("custom", 1))
+    else:
+        initializers.append(tensor)
+    graph = helper.make_graph(
+        nodes,
+        "constant_input",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)],
+        [helper.make_tensor_value_info(o, TensorProto.FLOAT, None) for o in outputs],
+        initializers,
+    )
+    return helper.make_model(graph, opset_imports=opset_imports), to_opset
+
 
 #####################################################################################
 # Every test calls _test_op_conversion to downgrade a model from the most recent opset version
@@ -1013,3 +1060,32 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
+    def test_custom_domain_constant_input_is_not_folded(self, op) -> None:
+        # A custom-domain operator named Constant need not produce its `value`
+        # attribute, so it must not be folded into an attribute.
+        model, to_opset = _make_constant_input_model(op, custom_constant=True)
+        with pytest.raises(RuntimeError, match=r"[Cc]onstant|unavailable input"):
+            onnx.version_converter.convert_version(model, to_opset)
+
+    @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
+    def test_unloaded_external_constant_input_fails(self, op, tmp_path) -> None:
+        model, to_opset = _make_constant_input_model(op, custom_constant=False)
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+        with pytest.raises(
+            RuntimeError, match="external data that has not been loaded"
+        ):
+            onnx.version_converter.convert_version(model, to_opset)
+
+    @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
+    def test_loaded_external_constant_input_is_folded(self, op, tmp_path) -> None:
+        model, to_opset = _make_constant_input_model(op, custom_constant=False)
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path)
+        converted = onnx.version_converter.convert_version(model, to_opset)
+        assert len(converted.graph.initializer) == 0
+        assert [n.op_type for n in converted.graph.node] == [op]
