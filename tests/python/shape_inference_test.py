@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -10074,6 +10075,89 @@ class TestShapeInference(TestShapeInferenceHelper):
             [],
             initializer=[
                 make_tensor(name, TensorProto.INT64, (), [value])
+                for name, value in inputs.items()
+            ],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+    @pytest.mark.parametrize("version", all_versions_for("Range"))
+    @pytest.mark.parametrize("tensor_type", [TensorProto.FLOAT, TensorProto.DOUBLE])
+    @pytest.mark.parametrize(
+        "start,limit,delta,length",
+        [
+            (0, 1, 0.3, 4),
+            (5, 1, -2, 2),
+            (1, 5, -1, 0),
+            (5, 1, 1, 0),
+            (0, 0, 1, 0),
+        ],
+    )
+    def test_range_float_length(
+        self, version, tensor_type, start, limit, delta, length
+    ) -> None:
+        inputs = {"start": start, "limit": limit, "delta": delta}
+        graph = self._make_graph(
+            [(name, tensor_type, ()) for name in inputs],
+            [make_node("Range", list(inputs), ["output"])],
+            [],
+            initializer=[
+                make_tensor(name, tensor_type, (), [value])
+                for name, value in inputs.items()
+            ],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("output", tensor_type, (length,))],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("Range"))
+    def test_range_double_largest_length(self, version) -> None:
+        inputs = {"start": 0, "limit": 2.0**62, "delta": 1}
+        graph = self._make_graph(
+            [(name, TensorProto.DOUBLE, ()) for name in inputs],
+            [make_node("Range", list(inputs), ["output"])],
+            [],
+            initializer=[
+                make_tensor(name, TensorProto.DOUBLE, (), [value])
+                for name, value in inputs.items()
+            ],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("output", TensorProto.DOUBLE, (1 << 62,))],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("Range"))
+    @pytest.mark.parametrize("tensor_type", [TensorProto.FLOAT, TensorProto.DOUBLE])
+    @pytest.mark.parametrize(
+        "start,limit,delta,message",
+        [
+            (math.nan, 1, 1, "finite"),
+            (0, math.nan, 1, "finite"),
+            (0, 1, math.nan, "finite"),
+            (0, math.inf, 1, "finite"),
+            (-math.inf, 1, 1, "finite"),
+            (0, 1, math.inf, "finite"),
+            (0, 1, 0, "delta.*zero"),
+            (0, 1, -0.0, "delta.*zero"),
+            (0, 1e30, 1, "int64"),
+            (0, 2.0**63, 1, "int64"),
+            (0, -1e30, -1, "int64"),
+        ],
+    )
+    def test_range_float_invalid_length(
+        self, version, tensor_type, start, limit, delta, message
+    ) -> None:
+        inputs = {"start": start, "limit": limit, "delta": delta}
+        graph = self._make_graph(
+            [(name, tensor_type, ()) for name in inputs],
+            [make_node("Range", list(inputs), ["output"])],
+            [],
+            initializer=[
+                make_tensor(name, tensor_type, (), [value])
                 for name, value in inputs.items()
             ],
         )
