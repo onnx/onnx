@@ -537,6 +537,48 @@ class TestChecker:
             )
             checker.check_function(function)
 
+    @pytest.mark.parametrize("domain", ["custom", "com.microsoft"])
+    def test_check_attribute_undefined_type_is_rejected(self, domain: str) -> None:
+        """An UNDEFINED attribute that is not a reference prints to text that does not parse."""
+        node = helper.make_node("MyOp", ["X"], ["Y"], domain=domain)
+        attr = node.attribute.add()
+        attr.name = "to"
+        attr.type = onnx.AttributeProto.UNDEFINED
+        graph = helper.make_graph(
+            [node],
+            "g",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1])],
+        )
+        model = helper.make_model(
+            graph,
+            opset_imports=[helper.make_opsetid("", 21), helper.make_opsetid(domain, 1)],
+        )
+        with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
+            checker.check_model(model, full_check=True)
+
+    def test_check_attribute_undefined_type_allowed_before_ir_version_2(self) -> None:
+        # Before IR version 2 the type field does not exist, so a missing one is not an error.
+        attr = onnx.AttributeProto(name="alpha", f=0.5)
+        ctx = checker.C.CheckerContext()
+        ctx.ir_version = 1
+        checker.check_attribute(attr, ctx)
+
+    def test_check_attribute_undefined_type_allowed_for_a_reference(self) -> None:
+        function = onnx.FunctionProto(
+            name="f", domain="local", input=["x"], output=["y"]
+        )
+        function.opset_import.append(helper.make_opsetid("custom", 1))
+        function.attribute.append("alpha")
+        # An operator without a schema, so only the generic attribute check applies.
+        node = helper.make_node("MyOp", ["x"], ["y"], domain="custom")
+        ref = node.attribute.add()
+        ref.name = "alpha"
+        ref.type = onnx.AttributeProto.UNDEFINED
+        ref.ref_attr_name = "alpha"
+        function.node.append(node)
+        checker.check_function(function)
+
     @pytest.mark.parametrize(
         "attr_type",
         [
