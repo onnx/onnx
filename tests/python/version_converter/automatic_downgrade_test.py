@@ -1013,3 +1013,36 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    def test_one_hot_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            one_hot (int64[3] indices) => (float[3, 4] y) {
+                depth = Constant <value = int64 {4}> ()
+                values = Constant <value = float[2] {0, 1}> ()
+                y = OneHot <axis = -1> (indices, depth, values)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        indices = np.array([0, 3, 1], dtype=np.int64)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"indices": indices})[0],
+            ReferenceEvaluator(model).run(None, {"indices": indices})[0],
+        )
+
+    def test_one_hot_11_to_10_negative_indices_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            one_hot () => (float[2, 4] y) {
+                indices = Constant <value = int64[2] {1, -1}> ()
+                depth = Constant <value = int64 {4}> ()
+                values = Constant <value = float[2] {0, 1}> ()
+                y = OneHot (indices, depth, values)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="negative indices"):
+            onnx.version_converter.convert_version(model, 10)
