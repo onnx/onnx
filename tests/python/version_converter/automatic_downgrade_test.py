@@ -1013,3 +1013,16 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    def test_non_max_suppression_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            nms (float[1, 3, 4] boxes, float[1, 1, 3] scores) => (int64[N, 3] selected) {
+                max_boxes = Constant <value = int64[1] {2}> ()
+                selected = NonMaxSuppression (boxes, scores, max_boxes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
