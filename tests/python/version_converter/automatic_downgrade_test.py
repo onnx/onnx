@@ -1065,3 +1065,69 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="must be a constant"):
             onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_clip_11_to_10_float16(self, raw) -> None:
+        def bound(name, value):
+            if raw:
+                tensor = onnx.numpy_helper.from_array(
+                    np.array(value, dtype=np.float16), name
+                )
+            else:
+                tensor = helper.make_tensor(name, onnx.TensorProto.FLOAT16, [], [value])
+            return helper.make_node("Constant", [], [name], value=tensor)
+
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    bound("lo", -0.5),
+                    bound("hi", 0.5),
+                    helper.make_node("Clip", ["x", "lo", "hi"], ["y"]),
+                ],
+                "clip",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT16, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT16, [4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {a.name: a.f for a in converted.graph.node[0].attribute} == {
+            "min": -0.5,
+            "max": 0.5,
+        }
+
+    def test_clip_11_to_10_double_omitted_bound_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            clip (double[2] x) => (double[2] y) {
+                lo = Constant <value = double {0}> ()
+                y = Clip (x, lo)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="both min and max"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_clip_11_to_10_inexact_double_bound_fails(self) -> None:
+        bounds = [
+            helper.make_node(
+                "Constant",
+                [],
+                [name],
+                value=helper.make_tensor(name, onnx.TensorProto.DOUBLE, [], [value]),
+            )
+            for name, value in (("lo", 1 + 2**-30), ("hi", 2.0))
+        ]
+        graph = helper.make_graph(
+            [*bounds, helper.make_node("Clip", ["x", "lo", "hi"], ["y"])],
+            "clip",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.DOUBLE, [2])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.DOUBLE, [2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        with pytest.raises(RuntimeError, match="cannot be represented exactly"):
+            onnx.version_converter.convert_version(model, 10)
