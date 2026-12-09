@@ -71,7 +71,8 @@ class Resize_11_10 final : public Adapter {
     Value* roi = node->inputs()[1];
     node->removeInput(1);
     if (roi->uses().empty()) {
-      if (roi->node()->kind() == kConstant) {
+      const Node* producer = roi->node();
+      if (producer->kind() == kConstant && (producer->domain().empty() || producer->domain() == "ai.onnx")) {
         roi->node()->destroy();
       } else if (graph->is_constant_initializer(roi)) {
         graph->eraseInitializerAndInput(roi);

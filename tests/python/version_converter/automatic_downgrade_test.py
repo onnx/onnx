@@ -1078,3 +1078,58 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="sizes"):
             onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_keeps_custom_domain_roi_producer(self) -> None:
+        roi = helper.make_node(
+            "Constant",
+            [],
+            ["roi", "extra"],
+            domain="custom",
+            value=onnx.numpy_helper.from_array(np.zeros(8, dtype=np.float32)),
+        )
+        scales = helper.make_node(
+            "Constant",
+            [],
+            ["scales"],
+            value=helper.make_tensor(
+                "scales", onnx.TensorProto.FLOAT, [4], [1, 1, 2, 2]
+            ),
+        )
+        resize = helper.make_node(
+            "Resize",
+            ["x", "roi", "scales"],
+            ["y"],
+            coordinate_transformation_mode="asymmetric",
+            nearest_mode="floor",
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [roi, scales, resize],
+                "resize",
+                [
+                    helper.make_tensor_value_info(
+                        "x", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                    )
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "y", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                    ),
+                    helper.make_tensor_value_info(
+                        "extra", onnx.TensorProto.FLOAT, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 11),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        assert [(node.op_type, node.domain) for node in converted.graph.node] == [
+            ("Constant", "custom"),
+            ("Constant", ""),
+            ("Resize", ""),
+        ]
