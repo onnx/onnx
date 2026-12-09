@@ -389,6 +389,26 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSum", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSumSquare", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
+    // Squeeze-11 accepts negative axes; Squeeze-1 does not.
+    registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (!node->hasAttribute(kaxes)) {
+        return node;
+      }
+      std::vector<int64_t> axes = node->is(kaxes);
+      const Value* data = node->inputs()[0];
+      for (int64_t& axis : axes) {
+        if (axis < 0) {
+          ONNX_ASSERTM(
+              data->has_sizes(),
+              "Squeeze with negative axes can be converted to opset 10 only when the input rank is known")
+          const auto rank = static_cast<int64_t>(data->sizes().size());
+          ONNX_ASSERTM(axis >= -rank, "Squeeze axis ", axis, " is out of range for an input of rank ", rank)
+          axis += rank;
+        }
+      }
+      node->is_(kaxes, std::move(axes));
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(11), OpSetID(10)));
 
     /******** 11 -> 12 ********/
