@@ -11,6 +11,26 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestInliner:
+    def test_center_crop_pad_int32_window(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 8, opset_import: ["" : 18]>
+            graph (float[3,4] X, int32[2] window) => (float[2,5] Y) {
+                Y = CenterCropPad (X, window)
+            }
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "CenterCropPad")], inline_schema_functions=True
+        )
+        assert all(n.op_type != "CenterCropPad" for n in expanded.graph.node)
+        checker.check_model(expanded, full_check=True)
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        (y,) = ReferenceEvaluator(expanded).run(
+            None, {"X": x, "window": np.array([2, 5], dtype=np.int32)}
+        )
+        np.testing.assert_array_equal(y, np.pad(x[:2], ((0, 0), (0, 1))))
+
     def test_nested_sparse_initializer_collision(self):
         model = parser.parse_model(
             """
