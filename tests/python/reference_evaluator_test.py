@@ -3188,6 +3188,46 @@ class TestReferenceEvaluator:
         assert got.dtype == np.float16
         assert_array_equal(got, np.full(expected_shape, 1400, dtype=np.float16))
 
+    @pytest.mark.parametrize("opset", [11, 19, onnx_opset_version()])
+    @pytest.mark.parametrize(
+        ("count_include_pad", "pads", "expected_shape"),
+        [
+            (0, [0, 0, 0, 0], (1, 1, 1, 1)),
+            (1, [0, 0, 0, 0], (1, 1, 1, 1)),
+            (0, [1, 1, 1, 1], (1, 1, 3, 3)),
+        ],
+    )
+    def test_average_pool_bfloat16_large_window_sum(
+        self, opset, count_include_pad, pads, expected_shape
+    ):
+        # bfloat16 has 8 significand bits, so a bfloat16 running sum of ones
+        # stops growing at 256: a 32x32 window of ones would average to 0.25
+        # instead of 1.
+        x = np.ones((1, 1, 32, 32), dtype=ml_dtypes.bfloat16)
+        pads = [p * 16 for p in pads]
+        node = make_node(
+            "AveragePool",
+            ["X"],
+            ["Y"],
+            kernel_shape=[32, 32],
+            strides=[16, 16],
+            count_include_pad=count_include_pad,
+            pads=pads,
+        )
+        X = make_tensor_value_info("X", TensorProto.BFLOAT16, x.shape)
+        Y = make_tensor_value_info("Y", TensorProto.BFLOAT16, expected_shape)
+        model = make_model(
+            make_graph([node], "g", [X], [Y]),
+            opset_imports=[make_opsetid("", opset)],
+        )
+
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+
+        assert got.dtype == ml_dtypes.bfloat16
+        assert_array_equal(
+            got.astype(np.float32), np.ones(expected_shape, dtype=np.float32)
+        )
+
     def test_max_pool_2d_1(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None, None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None, None, None])
