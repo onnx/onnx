@@ -1305,6 +1305,11 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
   // As in the IR spec and schema verification, only a nonempty ref_attr_name
   // makes an attribute a reference.
   const bool is_reference = !attr.ref_attr_name().empty();
+  // Once 'type' is required, an attribute that is not a reference must say what it holds: an
+  // UNDEFINED one has no text form that parses back and no schema can give it a meaning.
+  if (ctx.get_ir_version() >= 0x00000002 && !is_reference && attr.type() == AttributeProto::UNDEFINED) {
+    fail_check("Field 'type' of attribute (name: ", attr.name(), ") must not be UNDEFINED.");
+  }
   if ((!ctx.is_main_graph()) && (is_reference && used_fields != 0))
   // It's an attribute of a node in function body.
   {
