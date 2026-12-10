@@ -35,4 +35,4 @@ class CumSum(OpRun):
             res = np.cumsum(xc, axis=axis, dtype=xc.dtype)
         if reverse:
             res = res[tuple(rev_indices)]
-        return (res.astype(x.dtype),)
+        return (res.astype(x.dtype, copy=False),)
