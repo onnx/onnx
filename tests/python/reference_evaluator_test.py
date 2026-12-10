@@ -7782,6 +7782,27 @@ class TestReferenceEvaluator:
         "x, delimiter, maxsplit, expected_split, expected_num_splits",
         [
             (
+                "hello world !",
+                None,
+                None,
+                ["hello", "world", "!"],
+                3,
+            ),
+            (
+                "a,b,c",
+                ",",
+                1,
+                ["a", "b,c"],
+                2,
+            ),
+            (
+                "",
+                None,
+                None,
+                [],
+                0,
+            ),
+            (
                 ["1,2,3", "4,5,6"],
                 ",",
                 None,
@@ -7876,6 +7897,7 @@ class TestReferenceEvaluator:
         np.testing.assert_array_equal(
             num_splits, np.array(expected_num_splits, dtype=np.int64)
         )
+        assert num_splits.shape == x.shape
 
     def test_qlinearmatmul_int8(self):
         a = (np.array([[208, 236, 0, 238], [3, 214, 255, 29]]) - 127).astype(np.int8)
