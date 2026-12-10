@@ -56,6 +56,50 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         mode = "strict_downgrade" if strict_check else "downgrade"
         self._test_op_conversion(op, *args, **kwargs, mode=mode)
 
+    @pytest.mark.parametrize("ceil_mode", [None, 0])
+    def test_average_pool_10_to_9(self, ceil_mode) -> None:
+        attrs = {
+            "kernel_shape": [2, 2],
+            "strides": [2, 2],
+            **({} if ceil_mode is None else {"ceil_mode": ceil_mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("AveragePool", ["input"], ["output"], **attrs)],
+            "average_pool",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "ceil_mode"
+            for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_average_pool_10_to_9_rejects_ceil_mode(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            average_pool (float[1, 1, 4, 4] input) => (float[1, 1, 2, 2] output) {
+                output = AveragePool
+                    <kernel_shape = [2, 2], strides = [2, 2], ceil_mode = 1>
+                    (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="ceil_mode must have value 0"):
+            onnx.version_converter.convert_version(model, 9)
+
     def test_Pack(self) -> None:
         self._test_op_downgrade(
             "Pack",
@@ -347,6 +391,37 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                     output = Pad (data, pads)
                 }}
             """,
+        )
+
+    # Downgrades across a version whose only schema change widened the type
+    # constraint; the element type used here is allowed at both versions.
+    @pytest.mark.parametrize(
+        ("op", "to_opset"),
+        [("Add", 13), ("Sub", 13), ("Div", 13), ("Relu", 13), ("Erf", 12)],
+    )
+    def test_type_widening_downgrade(self, op: str, to_opset: int) -> None:
+        n_inputs = 1 if op in {"Relu", "Erf"} else 2
+        self._test_op_downgrade(op, to_opset, [[3, 4, 5]] * n_inputs, [[3, 4, 5]])
+
+    def test_CumSum(self) -> None:
+        self._test_op_downgrade(
+            "CumSum",
+            13,
+            [[3, 4, 5], []],
+            [[3, 4, 5]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
+    def test_GlobalMaxPool(self) -> None:
+        self._test_op_downgrade("GlobalMaxPool", 21, [[1, 3, 4, 4]], [[1, 3, 1, 1]])
+
+    def test_NegativeLogLikelihoodLoss(self) -> None:
+        self._test_op_downgrade(
+            "NegativeLogLikelihoodLoss",
+            12,
+            [[2, 3, 4], [2, 4]],
+            [[]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
         )
 
     def test_dft20_no_axis(self) -> None:
@@ -855,6 +930,18 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                 """,
         )
 
+    def test_Reshape(self) -> None:
+        self._test_op_downgrade(
+            "Reshape",
+            12,
+            [[3, 4, 5], [3]],
+            [[3, 10, 2]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+            initializer=[
+                helper.make_tensor("b", onnx.TensorProto.INT64, [3], [3, 10, 2])
+            ],
+        )
+
     def test_depth_to_space(self) -> None:
         self._test_op_downgrade(
             "DepthToSpace",
@@ -863,6 +950,46 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             [[1, 2, 6, 6]],
             attrs={"blocksize": 2, "mode": "CRD"},
         )
+
+    @pytest.mark.parametrize("mode", [None, "DCR"])
+    def test_depth_to_space_11_to_10(self, mode) -> None:
+        attrs = {
+            "blocksize": 2,
+            **({} if mode is None else {"mode": mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("DepthToSpace", ["input"], ["output"], **attrs)],
+            "depth_to_space",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 4, 2, 2]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "mode" for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_depth_to_space_11_to_10_rejects_crd(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            depth_to_space (float[1, 4, 2, 2] input) => (float[1, 1, 4, 4] output) {
+                output = DepthToSpace <blocksize = 2, mode = "CRD"> (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="mode must have value DCR"):
+            onnx.version_converter.convert_version(model, 10)
 
     def test_space_to_depth_dcr(self) -> None:
         self._test_op_downgrade(

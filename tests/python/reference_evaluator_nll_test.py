@@ -170,3 +170,19 @@ def test_expanded_weighted_mean_float16(ignore):
     )
     assert loss.dtype == x.dtype
     assert loss == np.float16(0.25)
+
+
+@pytest.mark.parametrize("ignore_index", [None, _IGNORE_INDEX])
+def test_expanded_weighted_mean_bfloat16(ignore_index):
+    dtype = ml_dtypes.bfloat16
+    x = np.array([[-0.25, -0.5], [-0.25, -0.5]], dtype=dtype)
+    # BFLOAT16 rounds the denominator 257 to 256 and gives 0.251953125.
+    loss = _negative_log_likelihood_loss(
+        x,
+        np.array([0, 1], dtype=np.int64),
+        np.array([256, 1], dtype=dtype),
+        ignore_index=ignore_index,
+        expand=True,
+    )
+    assert loss.dtype == x.dtype
+    assert loss == dtype(0.25)
