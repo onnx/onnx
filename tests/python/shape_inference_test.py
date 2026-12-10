@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1105,6 +1106,71 @@ class TestShapeInference(TestShapeInferenceHelper):
                     onnx.checker.ValidationError, match="Upsample is deprecated"
                 ):
                     call_inference()
+
+    @pytest.mark.parametrize(
+        "op_type,version", [("Upsample", 7), ("Upsample", 9), ("Resize", 10)]
+    )
+    @pytest.mark.parametrize(
+        "scale,message",
+        [
+            (math.nan, "finite"),
+            (math.inf, "finite"),
+            (-math.inf, "finite"),
+            (-1.0, "greater than 0"),
+            (-1e19, "greater than 0"),
+            (0.0, "greater than 0"),
+            (1e19, "int64"),
+            (3.0e38, "int64"),
+        ],
+    )
+    def test_upsample_resize_scale_invalid(
+        self, op_type, version, scale, message
+    ) -> None:
+        scales = [1.0, scale]
+        if version == 7:
+            graph = self._make_graph(
+                [("x", TensorProto.FLOAT, (1, 2))],
+                [make_node(op_type, ["x"], ["y"], scales=scales)],
+                [],
+            )
+        else:
+            graph = self._make_graph(
+                [("x", TensorProto.FLOAT, (1, 2)), ("scales", TensorProto.FLOAT, (2,))],
+                [make_node(op_type, ["x", "scales"], ["y"])],
+                [],
+                initializer=[make_tensor("scales", TensorProto.FLOAT, (2,), scales)],
+            )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize(
+        "op_type,version", [("Upsample", 7), ("Upsample", 9), ("Resize", 10)]
+    )
+    def test_upsample_resize_scale_valid_edges(self, op_type, version) -> None:
+        scales = [0.5, 1e-3, 1.0, 2.0]
+        if version == 7:
+            graph = self._make_graph(
+                [("x", TensorProto.FLOAT, (4, 1000, 3, 5))],
+                [make_node(op_type, ["x"], ["y"], scales=scales)],
+                [],
+            )
+        else:
+            graph = self._make_graph(
+                [
+                    ("x", TensorProto.FLOAT, (4, 1000, 3, 5)),
+                    ("scales", TensorProto.FLOAT, (4,)),
+                ],
+                [make_node(op_type, ["x", "scales"], ["y"])],
+                [],
+                initializer=[make_tensor("scales", TensorProto.FLOAT, (4,), scales)],
+            )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, (2, 1, 3, 10))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
 
     @pytest.mark.parametrize("version", all_versions_for("Upsample"))
     def test_upsample_raw_data(self, version) -> None:

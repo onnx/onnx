@@ -457,8 +457,18 @@ void resizeShapeInferenceHelper_opset7_to_10(
     // If input_shape has dim_value, we calculate the scaled result
     // If input_shape doesn's have one, we leave it here
     if (input_shape.dim(i).has_dim_value()) {
-      int64_t dim_value = static_cast<int64_t>(
-          std::floor(static_cast<double>(input_shape.dim(i).dim_value()) * static_cast<double>(scales_data[i])));
+      // A NaN, an infinity, a non-positive scale or a result past the int64 range would make the
+      // conversion below undefined or infer a negative dimension, so reject them.
+      const double scale = static_cast<double>(scales_data[i]);
+      if (!std::isfinite(scale) || scale <= 0) {
+        fail_shape_inference("Input 'scales' must hold finite values greater than 0, got ", scale, " for axis ", i);
+      }
+      const double scaled_dim = std::floor(static_cast<double>(input_shape.dim(i).dim_value()) * scale);
+      // 2^63 is exactly representable as a double; int64 max is not.
+      if (scaled_dim >= 9223372036854775808.0) {
+        fail_shape_inference("The scaled dimension of axis ", i, " exceeds int64.");
+      }
+      const int64_t dim_value = static_cast<int64_t>(scaled_dim);
       // If output_shape has dim_value, we validate the calculated result
       // If output_shape doesn's have one, we set it to the scaled result
       if (dim->has_dim_value()) {
