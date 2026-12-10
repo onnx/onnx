@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -214,6 +215,12 @@ void check_function(
     const FunctionProto& function,
     const CheckerContext& /*ctx*/,
     const LexicalScopeContext& /*parent_lex*/);
+
+// Opset versions are int64 in the proto, while the schema registry
+// (OperatorSetVersion) and checker opset maps use int. Returns the version as
+// int, or throws ValidationError (naming the domain when non-empty) if it is
+// negative or does not fit in int. Registered opsets are not checked.
+ONNX_API int check_opset_version(int64_t version, const std::string& domain = "");
 
 // Check schema compatibility for 2 opset versions for a given node.
 // Checks whether the schema for 2 versions is same, this is true when the opschema
