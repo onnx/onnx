@@ -34,6 +34,8 @@ class LinearClassifier(OpRunAiOnnxMl):
         post_transform=None,
     ):
         # multi_class is unused
+        if x.ndim == 1:
+            x = x.reshape(1, -1)
         dtype = x.dtype
         if dtype != np.float64:
             x = x.astype(np.float32)
@@ -95,4 +97,4 @@ class LinearClassifier(OpRunAiOnnxMl):
                 )
             else:
                 labels = (scores >= threshold).astype(np.int64).ravel()
-        return (labels, scores)
+        return (labels, scores.astype(np.float32))
