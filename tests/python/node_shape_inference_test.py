@@ -22,3 +22,19 @@ class TestNodeInference:
         assert list(result.keys()) == ["z"]
         assert result["z"].tensor_type.elem_type == onnx.TensorProto.BOOL
         assert [dim.dim_value for dim in result["z"].tensor_type.shape.dim] == [10, 10]
+
+    def test_dft_runtime_length_with_symbolic_input(self):
+        node = onnx.helper.make_node("DFT", ["signal", "length"], ["spectrum"])
+        schema = onnx.defs.get_schema("DFT", 20)
+        tensor_type = onnx.helper.make_tensor_type_proto
+        result = onnx.shape_inference.infer_node_outputs(
+            schema,
+            node,
+            {
+                "signal": tensor_type(onnx.TensorProto.FLOAT, ["batch", "samples", 1]),
+                "length": tensor_type(onnx.TensorProto.INT64, []),
+            },
+        )
+        assert result["spectrum"] == tensor_type(
+            onnx.TensorProto.FLOAT, ["batch", None, 2]
+        )
