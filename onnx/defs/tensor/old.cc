@@ -2540,6 +2540,18 @@ ONNX_OPERATOR_SET_SCHEMA(
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
           } else if (!perm.empty()) {
+            // perm must list each axis in [0, rank) exactly once, so its length
+            // must equal the input rank. The per-index range and repeat checks
+            // below do not catch a perm that is too short, which would
+            // otherwise produce a transposed output of the wrong rank.
+            if (perm.size() != static_cast<size_t>(shape.dim_size())) {
+              fail_type_inference(
+                  "Attribute perm for Transpose has ",
+                  perm.size(),
+                  " entries but the input tensor has rank ",
+                  shape.dim_size(),
+                  "; perm must list each axis in [0, rank) exactly once.");
+            }
             // check if every index is valid
             std::vector<bool> seen(shape.dim_size(), false);
             for (int64_t fromDimIndex : perm) {
@@ -2604,6 +2616,18 @@ ONNX_OPERATOR_SET_SCHEMA(
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
           } else if (!perm.empty()) {
+            // perm must list each axis in [0, rank) exactly once, so its length
+            // must equal the input rank. The per-index range and repeat checks
+            // below do not catch a perm that is too short, which would
+            // otherwise produce a transposed output of the wrong rank.
+            if (perm.size() != static_cast<size_t>(shape.dim_size())) {
+              fail_type_inference(
+                  "Attribute perm for Transpose has ",
+                  perm.size(),
+                  " entries but the input tensor has rank ",
+                  shape.dim_size(),
+                  "; perm must list each axis in [0, rank) exactly once.");
+            }
             // check if every index is valid
             std::vector<bool> seen(shape.dim_size(), false);
             for (int64_t fromDimIndex : perm) {
@@ -2668,6 +2692,18 @@ ONNX_OPERATOR_SET_SCHEMA(
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
           } else if (!perm.empty()) {
+            // perm must list each axis in [0, rank) exactly once, so its length
+            // must equal the input rank. The per-index range and repeat checks
+            // below do not catch a perm that is too short, which would
+            // otherwise produce a transposed output of the wrong rank.
+            if (perm.size() != static_cast<size_t>(shape.dim_size())) {
+              fail_type_inference(
+                  "Attribute perm for Transpose has ",
+                  perm.size(),
+                  " entries but the input tensor has rank ",
+                  shape.dim_size(),
+                  "; perm must list each axis in [0, rank) exactly once.");
+            }
             // check if every index is valid
             std::vector<bool> seen(shape.dim_size(), false);
             for (int64_t fromDimIndex : perm) {
@@ -2731,6 +2767,18 @@ ONNX_OPERATOR_SET_SCHEMA(
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
           } else if (!perm.empty()) {
+            // perm must list each axis in [0, rank) exactly once, so its length
+            // must equal the input rank. The per-index range and repeat checks
+            // below do not catch a perm that is too short, which would
+            // otherwise produce a transposed output of the wrong rank.
+            if (perm.size() != static_cast<size_t>(shape.dim_size())) {
+              fail_type_inference(
+                  "Attribute perm for Transpose has ",
+                  perm.size(),
+                  " entries but the input tensor has rank ",
+                  shape.dim_size(),
+                  "; perm must list each axis in [0, rank) exactly once.");
+            }
             // check if every index is valid
             std::vector<bool> seen(shape.dim_size(), false);
             for (int64_t fromDimIndex : perm) {
@@ -2793,6 +2841,18 @@ ONNX_OPERATOR_SET_SCHEMA(
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
           } else if (!perm.empty()) {
+            // perm must list each axis in [0, rank) exactly once, so its length
+            // must equal the input rank. The per-index range and repeat checks
+            // below do not catch a perm that is too short, which would
+            // otherwise produce a transposed output of the wrong rank.
+            if (perm.size() != static_cast<size_t>(shape.dim_size())) {
+              fail_type_inference(
+                  "Attribute perm for Transpose has ",
+                  perm.size(),
+                  " entries but the input tensor has rank ",
+                  shape.dim_size(),
+                  "; perm must list each axis in [0, rank) exactly once.");
+            }
             // check if every index is valid
             std::vector<bool> seen(shape.dim_size(), false);
             for (int64_t fromDimIndex : perm) {
