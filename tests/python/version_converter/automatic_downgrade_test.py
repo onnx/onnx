@@ -230,6 +230,39 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             strict_check=True,
         )
 
+    @pytest.mark.parametrize("batch_dims", [None, 0])
+    def test_gather_nd_12_to_11(self, batch_dims) -> None:
+        attrs = {} if batch_dims is None else {"batch_dims": batch_dims}
+        graph = helper.make_graph(
+            [helper.make_node("GatherND", ["data", "indices"], ["output"], **attrs)],
+            "gather_nd",
+            [
+                helper.make_tensor_value_info("data", onnx.TensorProto.FLOAT, [2, 3]),
+                helper.make_tensor_value_info(
+                    "indices", onnx.TensorProto.INT64, [1, 1]
+                ),
+            ],
+            [helper.make_tensor_value_info("output", onnx.TensorProto.FLOAT, [1, 3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)])
+
+        converted = onnx.version_converter.convert_version(model, 11)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert not converted.graph.node[0].attribute
+
+    def test_gather_nd_12_to_11_rejects_nonzero_batch_dims(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 7, opset_import: ["" : 12]>
+            gather_nd (float[2, 3] data, int64[1, 1] indices)
+                => (float[1, 3] output) {
+                output = GatherND <batch_dims = 1> (data, indices)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="batch_dims must have value 0"):
+            onnx.version_converter.convert_version(model, 11)
+
     @pytest.mark.parametrize(
         "op",
         [
