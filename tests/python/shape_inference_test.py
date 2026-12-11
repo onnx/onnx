@@ -5544,14 +5544,15 @@ class TestShapeInference(TestShapeInferenceHelper):
                 graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
             )
 
-    @pytest.mark.parametrize("version", all_versions_for("DepthToSpace"))
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["DepthToSpace"][1]))
     @pytest.mark.parametrize("channels", [5, 6, 7])
     def test_depth_to_space_channels_not_divisible_all_opsets(
         self, channels, version
     ) -> None:
-        graph = self._make_graph(
-            [("X", TensorProto.FLOAT, (1, channels, 2, 2))],
+        graph = helper.make_graph(
             [make_node("DepthToSpace", ["X"], ["Y"], blocksize=2)],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, (1, channels, 2, 2))],
             [],
         )
         with pytest.raises(onnx.shape_inference.InferenceError):
