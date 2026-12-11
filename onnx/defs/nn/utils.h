@@ -26,6 +26,22 @@ bool BuildMeanVarianceNormalizationFunctionBody_opset18(
     const OpSchema& schema,
     FunctionProto& functionProto);
 
+// Function bodies of MeanVarianceNormalization-9 and -13 (older opset versions).
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset9(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset13(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset18(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
 /**
  * Reads and validates the 'strides' attribute for Conv/Pool shape inference.
  * Returns the attribute value or a default value if the attribute is not present.
