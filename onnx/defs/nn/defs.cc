@@ -2113,6 +2113,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
 
             auto greatest_hit = std::max_element(ngram_indexes.cbegin(), ngram_indexes.cend());
+            if (*greatest_hit == std::numeric_limits<int64_t>::max()) {
+              fail_shape_inference("ngram_indexes value overflows int64 when computing output dimension");
+            }
             auto max_last_axis = *greatest_hit + 1;
 
             TensorShapeProto output_shape;
