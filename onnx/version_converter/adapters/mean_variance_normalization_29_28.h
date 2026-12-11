@@ -120,8 +120,8 @@ class MeanVarianceNormalizationAdapter : public Adapter {
   }
 };
 
-// Retaining an MVN node would select v29's centered variance and low-precision
-// promotion. Expand instead to preserve the legacy computation on upgrade.
+// Retaining an MVN node would select v29's centered variance, epsilon placement,
+// and low-precision promotion. Expand instead to preserve the legacy computation.
 class MeanVarianceNormalization_28_29 final : public MeanVarianceNormalizationAdapter {
  public:
   MeanVarianceNormalization_28_29() : MeanVarianceNormalizationAdapter(OpSetID(28), OpSetID(29)) {}
@@ -185,12 +185,12 @@ class MeanVarianceNormalization_29_28 final : public MeanVarianceNormalizationAd
     Node* centered = make_binary(graph, node, kSub, input, mean->output(), compute_type);
     Node* centered_squared = make_binary(graph, node, kPow, centered->output(), exponent, compute_type);
     Node* variance = make_reduce_mean(graph, node, centered_squared->output(), axes_constant->output(), compute_type);
+    Node* processed_variance = make_binary(graph, node, kAdd, variance->output(), epsilon, compute_type);
     Node* stddev = graph->create(kSqrt);
-    stddev->addInput(variance->output());
+    stddev->addInput(processed_variance->output());
     stddev->insertBefore(node);
     stddev->output()->setElemType(compute_type);
-    Node* denominator = make_binary(graph, node, kAdd, stddev->output(), epsilon, compute_type);
-    Node* normalized = make_binary(graph, node, kDiv, centered->output(), denominator->output(), compute_type);
+    Node* normalized = make_binary(graph, node, kDiv, centered->output(), stddev->output(), compute_type);
     Value* result = cast_to(graph, node, normalized->output(), input_type);
     return replace_node(node, result->node());
   }

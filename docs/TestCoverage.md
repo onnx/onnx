@@ -19267,7 +19267,7 @@ expect(
 
 
 ### MeanVarianceNormalization
-There are 3 test cases, listed as following:
+There are 4 test cases, listed as following:
 <details>
 <summary>epsilon</summary>
 
@@ -19286,8 +19286,8 @@ input_data = np.arange(24, dtype=np.float64).reshape(2, 3, 4)
 # Calculate expected output with custom epsilon
 data_mean = np.mean(input_data, axis=(1, -1), keepdims=True)
 centered = input_data - data_mean
-std = np.sqrt(np.mean(np.square(centered), axis=(1, -1), keepdims=True))
-expected_output = (input_data - data_mean) / (std + epsilon)
+variance = np.mean(np.square(centered), axis=(1, -1), keepdims=True)
+expected_output = centered / np.sqrt(variance + epsilon)
 
 expect(
     node,
@@ -19330,10 +19330,34 @@ input_data = np.array(
 # Calculate expected output data
 data_mean = np.mean(input_data, axis=(0, 2, 3), keepdims=1)
 centered = input_data - data_mean
-std = np.sqrt(np.mean(np.square(centered), axis=(0, 2, 3), keepdims=True))
-expected_output = (input_data - data_mean) / (std + 1e-9)
+variance = np.mean(np.square(centered), axis=(0, 2, 3), keepdims=True)
+expected_output = centered / np.sqrt(variance + 1e-9)
 
 expect(node, inputs=[input_data], outputs=[expected_output], name="test_mvn")
+```
+
+</details>
+<details>
+<summary>small_variance</summary>
+
+```python
+node = onnx.helper.make_node(
+    "MeanVarianceNormalization",
+    inputs=["X"],
+    outputs=["Y"],
+    axes=[0],
+)
+input_data = np.array([-1e-5, 0.0, 1e-5], dtype=np.float32)
+centered = input_data - np.mean(input_data, axis=0, keepdims=True)
+variance = np.mean(np.square(centered), axis=0, keepdims=True)
+expected_output = centered / np.sqrt(variance + 1e-9)
+
+expect(
+    node,
+    inputs=[input_data],
+    outputs=[expected_output],
+    name="test_mvn_small_variance",
+)
 ```
 
 </details>
@@ -19351,7 +19375,7 @@ input_data = np.ones(2, dtype=np.float32)
 mean = np.mean(input_data, axis=0, keepdims=True)
 centered = input_data - mean
 expected_output = centered / (
-    np.sqrt(np.mean(np.square(centered), axis=0, keepdims=True)) + 1e-9
+    np.sqrt(np.mean(np.square(centered), axis=0, keepdims=True) + 1e-9)
 )
 
 expect(

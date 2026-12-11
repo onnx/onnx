@@ -998,7 +998,8 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
     def test_MeanVarianceNormalization(self) -> None:
         self._test_op_upgrade("MeanVarianceNormalization", 9, attrs={"axes": [1, 2]})
 
-    def test_MeanVarianceNormalization_opset28(self) -> None:
+    @pytest.mark.parametrize("values", [[1000.0, 1001.0, 1002.0], [-1e-5, 0.0, 1e-5]])
+    def test_MeanVarianceNormalization_opset28(self, values) -> None:
         model = onnx.parser.parse_model(
             """
             <ir_version: 13, opset_import: [ "" : 28]>
@@ -1008,7 +1009,7 @@ class TestAutomaticUpgrade(automatic_conversion_test_base.TestAutomaticConversio
             }
             """
         )
-        x = np.array([1000.0, 1001.0, 1002.0], dtype=np.float32)
+        x = np.array(values, dtype=np.float32)
         expected = ReferenceEvaluator(model).run(None, {"X": x})[0]
 
         converted = onnx.version_converter.convert_version(model, 29)

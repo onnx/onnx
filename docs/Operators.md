@@ -26153,14 +26153,14 @@ expect(
 ### <a name="MeanVarianceNormalization"></a><a name="meanvariancenormalization">**MeanVarianceNormalization**</a>
 
   Computes mean-variance normalization of `X`:
-  `Y = (X - mean) / (sqrt(variance) + epsilon)`, where
+  `Y = (X - mean) / sqrt(variance + epsilon)`, where
   `mean = ReduceMean(X, axes)` and
   `variance = ReduceMean((X - mean)^2, axes)`.
   Each reduction computes the arithmetic mean over `axes` and retains the
   reduced dimensions with size 1 for broadcasting.
   An empty `axes` list reduces over all dimensions.
 
-  The default `epsilon` is 1e-9 and is added after the square root.
+  The default `epsilon` is 1e-9 and is added to the variance before the square root.
   For float16 and bfloat16 inputs, `X` is converted to float32 before computation.
   Otherwise, computation uses the input type. `epsilon` is converted to the
   computation type, and the result is cast to the input type.
@@ -26178,7 +26178,7 @@ Other versions of this operator: <a href="Changelog.md#MeanVarianceNormalization
 <dt><tt>axes</tt> : list of ints (default is ['0', '2', '3'])</dt>
 <dd>Axes over which to compute mean and variance. Values must be in [-r, r-1], where r is the rank of X; negative values count from the last dimension. An empty list reduces over all dimensions. The default is [0, 2, 3], which computes per-channel statistics for an NCHW tensor.</dd>
 <dt><tt>epsilon</tt> : float (default is (1.000000e-09))</dt>
-<dd>Value added to the standard deviation in the denominator.</dd>
+<dd>Value added to the variance before taking the square root.</dd>
 </dl>
 
 #### Inputs
@@ -26223,8 +26223,8 @@ input_data = np.arange(24, dtype=np.float64).reshape(2, 3, 4)
 # Calculate expected output with custom epsilon
 data_mean = np.mean(input_data, axis=(1, -1), keepdims=True)
 centered = input_data - data_mean
-std = np.sqrt(np.mean(np.square(centered), axis=(1, -1), keepdims=True))
-expected_output = (input_data - data_mean) / (std + epsilon)
+variance = np.mean(np.square(centered), axis=(1, -1), keepdims=True)
+expected_output = centered / np.sqrt(variance + epsilon)
 
 expect(
     node,
@@ -26269,10 +26269,36 @@ input_data = np.array(
 # Calculate expected output data
 data_mean = np.mean(input_data, axis=(0, 2, 3), keepdims=1)
 centered = input_data - data_mean
-std = np.sqrt(np.mean(np.square(centered), axis=(0, 2, 3), keepdims=True))
-expected_output = (input_data - data_mean) / (std + 1e-9)
+variance = np.mean(np.square(centered), axis=(0, 2, 3), keepdims=True)
+expected_output = centered / np.sqrt(variance + 1e-9)
 
 expect(node, inputs=[input_data], outputs=[expected_output], name="test_mvn")
+```
+
+</details>
+
+
+<details>
+<summary>small_variance</summary>
+
+```python
+node = onnx.helper.make_node(
+    "MeanVarianceNormalization",
+    inputs=["X"],
+    outputs=["Y"],
+    axes=[0],
+)
+input_data = np.array([-1e-5, 0.0, 1e-5], dtype=np.float32)
+centered = input_data - np.mean(input_data, axis=0, keepdims=True)
+variance = np.mean(np.square(centered), axis=0, keepdims=True)
+expected_output = centered / np.sqrt(variance + 1e-9)
+
+expect(
+    node,
+    inputs=[input_data],
+    outputs=[expected_output],
+    name="test_mvn_small_variance",
+)
 ```
 
 </details>
@@ -26292,7 +26318,7 @@ input_data = np.ones(2, dtype=np.float32)
 mean = np.mean(input_data, axis=0, keepdims=True)
 centered = input_data - mean
 expected_output = centered / (
-    np.sqrt(np.mean(np.square(centered), axis=0, keepdims=True)) + 1e-9
+    np.sqrt(np.mean(np.square(centered), axis=0, keepdims=True) + 1e-9)
 )
 
 expect(

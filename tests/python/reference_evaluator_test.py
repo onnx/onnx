@@ -4700,11 +4700,12 @@ class TestReferenceEvaluator:
         centered = x - mean
         if opset >= 29:
             variance = np.mean(np.square(centered), axis=(0, 2, 3), keepdims=True)
+            expected = centered / np.sqrt(variance + np.float32(1e-9))
         else:
             variance = np.mean(np.square(x), axis=(0, 2, 3), keepdims=True) - np.square(
                 mean
             )
-        expected = centered / (np.sqrt(variance) + np.float32(1e-9))
+            expected = centered / (np.sqrt(variance) + np.float32(1e-9))
 
         assert got.shape == expected.shape
         assert_allclose(got, expected, rtol=1e-6)
@@ -4760,31 +4761,32 @@ class TestReferenceEvaluator:
             ["X"],
             ["Y"],
             axes=[1, -1],
-            epsilon=1e-5,
+            epsilon=0.25,
         )
         graph = make_graph([node], "g", [x_info], [y_info])
         model = make_model(graph, opset_imports=[make_opsetid("", 29)])
-        x = np.arange(24, dtype=dtype).reshape(2, 3, 4)
+        x = (np.arange(24, dtype=np.float32).reshape(2, 3, 4) * 1e-3).astype(dtype)
 
-        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
         compute_x = (
             x.astype(np.float32) if dtype in (np.float16, ml_dtypes.bfloat16) else x
         )
         mean = np.mean(compute_x, axis=(1, -1), keepdims=True)
         centered = compute_x - mean
         variance = np.mean(np.square(centered), axis=(1, -1), keepdims=True)
-        expected = (centered / (np.sqrt(variance) + 1e-5)).astype(dtype)
+        expected = (centered / np.sqrt(variance + 0.25)).astype(dtype)
 
-        assert got.dtype == x.dtype
-        if dtype == ml_dtypes.bfloat16:
+        class MeanVarianceNormalization(OpRunExpand):
+            op_domain = ""
+
+        for new_ops in (None, [MeanVarianceNormalization]):
+            got = ReferenceEvaluator(model, new_ops=new_ops).run(None, {"X": x})[0]
+            assert got.dtype == x.dtype
             assert_allclose(
                 got.astype(np.float32),
                 expected.astype(np.float32),
                 rtol=1e-3,
                 atol=1e-4,
             )
-        else:
-            assert_allclose(got, expected, rtol=1e-3, atol=1e-4)
 
     def test_mvn_opset29_high_offset_low_spread(self) -> None:
         x_info = make_tensor_value_info("X", TensorProto.FLOAT, [3])
@@ -4802,7 +4804,7 @@ class TestReferenceEvaluator:
 
         got = ReferenceEvaluator(model).run(None, {"X": x})[0]
         centered = x - np.mean(x)
-        expected = centered / (np.sqrt(np.mean(np.square(centered))) + 1e-5)
+        expected = centered / np.sqrt(np.mean(np.square(centered)) + 1e-5)
 
         assert np.all(np.isfinite(got))
         assert_allclose(got, expected, rtol=1e-5, atol=1e-5)
@@ -4820,6 +4822,25 @@ class TestReferenceEvaluator:
 
         assert_allclose(got, np.zeros(2, dtype=np.float16), rtol=0, atol=0)
 
+    @pytest.mark.parametrize("opset", [9, 13, 28, 29])
+    def test_mvn_default_epsilon_placement(self, opset: int) -> None:
+        model = parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : {opset}]>
+            mvn (double[3] X) => (double[3] Y) {{
+                Y = MeanVarianceNormalization <axes = [0]> (X)
+            }}
+            """
+        )
+        x = np.array([-1e-5, 0.0, 1e-5], dtype=np.float64)
+        variance = np.mean(np.square(x))
+        epsilon = np.float64(np.float32(1e-9))
+        denominator = (
+            np.sqrt(variance + epsilon) if opset >= 29 else np.sqrt(variance) + epsilon
+        )
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert_allclose(got, x / denominator, rtol=1e-15, atol=0)
+
     def test_mvn_opset29_unannotated_node(self) -> None:
         node = make_node(
             "MeanVarianceNormalization",
@@ -4832,7 +4853,7 @@ class TestReferenceEvaluator:
 
         got = ReferenceEvaluator(node).run(None, {"X": x})[0]
         centered = x - np.mean(x)
-        expected = centered / (np.sqrt(np.mean(np.square(centered))) + 1e-5)
+        expected = centered / np.sqrt(np.mean(np.square(centered)) + 1e-5)
 
         assert_allclose(got, expected)
 
@@ -4931,7 +4952,7 @@ class TestReferenceEvaluator:
 
         got = ReferenceEvaluator(model).run(None, {"X": x})[0]
         centered = x - np.mean(x)
-        expected = centered / (np.sqrt(np.mean(np.square(centered))) + 0.5)
+        expected = centered / np.sqrt(np.mean(np.square(centered)) + 0.5)
 
         assert_allclose(got, expected)
 
@@ -4967,7 +4988,7 @@ class TestReferenceEvaluator:
         x = np.array([0.0, 2e-46], dtype=np.float64)
         centered = x - np.mean(x)
         expected = centered / (
-            np.sqrt(np.mean(np.square(centered))) + np.float64(np.float32(epsilon))
+            np.sqrt(np.mean(np.square(centered)) + np.float64(np.float32(epsilon)))
         )
 
         class MeanVarianceNormalization(OpRunExpand):

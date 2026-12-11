@@ -119,7 +119,7 @@ class TestSchema:
         ("requested_opset", "body_opset"), [(13, 13), (18, 18), (29, 18)]
     )
     @pytest.mark.parametrize("axes", [[1, -1], []])
-    @pytest.mark.parametrize("epsilon", [None, 1e-5])
+    @pytest.mark.parametrize("epsilon", [None, 0.25])
     @pytest.mark.parametrize(
         ("elem_type", "dtype"),
         [
@@ -163,7 +163,7 @@ class TestSchema:
         attributes: dict[str, list[int] | float] = {"axes": axes}
         if epsilon is not None:
             attributes["epsilon"] = epsilon
-        x = np.arange(24, dtype=dtype).reshape(2, 3, 4)
+        x = (np.arange(24, dtype=np.float32).reshape(2, 3, 4) * 1e-5).astype(dtype)
         got = ReferenceEvaluator(function).run(None, {"X": x}, attributes=attributes)[0]
         compute_x = (
             x.astype(np.float32)
@@ -176,7 +176,7 @@ class TestSchema:
         effective_epsilon = np.asarray(
             np.float32(1e-9 if epsilon is None else epsilon), dtype=compute_x.dtype
         )
-        expected = (centered / (np.sqrt(variance) + effective_epsilon)).astype(dtype)
+        expected = (centered / np.sqrt(variance + effective_epsilon)).astype(dtype)
         assert got.dtype == x.dtype
         np.testing.assert_allclose(
             got.astype(np.float64), expected.astype(np.float64), rtol=1e-5, atol=1e-6

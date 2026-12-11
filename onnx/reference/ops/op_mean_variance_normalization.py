@@ -47,5 +47,5 @@ class MeanVarianceNormalization_29(OpRun):
         mean = _mean(compute_x, axes=axes, keepdims=True)
         centered = compute_x - mean
         variance = _mean(np.square(centered), axes=axes, keepdims=True)
-        result = centered / (np.sqrt(variance) + epsilon)
+        result = centered / np.sqrt(variance + epsilon)
         return (result.astype(X.dtype),)

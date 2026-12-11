@@ -2147,7 +2147,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "for an NCHW tensor.",
             AttributeProto::INTS,
             defs::nn::utils::kMeanVarianceNormalizationDefaultAxes)
-        .Attr("epsilon", "Value added to the standard deviation in the denominator.", AttributeProto::FLOAT, 1e-9f)
+        .Attr("epsilon", "Value added to the variance before taking the square root.", AttributeProto::FLOAT, 1e-9f)
         .TypeConstraint(
             "T",
             {types::Float16, types::Float, types::Double, types::BFloat16},

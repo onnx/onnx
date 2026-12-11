@@ -55,9 +55,9 @@ static bool BuildMeanVarianceNormalizationFunctionBody(
         .Add("Variance = ReduceMean (X_variance_squared, axes)");
   }
 
-  builder.Add("STD = Sqrt (Variance)")
-      .Add("Processed_STD = Add (STD, Epsilon)")
-      .Add("YCompute = Div (X_variance, Processed_STD)")
+  builder.Add("Processed_Variance = Add (Variance, Epsilon)")
+      .Add("STD = Sqrt (Processed_Variance)")
+      .Add("YCompute = Div (X_variance, STD)")
       .Add("Y = Cast (YCompute)", "to", static_cast<int64_t>(elem_type));
 
   schema.BuildFunction(functionProto);

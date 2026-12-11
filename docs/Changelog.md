@@ -35369,14 +35369,14 @@ This version of the operator has been available since version 29 of the default 
 ### <a name="MeanVarianceNormalization-29"></a>**MeanVarianceNormalization-29**</a>
 
   Computes mean-variance normalization of `X`:
-  `Y = (X - mean) / (sqrt(variance) + epsilon)`, where
+  `Y = (X - mean) / sqrt(variance + epsilon)`, where
   `mean = ReduceMean(X, axes)` and
   `variance = ReduceMean((X - mean)^2, axes)`.
   Each reduction computes the arithmetic mean over `axes` and retains the
   reduced dimensions with size 1 for broadcasting.
   An empty `axes` list reduces over all dimensions.
 
-  The default `epsilon` is 1e-9 and is added after the square root.
+  The default `epsilon` is 1e-9 and is added to the variance before the square root.
   For float16 and bfloat16 inputs, `X` is converted to float32 before computation.
   Otherwise, computation uses the input type. `epsilon` is converted to the
   computation type, and the result is cast to the input type.
@@ -35392,7 +35392,7 @@ This version of the operator has been available since version 29 of the default 
 <dt><tt>axes</tt> : list of ints (default is ['0', '2', '3'])</dt>
 <dd>Axes over which to compute mean and variance. Values must be in [-r, r-1], where r is the rank of X; negative values count from the last dimension. An empty list reduces over all dimensions. The default is [0, 2, 3], which computes per-channel statistics for an NCHW tensor.</dd>
 <dt><tt>epsilon</tt> : float (default is (1.000000e-09))</dt>
-<dd>Value added to the standard deviation in the denominator.</dd>
+<dd>Value added to the variance before taking the square root.</dd>
 </dl>
 
 #### Inputs

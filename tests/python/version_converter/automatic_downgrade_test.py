@@ -638,19 +638,35 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             attrs={"axes": [1, 2], "epsilon": 1e-9},
         )
 
-    def test_mean_variance_normalization_custom_epsilon(self) -> None:
+    @pytest.mark.parametrize("epsilon", [None, 0.5])
+    @pytest.mark.parametrize(
+        "values", [[1000.0, 1001.0, 1002.0, 1003.0], [0.0, 1e-5, 2e-5, 3e-5]]
+    )
+    def test_mean_variance_normalization_custom_epsilon(self, epsilon, values) -> None:
         model = onnx.parser.parse_model(
             """
             <ir_version: 13, opset_import: [ "" : 29]>
             mvn (float16[4] X) => (float16[4] Y)
             {
-                Y = MeanVarianceNormalization <axes = [0], epsilon = 0.5> (X)
+                Y = MeanVarianceNormalization <axes = [0]> (X)
             }
             """
         )
+        if epsilon is not None:
+            model.graph.node[0].attribute.append(
+                onnx.helper.make_attribute("epsilon", epsilon)
+            )
         onnx.checker.check_model(model)
-        x = np.array([1000.0, 1001.0, 1002.0, 1003.0], dtype=np.float16)
+        x = np.array(values, dtype=np.float16)
         expected = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        compute_x = x.astype(np.float32)
+        centered = compute_x - np.mean(compute_x)
+        variance = np.mean(np.square(centered))
+        effective_epsilon = np.float32(1e-9 if epsilon is None else epsilon)
+        assert_allclose(
+            expected,
+            (centered / np.sqrt(variance + effective_epsilon)).astype(x.dtype),
+        )
 
         converted = onnx.version_converter.convert_version(model, 28)
         onnx.checker.check_model(converted)
