@@ -33,6 +33,7 @@ from onnx.external_data_helper import (
     convert_model_to_external_data,
     load_external_data_for_model,
     load_external_data_for_tensor,
+    remove_external_data_field,
     save_external_data,
     set_external_data,
     write_external_data_tensors,
@@ -2159,3 +2160,43 @@ class TestLoadExternalDataFileSizeValidation(TestLoadExternalDataBase):
 
         load_external_data_for_tensor(tensor, self.temp_dir)
         assert tensor.raw_data == raw
+
+
+class TestRemoveExternalDataField:
+    @staticmethod
+    def _make_tensor(entries: Sequence[tuple[str, str]]) -> TensorProto:
+        tensor = TensorProto(name="t", data_location=TensorProto.EXTERNAL)
+        for key, value in entries:
+            entry = tensor.external_data.add()
+            entry.key = key
+            entry.value = value
+        return tensor
+
+    @staticmethod
+    def _entries(tensor: TensorProto) -> list[tuple[str, str]]:
+        return [(entry.key, entry.value) for entry in tensor.external_data]
+
+    def test_removes_single_entry(self) -> None:
+        tensor = self._make_tensor(
+            [("location", "a.bin"), ("offset", "0"), ("length", "4")]
+        )
+        remove_external_data_field(tensor, "offset")
+        assert self._entries(tensor) == [("location", "a.bin"), ("length", "4")]
+
+    def test_removes_adjacent_duplicate_entries(self) -> None:
+        tensor = self._make_tensor(
+            [
+                ("location", "a.bin"),
+                ("basepath", "x"),
+                ("basepath", "y"),
+                ("basepath", "z"),
+                ("length", "4"),
+            ]
+        )
+        remove_external_data_field(tensor, "basepath")
+        assert self._entries(tensor) == [("location", "a.bin"), ("length", "4")]
+
+    def test_missing_key_is_noop(self) -> None:
+        tensor = self._make_tensor([("location", "a.bin")])
+        remove_external_data_field(tensor, "checksum")
+        assert self._entries(tensor) == [("location", "a.bin")]

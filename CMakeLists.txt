@@ -459,7 +459,7 @@ if(NOT ONNX_PROTOC_EXECUTABLE)
 endif()
 message(STATUS "ONNX_PROTOC_EXECUTABLE: ${ONNX_PROTOC_EXECUTABLE}")
 
-# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS HDRS ROOT_DIR) from
+# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS) adapted from
 # https://github.com/tensorflow/tensorflow/blob/d2c3b873/tensorflow/contrib/cmake/tf_core_framework.cmake
 # to solve the problem that customized dir can't be specified when
 # calling PROTOBUF_GENERATE_CPP.
@@ -533,6 +533,12 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
       list(APPEND deps protobuf::protoc)
     endif()
     set(_gen_proto_outputs "${GENERATED_PROTO}")
+    if(NOT ONNX_NAMESPACE STREQUAL "onnx")
+      # gen_proto.py also writes a wrapper including the namespaced header.
+      # Declare it so incremental builds track its generation and consumers.
+      string(REPLACE "_${ONNX_NAMESPACE}" "" _wrapper_we "${GENERATED_FILE_WE}")
+      list(APPEND _gen_proto_outputs "${OUTPUT_PROTO_DIR}/${_wrapper_we}.pb.h")
+    endif()
     if(ONNX_BUILD_PYTHON)
       # gen_proto.py also produces a _pb.py re-export wrapper
       string(REPLACE "-" "_" _stem_py "${FILE_WE}")
@@ -563,7 +569,9 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
     endif()
     list(APPEND GENERATED_FILES "${GENERATED_PROTO}")
 
-    set(_protoc_outputs "${OUTPUT_PB_SRC}")
+    # Both files are outputs of protoc. Include paths and target dependencies
+    # alone do not tell Ninja that consumers must rebuild when the header changes.
+    set(_protoc_outputs "${OUTPUT_PB_SRC}" "${OUTPUT_PROTO_DIR}/${GENERATED_FILE_WE}.pb.h")
     if(ONNX_BUILD_PYTHON)
       string(REPLACE "-" "_" _py_stem "${GENERATED_FILE_WE}")
       set(_pb2_py "${OUTPUT_PROTO_DIR}/${_py_stem}_pb2.py")

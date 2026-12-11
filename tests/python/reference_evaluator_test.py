@@ -489,6 +489,179 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(Y_c, expected_c, rtol=rtol, atol=atol)
         np.testing.assert_allclose(Y_h, expected_h, rtol=rtol, atol=atol)
 
+    @pytest.mark.parametrize("direction", ["forward", "reverse", "bidirectional"])
+    @pytest.mark.parametrize(
+        "op_type,activations,activation_alpha,activation_beta,expected_functions",
+        [
+            ("RNN", ["Relu"], None, None, [lambda x: np.maximum(x, 0)]),
+            (
+                "RNN",
+                ["LeakyRelu"],
+                [0.3],
+                None,
+                [lambda x: np.where(x >= 0, x, 0.3 * x)],
+            ),
+            (
+                "GRU",
+                ["HardSigmoid", "Relu"],
+                None,
+                None,
+                [lambda x: np.clip(0.2 * x + 0.5, 0, 1), lambda x: np.maximum(x, 0)],
+            ),
+            # Sigmoid takes no alpha, so LeakyRelu consumes the first value.
+            (
+                "GRU",
+                ["Sigmoid", "LeakyRelu"],
+                [0.3],
+                None,
+                [
+                    lambda x: 1 / (1 + np.exp(-x)),
+                    lambda x: np.where(x >= 0, x, 0.3 * x),
+                ],
+            ),
+            (
+                "LSTM",
+                ["HardSigmoid", "Relu", "Softsign"],
+                [0.3],
+                [0.4],
+                [
+                    lambda x: np.clip(0.3 * x + 0.4, 0, 1),
+                    lambda x: np.maximum(x, 0),
+                    lambda x: x / (1 + np.abs(x)),
+                ],
+            ),
+            (
+                "LSTM",
+                ["Sigmoid", "Elu", "Softplus"],
+                [0.5],
+                None,
+                [
+                    lambda x: 1 / (1 + np.exp(-x)),
+                    lambda x: np.where(x >= 0, x, 0.5 * (np.exp(x) - 1)),
+                    lambda x: np.log(1 + np.exp(x)),
+                ],
+            ),
+        ],
+    )
+    def test_rnn_activations(
+        self,
+        op_type,
+        activations,
+        activation_alpha,
+        activation_beta,
+        expected_functions,
+        direction,
+    ) -> None:
+        num_directions = 2 if direction == "bidirectional" else 1
+        if direction == "bidirectional":
+            # The reverse direction keeps the default activations, so this
+            # checks each direction uses its own half of the list.
+            default_activations = {
+                "RNN": ["Tanh"],
+                "GRU": ["Sigmoid", "Tanh"],
+                "LSTM": ["Sigmoid", "Tanh", "Tanh"],
+            }[op_type]
+            activations = activations + default_activations
+            reverse_functions = [
+                (lambda x: 1 / (1 + np.exp(-x))) if name == "Sigmoid" else np.tanh
+                for name in default_activations
+            ]
+        else:
+            reverse_functions = expected_functions
+        n_gates = {"RNN": 1, "GRU": 3, "LSTM": 4}[op_type]
+        hidden_size, input_size, batch_size, seq_length = 2, 3, 2, 4
+        rng = np.random.default_rng(0)
+        X = rng.uniform(-2, 2, (seq_length, batch_size, input_size))
+        W = rng.uniform(-1, 1, (num_directions, n_gates * hidden_size, input_size))
+        R = rng.uniform(-1, 1, (num_directions, n_gates * hidden_size, hidden_size))
+        X, W, R = X.astype(np.float32), W.astype(np.float32), R.astype(np.float32)
+
+        def run_direction(x_seq, w, r, f):
+            h = np.zeros((batch_size, hidden_size), dtype=np.float32)
+            c = np.zeros_like(h)
+            out = []
+            for x in x_seq:
+                if op_type == "RNN":
+                    h = f[0](x @ w.T + h @ r.T)
+                elif op_type == "GRU":
+                    wz, wr, wh = np.split(w, 3)
+                    rz, rr, rh = np.split(r, 3)
+                    z = f[0](x @ wz.T + h @ rz.T)
+                    rt = f[0](x @ wr.T + h @ rr.T)
+                    h = (1 - z) * f[1](x @ wh.T + (rt * h) @ rh.T) + z * h
+                else:
+                    wi, wo, wf, wc = np.split(w, 4)
+                    ri, ro, rf, rc = np.split(r, 4)
+                    i = f[0](x @ wi.T + h @ ri.T)
+                    ft = f[0](x @ wf.T + h @ rf.T)
+                    c = ft * c + i * f[1](x @ wc.T + h @ rc.T)
+                    h = f[0](x @ wo.T + h @ ro.T) * f[2](c)
+                out.append(h)
+            return np.stack(out)
+
+        if direction == "reverse":
+            expected = [run_direction(X[::-1], W[0], R[0], expected_functions)[::-1]]
+        else:
+            expected = [run_direction(X, W[0], R[0], expected_functions)]
+        if direction == "bidirectional":
+            expected.append(run_direction(X[::-1], W[1], R[1], reverse_functions)[::-1])
+        expected = np.stack(expected, axis=1)
+
+        attributes = {"activations": activations}
+        if activation_alpha is not None:
+            attributes["activation_alpha"] = activation_alpha
+        if activation_beta is not None:
+            attributes["activation_beta"] = activation_beta
+        node = make_node(
+            op_type,
+            ["X", "W", "R"],
+            ["Y"],
+            direction=direction,
+            hidden_size=hidden_size,
+            **attributes,
+        )
+        graph = make_graph(
+            [node],
+            "rnn_activations",
+            [
+                make_tensor_value_info("X", TensorProto.FLOAT, None),
+                make_tensor_value_info("W", TensorProto.FLOAT, None),
+                make_tensor_value_info("R", TensorProto.FLOAT, None),
+            ],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        (Y,) = ReferenceEvaluator(model).run(None, {"X": X, "W": W, "R": R})
+        np.testing.assert_allclose(Y, expected, rtol=1e-5, atol=1e-6)
+
+    def test_rnn_thresholded_relu_at_threshold(self) -> None:
+        # The recurrent operators define ThresholdedRelu as
+        # "x if x >= alpha else 0", so an input equal to alpha passes through.
+        node = make_node(
+            "RNN",
+            ["X", "W", "R"],
+            ["Y"],
+            hidden_size=1,
+            activations=["ThresholdedRelu"],
+            activation_alpha=[1.0],
+        )
+        graph = make_graph(
+            [node],
+            "rnn_thresholded_relu",
+            [
+                make_tensor_value_info("X", TensorProto.FLOAT, None),
+                make_tensor_value_info("W", TensorProto.FLOAT, None),
+                make_tensor_value_info("R", TensorProto.FLOAT, None),
+            ],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        X = np.array([[[0.5]], [[1.0]], [[2.0]]], dtype=np.float32)
+        W = np.ones((1, 1, 1), dtype=np.float32)
+        R = np.zeros((1, 1, 1), dtype=np.float32)
+        (Y,) = ReferenceEvaluator(model).run(None, {"X": X, "W": W, "R": R})
+        np.testing.assert_array_equal(Y.ravel(), [0.0, 1.0, 2.0])
+
     @pytest.mark.parametrize(
         "np_dtype,tensor_dtype",
         [
@@ -4022,6 +4195,31 @@ class TestReferenceEvaluator:
         expected = np.array([0], dtype=np.int64)
         assert got1[0].tolist() == expected.tolist()
 
+    @pytest.mark.parametrize(
+        ("op_type", "opset", "shape", "axes", "expected_shape"),
+        [
+            ("Unsqueeze", 1, (2, 3), [1, 0], (1, 1, 2, 3)),
+            ("Unsqueeze", 11, (3,), [2, 0], (1, 3, 1)),
+            ("Unsqueeze", 11, (2, 3), [3, 0], (1, 2, 3, 1)),
+            ("Unsqueeze", 11, (2, 3), [-2, -1], (2, 3, 1, 1)),
+            ("Squeeze", 11, (1, 3, 1), [2, 0], (3,)),
+            ("Squeeze", 11, (1, 3, 1), [-3, 2], (3,)),
+        ],
+    )
+    def test_squeeze_unsqueeze_unsorted_axes(
+        self, op_type, opset, shape, axes, expected_shape
+    ):
+        # The order of the axes attribute must not change the result.
+        X = make_tensor_value_info("X", TensorProto.FLOAT, shape)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, None)
+        node = make_node(op_type, ["X"], ["Y"], axes=axes)
+        graph = make_graph([node], "g", [X], [Y])
+        onnx_model = make_model(graph, opset_imports=[make_opsetid("", opset)])
+        x = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+        got = ReferenceEvaluator(onnx_model).run(None, {"X": x})[0]
+        assert_array_equal(got, x.reshape(expected_shape))
+        assert got.shape == expected_shape
+
     def test_onnxrt_reduce_mean(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
@@ -6158,6 +6356,69 @@ class TestReferenceEvaluator:
         )
         got = ReferenceEvaluator(model).run(None, feeds)[0]
         np.testing.assert_array_equal(got, expected)
+
+    @pytest.mark.parametrize("momentum", [None, 0.5])
+    @pytest.mark.parametrize("training", [False, True])
+    def test_batch_normalization_opset9_modes(self, momentum, training):
+        x = np.array([[[1.0, 3.0]], [[5.0, 7.0]]], dtype=np.float32)
+        scale = np.array([2.0], dtype=np.float32)
+        bias = np.array([0.5], dtype=np.float32)
+        mean = np.array([10.0], dtype=np.float32)
+        var = np.array([4.0], dtype=np.float32)
+        feeds = {"X": x, "scale": scale, "B": bias, "mean": mean, "var": var}
+        inputs = [
+            make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape))
+            for name, value in feeds.items()
+        ]
+        output_names = ["Y"]
+        outputs = [make_tensor_value_info("Y", TensorProto.FLOAT, list(x.shape))]
+        if training:
+            output_names.extend(
+                ["output_mean", "output_var", "saved_mean", "saved_var"]
+            )
+            outputs.extend(
+                make_tensor_value_info(name, TensorProto.FLOAT, [1])
+                for name in output_names[1:]
+            )
+        attributes = {"epsilon": 1e-5}
+        if momentum is not None:
+            attributes["momentum"] = momentum
+        node = make_node(
+            "BatchNormalization",
+            list(feeds),
+            output_names,
+            **attributes,
+        )
+        model = make_model(
+            make_graph([node], "g", inputs, outputs),
+            opset_imports=[make_opsetid("", 9)],
+        )
+
+        actual = ReferenceEvaluator(model).run(None, feeds)
+        if not training:
+            expected = scale.reshape(1, 1, 1) * (x - mean.reshape(1, 1, 1)) / np.sqrt(
+                var.reshape(1, 1, 1) + 1e-5
+            ) + bias.reshape(1, 1, 1)
+            np.testing.assert_allclose(actual[0], expected, rtol=1e-6, atol=1e-6)
+            return
+
+        batch_mean = x.mean(axis=(0, 2))
+        batch_var = x.var(axis=(0, 2))
+        expected_y = scale.reshape(1, 1, 1) * (
+            x - batch_mean.reshape(1, 1, 1)
+        ) / np.sqrt(batch_var.reshape(1, 1, 1) + 1e-5) + bias.reshape(1, 1, 1)
+        effective_momentum = 0.9 if momentum is None else momentum
+        expected = (
+            expected_y,
+            mean * effective_momentum + batch_mean * (1 - effective_momentum),
+            var * effective_momentum + batch_var * (1 - effective_momentum),
+            batch_mean,
+            # saved_var is the batch variance (5.0 here), as documented by the
+            # schema, not the inverse standard deviation (about 0.447).
+            batch_var,
+        )
+        for got, want in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
 
     @pytest.mark.parametrize("dim", [1, 2, 3, 4, 5, 6])
     def test_pad(self, dim):
