@@ -5527,14 +5527,15 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
-    @pytest.mark.parametrize("version", all_versions_for("SpaceToDepth"))
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["SpaceToDepth"][1]))
     @pytest.mark.parametrize("shape", [(1, 1, 7, 8), (1, 1, 8, 7)])
     def test_space_to_depth_spatial_dim_not_divisible_all_opsets(
         self, shape, version
     ) -> None:
-        graph = self._make_graph(
-            [("X", TensorProto.FLOAT, shape)],
+        graph = helper.make_graph(
             [make_node("SpaceToDepth", ["X"], ["Y"], blocksize=2)],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, shape)],
             [],
         )
         with pytest.raises(onnx.shape_inference.InferenceError):
