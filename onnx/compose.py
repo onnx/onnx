@@ -677,6 +677,18 @@ def expand_out_dim_graph(
     else:
         g = graph
 
+    # Validate all known output ranks before modifying the graph. Unsqueeze
+    # accepts axes in [-output_rank, output_rank - 1].
+    for output in g.output:
+        tensor_type = output.type.tensor_type
+        if tensor_type.HasField("shape"):
+            output_rank = len(tensor_type.shape.dim) + 1
+            if not -output_rank <= dim_idx < output_rank:
+                raise ValueError(
+                    f"dim_idx {dim_idx} is out of range for output "
+                    f"{output.name!r} with rank {output_rank - 1}"
+                )
+
     orig_out_names = [output.name for output in g.output]
 
     for n in g.node:
