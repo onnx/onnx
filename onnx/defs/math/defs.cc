@@ -2921,7 +2921,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             const TensorProto* dft_length = ctx.getInputData(dft_length_arg_index);
             if (dft_length == nullptr) {
               // If we cannot read the dft_length, we cannot infer shape on the signal axis
-              result_shape_proto.mutable_dim(axis_idx)->clear_dim_value();
+              result_shape_proto.mutable_dim(axis_idx)->clear_value();
             } else {
               if (dft_length->dims_size() != 0) {
                 fail_shape_inference("dft_length input must be a scalar.");
