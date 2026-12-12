@@ -489,6 +489,60 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(Y_c, expected_c, rtol=rtol, atol=atol)
         np.testing.assert_allclose(Y_h, expected_h, rtol=rtol, atol=atol)
 
+    @pytest.mark.parametrize("input_forget", [0, 1])
+    def test_lstm_input_forget(self, input_forget: int) -> None:
+        # input_forget=1 couples the input and forget gates: f = 1 - i.
+        hidden_size, input_size, batch_size, seq_length = 3, 2, 2, 4
+        rng = np.random.default_rng(0)
+        X = rng.uniform(-2, 2, (seq_length, batch_size, input_size))
+        W = rng.uniform(-1, 1, (1, 4 * hidden_size, input_size))
+        R = rng.uniform(-1, 1, (1, 4 * hidden_size, hidden_size))
+        B = rng.uniform(-1, 1, (1, 8 * hidden_size))
+        X, W, R, B = (a.astype(np.float32) for a in (X, W, R, B))
+
+        graph = make_graph(
+            [
+                make_node(
+                    "LSTM",
+                    ["X", "W", "R", "B"],
+                    ["Y", "Y_h", "Y_c"],
+                    hidden_size=hidden_size,
+                    input_forget=input_forget,
+                )
+            ],
+            "lstm_input_forget",
+            [
+                make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape))
+                for name, value in zip("XWRB", (X, W, R, B), strict=True)
+            ],
+            [
+                make_tensor_value_info("Y", TensorProto.FLOAT, None),
+                make_tensor_value_info("Y_h", TensorProto.FLOAT, None),
+                make_tensor_value_info("Y_c", TensorProto.FLOAT, None),
+            ],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 14)])
+        _, Y_h, Y_c = ReferenceEvaluator(model).run(
+            None, {"X": X, "W": W, "R": R, "B": B}
+        )
+
+        def sigmoid(x):
+            return 1 / (1 + np.exp(-x))
+
+        h = np.zeros((batch_size, hidden_size), dtype=np.float32)
+        c = np.zeros_like(h)
+        for x in X:
+            gates = x @ W[0].T + h @ R[0].T + B[0, : 4 * hidden_size]
+            gates += B[0, 4 * hidden_size :]
+            i, o, f, g = np.split(gates, 4, axis=-1)
+            i = sigmoid(i)
+            f = 1 - i if input_forget else sigmoid(f)
+            c = f * c + i * np.tanh(g)
+            h = sigmoid(o) * np.tanh(c)
+
+        np.testing.assert_allclose(Y_c[0], c, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(Y_h[0], h, rtol=1e-5, atol=1e-6)
+
     @pytest.mark.parametrize("direction", ["forward", "reverse", "bidirectional"])
     @pytest.mark.parametrize(
         "op_type,activations,activation_alpha,activation_beta,expected_functions",

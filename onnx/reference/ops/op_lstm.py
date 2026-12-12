@@ -45,7 +45,11 @@ class CommonLSTM(OpRun):
             )
             i, o, f, c = np.split(gates, 4, -1)
             i = act_f(i + p_i * C_t)
-            f = act_f(f + p_f * C_t)
+            if self.input_forget:
+                # Coupled input and forget gates: f = 1 - i.
+                f = 1 - i
+            else:
+                f = act_f(f + p_f * C_t)
             c = act_g(c)
             C = f * C_t + i * c
             o = act_f(o + p_o * C)
