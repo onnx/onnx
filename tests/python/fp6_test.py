@@ -162,6 +162,95 @@ class TestFP6(unittest.TestCase):
                 self.assertLessEqual(fp6, allowed_30)
                 self.assertFalse(fp6 & allowed_29)
 
+    def test_control_flow_optional_fp6_sequences(self):
+        for elem_type in (onnx.TensorProto.FLOAT6E2M3, onnx.TensorProto.FLOAT6E3M2):
+            seq_type = helper.make_sequence_type_proto(
+                helper.make_tensor_type_proto(elem_type, [2])
+            )
+            opt_type = helper.make_optional_type_proto(seq_type)
+            for op in ("If", "Loop"):
+                with self.subTest(op=op, elem_type=elem_type):
+                    opt_str = f"optional(seq(tensor({onnx.TensorProto.DataType.Name(elem_type).lower()})))"
+                    allowed = {
+                        c.type_param_str: set(c.allowed_type_strs)
+                        for c in onnx.defs.get_schema(op, 30).type_constraints
+                    }
+                    self.assertIn(opt_str, allowed["V"])
+                    old_allowed = {
+                        c.type_param_str: set(c.allowed_type_strs)
+                        for c in onnx.defs.get_schema(op, 29).type_constraints
+                    }
+                    self.assertNotIn(opt_str, old_allowed["V"])
+
+                    if op == "If":
+                        branch = helper.make_graph(
+                            [helper.make_node("Optional", ["X"], ["out"])],
+                            "branch",
+                            [],
+                            [helper.make_value_info("out", opt_type)],
+                        )
+                        nodes = [
+                            helper.make_node(
+                                "If",
+                                ["cond"],
+                                ["Y"],
+                                then_branch=branch,
+                                else_branch=branch,
+                            )
+                        ]
+                    else:
+                        body = helper.make_graph(
+                            [
+                                helper.make_node(
+                                    "OptionalGetElement", ["carried"], ["seq"]
+                                ),
+                                helper.make_node("Optional", ["seq"], ["out"]),
+                            ],
+                            "body",
+                            [
+                                helper.make_tensor_value_info(
+                                    "iter", onnx.TensorProto.INT64, []
+                                ),
+                                helper.make_tensor_value_info(
+                                    "body_cond", onnx.TensorProto.BOOL, []
+                                ),
+                                helper.make_value_info("carried", opt_type),
+                            ],
+                            [
+                                helper.make_tensor_value_info(
+                                    "body_cond", onnx.TensorProto.BOOL, []
+                                ),
+                                helper.make_value_info("out", opt_type),
+                            ],
+                        )
+                        nodes = [
+                            helper.make_node("Optional", ["X"], ["initial"]),
+                            helper.make_node(
+                                "Loop",
+                                ["trip_count", "cond", "initial"],
+                                ["Y"],
+                                body=body,
+                            ),
+                        ]
+                    graph = helper.make_graph(
+                        nodes,
+                        "g",
+                        [helper.make_value_info("X", seq_type)],
+                        [helper.make_value_info("Y", opt_type)],
+                        initializer=[
+                            onnx.numpy_helper.from_array(np.array(True), "cond"),
+                            onnx.numpy_helper.from_array(
+                                np.array(1, dtype=np.int64), "trip_count"
+                            ),
+                        ],
+                    )
+                    model = helper.make_model(
+                        graph,
+                        opset_imports=[helper.make_opsetid("", 30)],
+                        ir_version=14,
+                    )
+                    onnx.checker.check_model(model, full_check=True)
+
     def _fp6_model(
         self,
         elem_type: int,
