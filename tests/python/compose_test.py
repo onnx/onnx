@@ -932,6 +932,67 @@ class TestComposeFunctions:
         """Tests error checking when the name of the output overlaps"""
         self._test_overlapping_names(outputs0=["o0", "o1"], outputs1=["o1", "o2"])
 
+    _SUBGRAPH_MODEL = """
+        <ir_version: 10, opset_import: ["" : 21]>
+        with_subgraph (bool c, float[2] X) => (float[2] A) {
+            A = If (c) <
+                then_branch = then_graph () => (float[2] o) {
+                    t = Neg (X)
+                    o = Identity (t)
+                },
+                else_branch = else_graph () => (float[2] o) { o = Identity (X) }
+            >
+        }
+    """
+
+    _FLAT_MODEL = """
+        <ir_version: 10, opset_import: ["" : 21]>
+        flat (float[2] B) => (float[2] Z) {
+            t = Abs (B)
+            Z = Identity (t)
+        }
+    """
+
+    def test_overlapping_names_inside_subgraphs(self) -> None:
+        """Names defined inside subgraphs collide with names in the other graph."""
+        with_subgraph = parser.parse_model(self._SUBGRAPH_MODEL).graph
+        flat = parser.parse_model(self._FLAT_MODEL).graph
+        assert compose.check_overlapping_names(flat, with_subgraph, [("Z", "X")]) == [
+            ("edge", ["t"])
+        ]
+        assert compose.check_overlapping_names(with_subgraph, flat, [("A", "B")]) == [
+            ("edge", ["t"])
+        ]
+        with pytest.raises(ValueError, match="Found repeated edge names: t"):
+            compose.merge_graphs(flat, with_subgraph, io_map=[("Z", "X")])
+
+    def test_same_local_names_in_both_subgraphs_are_not_overlap(self) -> None:
+        """Subgraphs of different graphs have separate scopes and may share names."""
+        g1 = parser.parse_model(self._SUBGRAPH_MODEL).graph
+        g2 = compose.add_prefix_graph(g1, "g2/")
+        # Keep the subgraph-local names unprefixed in g2, as a separately built
+        # model with the same structure would have them.
+        for attr in g2.node[0].attribute:
+            attr.g.CopyFrom(
+                next(a.g for a in g1.node[0].attribute if a.name == attr.name)
+            )
+            for node in attr.g.node:
+                node.input[:] = ["g2/X" if i == "X" else i for i in node.input]
+        assert compose.check_overlapping_names(g1, g2) == []
+
+    def test_connected_input_read_inside_subgraph_is_not_overlap(self) -> None:
+        """A subgraph reading an io_map input does not make that input overlap."""
+        with_subgraph = parser.parse_model(self._SUBGRAPH_MODEL).graph
+        producer = parser.parse_graph(
+            "producer (float[2] X) => (float[2] X2) { X2 = Identity (X) }"
+        )
+        assert (
+            compose.check_overlapping_names(producer, with_subgraph, [("X2", "X")])
+            == []
+        )
+        merged = compose.merge_graphs(producer, with_subgraph, io_map=[("X2", "X")])
+        checker.check_graph(merged)
+
     def test_overlapping_value_info_names(self) -> None:
         """Tests error checking when the name of value_info entries overlaps"""
         self._test_overlapping_names(
