@@ -175,6 +175,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_name_prefix }}-windows-${{ matrix.build }}
           path: dist/*.whl
+          if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 
       - name: Validate wheel
