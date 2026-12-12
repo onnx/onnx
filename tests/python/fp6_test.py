@@ -10,6 +10,7 @@ import ml_dtypes
 import numpy as np
 
 import onnx
+import onnx.version_converter
 from onnx import helper
 from onnx.numpy_helper import to_array
 from onnx.reference import ReferenceEvaluator
@@ -143,6 +144,156 @@ class TestFP6(unittest.TestCase):
         expected_e3m2 = x.astype(ml_dtypes.float6_e3m2fn).astype(np.float32)
         np.testing.assert_array_equal(y2, expected_e3m2)
         np.testing.assert_array_equal(np.signbit(y2), np.signbit(expected_e3m2))
+
+    def test_non_compute_ops_accept_fp6_from_opset_30(self):
+        fp6 = {"tensor(float6e2m3)", "tensor(float6e3m2)"}
+        for op in _FP6_NON_COMPUTE_OPS:
+            with self.subTest(op=op):
+                allowed_30 = {
+                    t
+                    for c in onnx.defs.get_schema(op, 30).type_constraints
+                    for t in c.allowed_type_strs
+                }
+                allowed_29 = {
+                    t
+                    for c in onnx.defs.get_schema(op, 29).type_constraints
+                    for t in c.allowed_type_strs
+                }
+                self.assertLessEqual(fp6, allowed_30)
+                self.assertFalse(fp6 & allowed_29)
+
+    def _fp6_model(
+        self,
+        elem_type: int,
+        nodes: list[onnx.NodeProto],
+        initializers: list[onnx.TensorProto],
+        out_shape: list[int],
+        opset: int = 30,
+    ) -> onnx.ModelProto:
+        graph = helper.make_graph(
+            nodes,
+            "g",
+            [helper.make_tensor_value_info("X", elem_type, [2, 3])],
+            [helper.make_tensor_value_info("Y", elem_type, out_shape)],
+            initializer=initializers,
+        )
+        return helper.make_model(
+            graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=14
+        )
+
+    def test_data_movement_ops_on_fp6(self):
+        for elem_type in (onnx.TensorProto.FLOAT6E2M3, onnx.TensorProto.FLOAT6E3M2):
+            with self.subTest(elem_type=elem_type):
+                np_dtype = helper.tensor_dtype_to_np_dtype(elem_type)
+                x = np.array(
+                    [[0.5, -1.0, 1.5], [2.0, -0.0, 0.75]], dtype=np.float32
+                ).astype(np_dtype)
+                axes = onnx.numpy_helper.from_array(np.array([0], np.int64), "axes")
+                shape = onnx.numpy_helper.from_array(
+                    np.array([3, 2], np.int64), "shape"
+                )
+                pads = onnx.numpy_helper.from_array(
+                    np.array([0, 0, 0, 1], np.int64), "pads"
+                )
+                nodes = [
+                    helper.make_node("Identity", ["X"], ["a"]),
+                    helper.make_node("Unsqueeze", ["a", "axes"], ["b"]),
+                    helper.make_node("Squeeze", ["b", "axes"], ["c"]),
+                    helper.make_node("Transpose", ["c"], ["d"]),
+                    helper.make_node("Flatten", ["d"], ["e"], axis=1),
+                    helper.make_node("Reshape", ["e", "shape"], ["f"]),
+                    helper.make_node("Pad", ["f", "pads"], ["Y"]),
+                ]
+                model = self._fp6_model(elem_type, nodes, [axes, shape, pads], [3, 3])
+                onnx.checker.check_model(model, full_check=True)
+                (y,) = ReferenceEvaluator(model).run(None, {"X": x})
+                expected = np.pad(
+                    x.T.reshape(3, 2).astype(np.float32), [(0, 0), (0, 1)]
+                )
+                self.assertEqual(y.dtype, np_dtype)
+                np.testing.assert_array_equal(y.astype(np.float32), expected)
+
+    def test_constant_castlike_and_if_on_fp6(self):
+        elem_type = onnx.TensorProto.FLOAT6E2M3
+        np_dtype = helper.tensor_dtype_to_np_dtype(elem_type)
+        x_float = np.array([[1.0, 2.0, 3.0], [4.0, 6.0, 7.5]], dtype=np.float32)
+        x = x_float.astype(np_dtype)
+        then_branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "ConstantOfShape",
+                    ["shape"],
+                    ["ones"],
+                    value=helper.make_tensor("v", elem_type, [1], [1.0]),
+                ),
+                helper.make_node("CastLike", ["x_float", "ones"], ["out"]),
+            ],
+            "then_branch",
+            [],
+            [helper.make_tensor_value_info("out", elem_type, [2, 3])],
+        )
+        else_branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant",
+                    [],
+                    ["out"],
+                    value=helper.make_tensor("z", elem_type, [2, 3], [0.0] * 6),
+                )
+            ],
+            "else_branch",
+            [],
+            [helper.make_tensor_value_info("out", elem_type, [2, 3])],
+        )
+        initializers = [
+            onnx.numpy_helper.from_array(np.array(True), "cond"),
+            onnx.numpy_helper.from_array(np.array([2, 3], np.int64), "shape"),
+            onnx.numpy_helper.from_array(x_float, "x_float"),
+        ]
+        nodes = [
+            helper.make_node(
+                "If",
+                ["cond"],
+                ["Y"],
+                then_branch=then_branch,
+                else_branch=else_branch,
+            )
+        ]
+        model = self._fp6_model(elem_type, nodes, initializers, [2, 3])
+        onnx.checker.check_model(model, full_check=True)
+        (y,) = ReferenceEvaluator(model).run(None, {"X": x})
+        self.assertEqual(y.dtype, np_dtype)
+        np.testing.assert_array_equal(y.astype(np.float32), x_float)
+
+    def test_fp6_non_compute_ops_rejected_before_opset_30(self):
+        nodes = [helper.make_node("Identity", ["X"], ["Y"])]
+        model = self._fp6_model(onnx.TensorProto.FLOAT6E3M2, nodes, [], [2, 3])
+        onnx.checker.check_model(model, full_check=True)
+        with self.assertRaises(RuntimeError):
+            onnx.version_converter.convert_version(model, 29)
+        old = self._fp6_model(onnx.TensorProto.FLOAT6E3M2, nodes, [], [2, 3], opset=29)
+        with self.assertRaises(onnx.shape_inference.InferenceError):
+            onnx.checker.check_model(old, full_check=True)
+
+
+_FP6_NON_COMPUTE_OPS = (
+    "BitCast",
+    "CastLike",
+    "Constant",
+    "ConstantOfShape",
+    "Flatten",
+    "Identity",
+    "If",
+    "Loop",
+    "Pad",
+    "Reshape",
+    "Scan",
+    "Shape",
+    "Size",
+    "Squeeze",
+    "Transpose",
+    "Unsqueeze",
+)
 
 
 if __name__ == "__main__":

@@ -1516,6 +1516,12 @@ const std::vector<std::string>& OpSchema::all_optional_types_ir13() {
   return v;
 }
 
+const std::vector<std::string>& OpSchema::all_optional_types_ir14() {
+  static const auto v =
+      types::Concat(types::Optional(all_tensor_sequence_types_ir4()), types::Optional(all_tensor_types_ir14()));
+  return v;
+}
+
 void OpSchema::Finalize() {
 #define ENFORCE(x)                                                                                      \
   do {                                                                                                  \
