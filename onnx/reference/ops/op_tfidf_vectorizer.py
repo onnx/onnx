@@ -183,63 +183,36 @@ class TfIdfVectorizer(OpRun):
             ngram_size += 1
 
     def increment_count(
-        self, ngram_id: int, row_num: int, frequencies: list[int]
+        self, ngram_id: int, row_num: int, frequencies: np.ndarray
     ) -> None:
+        # ngram_id is the 1-based position of the n-gram in the pool. The
+        # weights are indexed by that position, the output by ngram_indexes.
         ngram_id -= 1
-        # assert(ngram_id < ngram_indexes_.size());
         output_idx = row_num * self.output_size_ + self.ngram_indexes_[ngram_id]
-        # assert(static_cast<size_t>(output_idx) < frequencies.size());
-        frequencies[output_idx] += 1
-
-    def output_result(self, B: int, frequencies: list[int]) -> np.ndarray:
-        l_output_dims: list[int] = []
-        if B == 0:
-            l_output_dims.append(self.output_size_)
-            B = 1
-        else:
-            l_output_dims.append(B)
-            l_output_dims.append(self.output_size_)
-        output_dims = tuple(l_output_dims)
-
-        row_size = self.output_size_
-
-        total_dims = np.prod(output_dims)
-        Y = np.empty((total_dims,), dtype=np.float32)
-
         w = self.weights_
+        weight = w[ngram_id] if w is not None and len(w) > 0 else 1.0
         if self.weighting_criteria_ == WeightingCriteria.TF:
-            for i, f in enumerate(frequencies):
-                Y[i] = f
+            frequencies[output_idx] += 1
         elif self.weighting_criteria_ == WeightingCriteria.IDF:
-            if len(w) > 0:
-                p = 0
-                for _batch in range(B):
-                    for i in range(row_size):
-                        Y[p] = w[i] if frequencies[p] > 0 else 0
-                        p += 1
-            else:
-                for p, f in enumerate(frequencies):
-                    Y[p] = 1 if f > 0 else 0
+            frequencies[output_idx] = weight
         elif self.weighting_criteria_ == WeightingCriteria.TFIDF:
-            if len(w) > 0:
-                p = 0
-                for _batch in range(B):
-                    for i in range(row_size):
-                        Y[p] = w[i] * frequencies[p]
-                        p += 1
-            else:
-                for p, f in enumerate(frequencies):
-                    Y[p] = f
+            frequencies[output_idx] += weight
         else:
             raise RuntimeError("Unexpected weighting_criteria.")
-        return Y.reshape(output_dims)
+
+    def output_result(self, B: int, frequencies: np.ndarray) -> np.ndarray:
+        if B == 0:
+            output_dims: tuple[int, ...] = (self.output_size_,)
+        else:
+            output_dims = (B, self.output_size_)
+        return frequencies.astype(np.float32).reshape(output_dims)
 
     def compute_impl(
         self,
         X: np.ndarray,
         row_num: int,
         row_size: int,
-        frequencies: list[int],
+        frequencies: np.ndarray,
         max_gram_length=None,
         max_skip_count=None,
         min_gram_length=None,
@@ -346,7 +319,7 @@ class TfIdfVectorizer(OpRun):
                 f"Unexpected total of items, num_rows * C = {num_rows * C} != total_items = {total_items}."
             )
         # Frequency holder allocate [B..output_size_] and init all to zero
-        frequencies = np.zeros((num_rows * self.output_size_,), dtype=np.int64)
+        frequencies = np.zeros((num_rows * self.output_size_,), dtype=np.float64)
 
         if total_items == 0 or self.int64_map_.empty():
             # TfidfVectorizer may receive an empty input when it follows a Tokenizer

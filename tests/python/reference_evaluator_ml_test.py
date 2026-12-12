@@ -2375,3 +2375,56 @@ class TestReferenceEvaluatorAiOnnxMl:
         oinf = ReferenceEvaluator(model)
         res = oinf.run(None, {"tokens": inputi})
         assert output.tolist() == res[0].tolist()
+
+    @pytest.mark.parametrize(
+        ("mode", "weights", "expected"),
+        [
+            # unigram 3 (pool position 1) occurs 3 times in the first row,
+            # unigram 5 (position 2) and bigrams (6, 7) (position 6) and
+            # (5, 6) (position 4) once in the second row.
+            (
+                "IDF",
+                [1.0, 2.0, 3.0, 0.5, 0.25, 4.0, 1.5],
+                [[2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1.5, 0.25, 3, 0]],
+            ),
+            (
+                "TFIDF",
+                [1.0, 2.0, 3.0, 0.5, 0.25, 4.0, 1.5],
+                [[6, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1.5, 0.25, 3, 0]],
+            ),
+            ("IDF", None, [[1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 1, 1, 0]]),
+            ("TFIDF", None, [[3, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 1, 1, 0]]),
+        ],
+    )
+    def test_tfidf_vectorizer_weights_follow_pool(self, mode, weights, expected):
+        # The i-th weight belongs to the i-th n-gram in the pool, which is
+        # written to output column ngram_indexes[i]. Without weights, every
+        # weight is 1.
+        inputi = np.array([[1, 1, 3, 3, 3, 7], [8, 6, 7, 5, 6, 8]]).astype(np.int64)
+        kwargs = {} if weights is None else {"weights": weights}
+        model = make_model_gen_version(
+            make_graph(
+                [
+                    make_node(
+                        "TfIdfVectorizer",
+                        ["tokens"],
+                        ["out"],
+                        mode=mode,
+                        min_gram_length=1,
+                        max_gram_length=2,
+                        max_skip_count=0,
+                        ngram_counts=[0, 4],
+                        ngram_indexes=[6, 0, 5, 1, 4, 2, 3],
+                        pool_int64s=[2, 3, 5, 4, 5, 6, 7, 8, 6, 7],
+                        **kwargs,
+                    )
+                ],
+                "tfidf",
+                [make_tensor_value_info("tokens", TensorProto.INT64, [None, None])],
+                [make_tensor_value_info("out", TensorProto.FLOAT, [None, None])],
+            ),
+            opset_imports=OPSETS,
+        )
+        got = ReferenceEvaluator(model).run(None, {"tokens": inputi})[0]
+        assert got.dtype == np.float32
+        assert_allclose(got, np.array(expected, dtype=np.float32))
