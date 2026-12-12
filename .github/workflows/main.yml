@@ -334,6 +334,7 @@ jobs:
           gcovr \
             --root . \
             --object-directory .setuptools-cmake-build \
+            --gcov-exclude-directory '(.*/)?CMakeFiles/[^/]+/CompilerId(C|CXX)$' \
             --filter 'onnx/' \
             --xml-pretty \
             --print-summary \
