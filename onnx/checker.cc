@@ -22,6 +22,7 @@
 #include "onnx/common/proto_util.h"
 #include "onnx/common/safe_math.h"
 #include "onnx/common/scoped_resource.h"
+#include "onnx/common/visitor.h"
 #include "onnx/defs/tensor_proto_util.h"
 #include "onnx/shape_inference/implementation.h"
 
@@ -522,6 +523,10 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     // represent strings.
     if (tensor.data_type() == TensorProto::STRING) {
       fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored externally");
+    }
+    if (ctx.skip_external_data_check()) {
+      // The data file is not accessed (e.g. the model was loaded without its external data).
+      return;
     }
 
     // Every location is validated, but, as in the Python loader, the last value
@@ -1366,6 +1371,14 @@ static void print_warning_if_has_experimental(const std::unordered_set<std::stri
   }
 }
 
+static auto find_opset_import(const std::unordered_map<std::string, int>& imports, const std::string& domain) {
+  auto it = imports.find(domain);
+  if (it == imports.end() && IsOnnxDomain(domain)) {
+    it = imports.find(domain.empty() ? AI_ONNX_DOMAIN : ONNX_DOMAIN);
+  }
+  return it;
+}
+
 void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalScopeContext& lex_ctx) {
   enforce_non_empty_field(node, op_type);
 
@@ -1375,15 +1388,9 @@ void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalS
 
   // Resolve domain for node
   const auto& opset_imports = ctx.get_opset_imports();
-  auto dit = opset_imports.find(node.domain());
+  auto dit = find_opset_import(opset_imports, node.domain());
   if (dit == opset_imports.end()) {
-    // Both "" (ONNX_DOMAIN) and "ai.onnx" (AI_ONNX_DOMAIN) refer to the default ONNX domain
-    if (node.domain() == ONNX_DOMAIN) {
-      dit = opset_imports.find(AI_ONNX_DOMAIN);
-    }
-    if (dit == opset_imports.end()) {
-      fail_check_with_code(error_code::kOpsetImportMissing, "No opset import for domain '" + node.domain() + "'");
-    }
+    fail_check_with_code(error_code::kOpsetImportMissing, "No opset import for domain '" + node.domain() + "'");
   }
   auto domain_version = dit->second;
 
@@ -1403,7 +1410,8 @@ void check_node(const NodeProto& node, const CheckerContext& ctx, const LexicalS
     return;
   }
 
-  const auto* const schema = ctx.get_schema_registry()->GetSchema(node.op_type(), domain_version, node.domain());
+  const auto* const schema =
+      ctx.get_schema_registry()->GetSchema(node.op_type(), domain_version, NormalizeDomain(node.domain()));
   if (!schema) {
     if (node.domain() == ONNX_DOMAIN || node.domain() == AI_ONNX_ML_DOMAIN || node.domain() == "ai.onnx" ||
         node.domain() == AI_ONNX_TRAINING_DOMAIN || ctx.check_custom_domain()) {
@@ -1584,7 +1592,7 @@ static int checked_opset_version(int64_t version) {
 static int get_version_for_domain(
     const std::string& domain,
     const std::unordered_map<std::string, int>& opset_imports) {
-  auto it = opset_imports.find(domain);
+  auto it = find_opset_import(opset_imports, domain);
   if (it == opset_imports.end()) {
     return -1;
   }
@@ -1615,11 +1623,12 @@ void check_opset_compatibility(
     return;
   }
 
+  const auto domain = NormalizeDomain(node.domain());
   const auto* const schema_for_model_import =
-      ctx.get_schema_registry()->GetSchema(node.op_type(), model_opset_version, node.domain());
+      ctx.get_schema_registry()->GetSchema(node.op_type(), model_opset_version, domain);
 
   const auto* const schema_for_function_import =
-      ctx.get_schema_registry()->GetSchema(node.op_type(), func_opset_version, node.domain());
+      ctx.get_schema_registry()->GetSchema(node.op_type(), func_opset_version, domain);
 
   if (!schema_for_model_import && !schema_for_function_import) {
     // the op belongs to a custom domain so we cannot verify schema
@@ -1638,6 +1647,21 @@ void check_opset_compatibility(
 }
 
 namespace {
+
+class FunctionOpsetChecker final : public internal::Visitor {
+ public:
+  FunctionOpsetChecker(const CheckerContext& function_ctx, const CheckerContext& model_ctx)
+      : function_ctx_(function_ctx), model_ctx_(model_ctx) {}
+
+  bool ProcessNode(const NodeProto& node) override {
+    check_opset_compatibility(node, function_ctx_, function_ctx_.get_opset_imports(), model_ctx_.get_opset_imports());
+    return true;
+  }
+
+ private:
+  const CheckerContext& function_ctx_;
+  const CheckerContext& model_ctx_;
+};
 
 using FuncPtr = const FunctionProto*;
 using CallGraph = std::unordered_map<FuncPtr, std::unordered_set<FuncPtr>>;
@@ -1819,7 +1843,6 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
     enforce_has_field(function, domain);
   }
 
-  const auto& model_opset_imports = ctx.get_opset_imports();
   CheckerContext ctx_copy = ctx;
 
   std::unordered_map<std::string, int> func_opset_imports;
@@ -1828,6 +1851,14 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
   }
 
   ctx_copy.set_opset_imports(func_opset_imports);
+
+  if (!ctx.skip_opset_compatibility_check()) {
+    FunctionOpsetChecker compatibility(ctx_copy, ctx);
+    compatibility.VisitFunction(function);
+    for (const auto& default_attr : function.attribute_proto()) {
+      compatibility.VisitAttribute(default_attr);
+    }
+  }
 
   LexicalScopeContext lex_ctx{parent_lex};
   // Only the function inputs, for checking defaults that no node refers to.
@@ -1899,10 +1930,6 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       }
     }
 
-    // check whether the opset version imported for a domain by function and model are
-    // compatible
-    if (!ctx_copy.skip_opset_compatibility_check())
-      check_opset_compatibility(node, ctx_copy, func_opset_imports, model_opset_imports);
     if (check_is_experimental_op(node)) {
       used_experimental_ops.insert(node.op_type());
     }
