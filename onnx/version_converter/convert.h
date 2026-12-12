@@ -40,6 +40,7 @@
 #include "onnx/version_converter/adapters/group_normalization_20_21.h"
 #include "onnx/version_converter/adapters/group_normalization_21_20.h"
 #include "onnx/version_converter/adapters/hamming_window.h"
+#include "onnx/version_converter/adapters/if_11_10.h"
 #include "onnx/version_converter/adapters/maxpool_8_7.h"
 #include "onnx/version_converter/adapters/mean_variance_normalization_29_28.h"
 #include "onnx/version_converter/adapters/nd_indices_29_28.h"
@@ -377,6 +378,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<If_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
