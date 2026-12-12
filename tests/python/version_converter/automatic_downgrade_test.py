@@ -1014,6 +1014,126 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
 
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            'mode = "nearest", coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"',
+            'mode = "linear", coordinate_transformation_mode = "asymmetric"',
+        ],
+    )
+    def test_resize_11_to_10(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        resize = converted.graph.node[-1]
+        assert len(resize.input) == 2
+        assert [attribute.name for attribute in resize.attribute] == ["mode"]
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [
+            (
+                'mode = "cubic", coordinate_transformation_mode = "asymmetric"',
+                "nearest and linear",
+            ),
+            ('mode = "linear"', "asymmetric"),
+            (
+                'mode = "nearest", coordinate_transformation_mode = "asymmetric"',
+                "floor",
+            ),
+        ],
+    )
+    def test_resize_11_to_10_unsupported_attributes_fail(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_sizes_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {
+                roi = Constant <value = float[8] {0, 0, 0, 0, 1, 1, 1, 1}> ()
+                scales = Constant <value = float[0] {}> ()
+                sizes = Constant <value = int64[4] {1, 1, 4, 4}> ()
+                y = Resize <coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"> (x, roi, scales, sizes)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="sizes"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_keeps_custom_domain_roi_producer(self) -> None:
+        roi = helper.make_node(
+            "Constant",
+            [],
+            ["roi", "extra"],
+            domain="custom",
+            value=onnx.numpy_helper.from_array(np.zeros(8, dtype=np.float32)),
+        )
+        scales = helper.make_node(
+            "Constant",
+            [],
+            ["scales"],
+            value=helper.make_tensor(
+                "scales", onnx.TensorProto.FLOAT, [4], [1, 1, 2, 2]
+            ),
+        )
+        resize = helper.make_node(
+            "Resize",
+            ["x", "roi", "scales"],
+            ["y"],
+            coordinate_transformation_mode="asymmetric",
+            nearest_mode="floor",
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [roi, scales, resize],
+                "resize",
+                [
+                    helper.make_tensor_value_info(
+                        "x", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                    )
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "y", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                    ),
+                    helper.make_tensor_value_info(
+                        "extra", onnx.TensorProto.FLOAT, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 11),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        assert [(node.op_type, node.domain) for node in converted.graph.node] == [
+            ("Constant", "custom"),
+            ("Constant", ""),
+            ("Resize", ""),
+        ]
+
     def test_one_hot_11_to_10(self) -> None:
         model = onnx.parser.parse_model("""
             <ir_version: 6, opset_import: ["" : 11]>
