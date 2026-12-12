@@ -1519,9 +1519,10 @@ const std::vector<std::string>& OpSchema::all_optional_types_ir13() {
 const std::vector<std::string>& OpSchema::all_optional_types_ir14() {
   static const auto v = types::Concat(
       all_optional_types_ir13(),
-      types::Optional(types::Concat(
-          types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2}),
-          types::Sequence(types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2})))));
+      types::Optional(
+          types::Concat(
+              types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2}),
+              types::Sequence(types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2})))));
   return v;
 }
 
