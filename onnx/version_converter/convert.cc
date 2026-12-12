@@ -311,6 +311,7 @@ ModelProto DefaultVersionConverter::convert_version(
     checker::CheckerContext ctx;
     // The converter never reads external data, so it may not be present here.
     ctx.set_skip_external_data_check(true);
+    ctx.set_check_external_data_files(false);
     ctx.set_ir_version(checked_version(mp_out.ir_version()));
     std::unordered_map<std::string, int> imports;
     for (const auto& import : mp_out.opset_import()) {
