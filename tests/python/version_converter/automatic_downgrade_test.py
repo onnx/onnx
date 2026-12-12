@@ -56,6 +56,133 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         mode = "strict_downgrade" if strict_check else "downgrade"
         self._test_op_conversion(op, *args, **kwargs, mode=mode)
 
+    @pytest.mark.parametrize("ceil_mode", [None, 0])
+    def test_average_pool_10_to_9(self, ceil_mode) -> None:
+        attrs = {
+            "kernel_shape": [2, 2],
+            "strides": [2, 2],
+            **({} if ceil_mode is None else {"ceil_mode": ceil_mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("AveragePool", ["input"], ["output"], **attrs)],
+            "average_pool",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "ceil_mode"
+            for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_average_pool_10_to_9_rejects_ceil_mode(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            average_pool (float[1, 1, 4, 4] input) => (float[1, 1, 2, 2] output) {
+                output = AveragePool
+                    <kernel_shape = [2, 2], strides = [2, 2], ceil_mode = 1>
+                    (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="ceil_mode must have value 0"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_Pack(self) -> None:
+        self._test_op_downgrade(
+            "Pack",
+            29,
+            [[2, 8]],
+            [[2, 3]],
+            [onnx.TensorProto.UINT8],
+            [onnx.TensorProto.UINT8],
+            attrs={"bits": 3},
+        )
+
+    def test_Unpack(self) -> None:
+        self._test_op_downgrade(
+            "Unpack",
+            29,
+            [[2, 3], []],
+            [[2, 8]],
+            [onnx.TensorProto.UINT8, onnx.TensorProto.INT64],
+            [onnx.TensorProto.UINT8],
+            attrs={"bits": 3},
+        )
+
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    @pytest.mark.parametrize("reduction", [None, "none", "add", "mul", "min", "max"])
+    def test_scatter_29_to_28(self, op, reduction) -> None:
+        self._test_op_downgrade(
+            op,
+            28,
+            [[2], [2] if op == "ScatterElements" else [2, 1], [2]],
+            [[2]],
+            [onnx.TensorProto.FLOAT, onnx.TensorProto.INT64, onnx.TensorProto.FLOAT],
+            [onnx.TensorProto.FLOAT],
+            attrs={} if reduction is None else {"reduction": reduction},
+            strict_check=True,
+        )
+
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    def test_scatter_mean_29_to_28_fails(self, op) -> None:
+        index_shape = "2" if op == "ScatterElements" else "2, 1"
+        self._test_model_conversion_fails(
+            28,
+            f"""
+                <ir_version: 13, opset_import: ["" : 29]>
+                scatter (float[2] data, int64[{index_shape}] indices,
+                         float[2] updates) => (float[2] output) {{
+                    output = {op}<reduction = "mean">(data, indices, updates)
+                }}
+            """,
+        )
+
+    def test_Expm1(self) -> None:
+        self._test_op_downgrade("Expm1", 29)
+
+    def test_Expm1_cannot_downgrade_to_28(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 10, opset_import: ["": 29]>
+            expm1 (float[2] x) => (float[2] y) {
+                y = Expm1(x)
+            }
+        """)
+        self._test_model_conversion_fails(28, model)
+
+    def test_dequantizepacked(self) -> None:
+        self._test_op_downgrade(
+            "DequantizePacked",
+            29,
+            [[18]],
+            [[32]],
+            input_types=[onnx.TensorProto.UINT8],
+            attrs={"format": "gguf:q4_0", "shape": [32]},
+        )
+
+    def test_dequantizepacked_before_introduction_fails(self) -> None:
+        self._test_model_conversion_fails(
+            to_opset=28,
+            model="""
+                <ir_version: 13, opset_import: ["" : 29]>
+                gguf (uint8[18] x) => (float[32] y) {
+                    y = DequantizePacked<format="gguf:q4_0", shape=[32]>(x)
+                }
+            """,
+        )
+
     def test_LogCumSumExp(self) -> None:
         self._test_op_downgrade(
             "LogCumSumExp", 29, [[2, 3]], [[2, 3]], attrs={"axis": -1}
@@ -266,6 +393,37 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             """,
         )
 
+    # Downgrades across a version whose only schema change widened the type
+    # constraint; the element type used here is allowed at both versions.
+    @pytest.mark.parametrize(
+        ("op", "to_opset"),
+        [("Add", 13), ("Sub", 13), ("Div", 13), ("Relu", 13), ("Erf", 12)],
+    )
+    def test_type_widening_downgrade(self, op: str, to_opset: int) -> None:
+        n_inputs = 1 if op in {"Relu", "Erf"} else 2
+        self._test_op_downgrade(op, to_opset, [[3, 4, 5]] * n_inputs, [[3, 4, 5]])
+
+    def test_CumSum(self) -> None:
+        self._test_op_downgrade(
+            "CumSum",
+            13,
+            [[3, 4, 5], []],
+            [[3, 4, 5]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
+    def test_GlobalMaxPool(self) -> None:
+        self._test_op_downgrade("GlobalMaxPool", 21, [[1, 3, 4, 4]], [[1, 3, 1, 1]])
+
+    def test_NegativeLogLikelihoodLoss(self) -> None:
+        self._test_op_downgrade(
+            "NegativeLogLikelihoodLoss",
+            12,
+            [[2, 3, 4], [2, 4]],
+            [[]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
     def test_dft20_no_axis(self) -> None:
         self._test_model_conversion(
             to_opset=19,
@@ -370,6 +528,82 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         """,
         )
 
+    @pytest.mark.parametrize("value_heads", [None, 0, 2])
+    @pytest.mark.parametrize("empty_output", [False, True])
+    @pytest.mark.parametrize("empty_inputs", [False, True])
+    def test_linear_attention_29_to_28_compatible(
+        self, value_heads, empty_output, empty_inputs
+    ) -> None:
+        value_heads_attr = "" if value_heads is None else f", v_num_heads={value_heads}"
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[1,3,8] Q, float[1,3,8] K, float[1,3,6] V)
+                => (float[1,3,6] Y, float[1,2,4,3] S) {{
+                Y, S = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, update_rule="linear"{value_heads_attr}
+                > (Q, K, V)
+            }}
+            """
+        )
+        if empty_output:
+            model.graph.node[0].output.append("")
+        if empty_inputs:
+            model.graph.node[0].input.extend(["", "", ""])
+        converted = onnx.version_converter.convert_version(model, 28)
+        assert [(op.domain, op.version) for op in model.opset_import] == [("", 29)]
+        assert [(op.domain, op.version) for op in converted.opset_import] == [("", 28)]
+        assert list(converted.graph.node[0].output) == ["Y", "S"]
+        assert {
+            attr.name: helper.get_attribute_value(attr)
+            for attr in converted.graph.node[0].attribute
+        } == {"q_num_heads": 2, "kv_num_heads": 2, "update_rule": b"linear"}
+        onnx.checker.check_model(converted, full_check=True)
+        rng = np.random.default_rng(42)
+        feeds = {
+            name: rng.normal(size=shape).astype(np.float32)
+            for name, shape in (("Q", (1, 3, 8)), ("K", (1, 3, 8)), ("V", (1, 3, 6)))
+        }
+        expected = ReferenceEvaluator(model).run(None, feeds)
+        actual = ReferenceEvaluator(converted).run(None, feeds)
+        for got, want in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("value_heads", [None, 0, 2, 6])
+    def test_linear_attention_29_trajectory_downgrade_fails(self, value_heads) -> None:
+        attr = "" if value_heads is None else f", v_num_heads={value_heads}"
+        heads = value_heads or 2
+        model = onnx.parser.parse_model(
+            f"""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[1,3,8] Q, float[1,3,8] K, float[1,3,{heads * 3}] V)
+                => (float[1,3,{heads * 3}] Y, float[1,{heads},4,3] S,
+                    float[1,3,{heads},4,3] States) {{
+                Y, S, States = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, update_rule="linear"{attr}
+                > (Q, K, V)
+            }}
+            """
+        )
+        with pytest.raises(
+            RuntimeError, match="state trajectories cannot be downgraded"
+        ):
+            onnx.version_converter.convert_version(model, 28)
+
+    def test_linear_attention_29_expanded_downgrade_fails(self) -> None:
+        self._test_model_conversion_fails(
+            to_opset=28,
+            model="""
+            <ir_version: 13, opset_import: ["" : 29]>
+            g (float[1,3,8] Q, float[1,3,8] K, float[1,3,18] V)
+                => (float[1,3,18] Y, float[1,6,4,3] S) {
+                Y, S = LinearAttention <
+                    q_num_heads=2, kv_num_heads=2, v_num_heads=6, update_rule="linear"
+                > (Q, K, V)
+            }
+            """,
+        )
+
     def test_GroupedMatMul_downgrade_fails(self) -> None:
         self._test_model_conversion_fails(
             to_opset=28,
@@ -438,6 +672,48 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             bitshift (int32[2, 3] X, int32[2, 3] Y) => (int32[2, 3] Z)
             {
                 Z = BitShift <direction = "RIGHT"> (X, Y)
+            }
+        """,
+        )
+
+    @pytest.mark.parametrize("attrs", [{}, {"dilation": 1}])
+    def test_CausalConvWithState_unit_dilation_downgrade(self, attrs) -> None:
+        self._test_op_downgrade(
+            "CausalConvWithState",
+            27,
+            [[2, 4, 8], [4, 1, 4]],
+            [[2, 4, 8], [2, 4, 3]],
+            attrs=attrs,
+        )
+
+    def test_CausalConvWithState_dilated_downgrade_fails(self) -> None:
+        self._test_model_conversion_fails(
+            to_opset=28,
+            model="""
+            <ir_version: 10, opset_import: ["" : 29]>
+            g (float[2,4,8] input, float[4,1,4] weight)
+                => (float[2,4,8] output, float[2,4,6] present)
+            {
+                output, present = CausalConvWithState <dilation=2> (input, weight)
+            }
+            """,
+        )
+
+    def test_GeGLU(self) -> None:
+        self._test_op_downgrade(
+            "GeGLU", 29, [[2, 3], [2, 3]], [[2, 3]], attrs={"approximate": "tanh"}
+        )
+
+    def test_GeGLU_downgrade_fails(self) -> None:
+        # GeGLU was introduced at opset 29; no decomposition adapter exists for
+        # downgrading to an earlier opset. The version converter must raise.
+        self._test_model_conversion_fails(
+            to_opset=28,
+            model="""
+            <ir_version: 14, opset_import: [ "" : 29]>
+            geglu (float[2, 3] A, float[2, 3] B) => (float[2, 3] Y)
+            {
+                Y = GeGLU <approximate = "tanh"> (A, B)
             }
         """,
         )
@@ -654,6 +930,18 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                 """,
         )
 
+    def test_Reshape(self) -> None:
+        self._test_op_downgrade(
+            "Reshape",
+            12,
+            [[3, 4, 5], [3]],
+            [[3, 10, 2]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+            initializer=[
+                helper.make_tensor("b", onnx.TensorProto.INT64, [3], [3, 10, 2])
+            ],
+        )
+
     def test_depth_to_space(self) -> None:
         self._test_op_downgrade(
             "DepthToSpace",
@@ -662,6 +950,46 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             [[1, 2, 6, 6]],
             attrs={"blocksize": 2, "mode": "CRD"},
         )
+
+    @pytest.mark.parametrize("mode", [None, "DCR"])
+    def test_depth_to_space_11_to_10(self, mode) -> None:
+        attrs = {
+            "blocksize": 2,
+            **({} if mode is None else {"mode": mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("DepthToSpace", ["input"], ["output"], **attrs)],
+            "depth_to_space",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 4, 2, 2]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "mode" for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_depth_to_space_11_to_10_rejects_crd(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            depth_to_space (float[1, 4, 2, 2] input) => (float[1, 1, 4, 4] output) {
+                output = DepthToSpace <blocksize = 2, mode = "CRD"> (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="mode must have value DCR"):
+            onnx.version_converter.convert_version(model, 10)
 
     def test_space_to_depth_dcr(self) -> None:
         self._test_op_downgrade(
@@ -685,3 +1013,123 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            'mode = "nearest", coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"',
+            'mode = "linear", coordinate_transformation_mode = "asymmetric"',
+        ],
+    )
+    def test_resize_11_to_10(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        resize = converted.graph.node[-1]
+        assert len(resize.input) == 2
+        assert [attribute.name for attribute in resize.attribute] == ["mode"]
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [
+            (
+                'mode = "cubic", coordinate_transformation_mode = "asymmetric"',
+                "nearest and linear",
+            ),
+            ('mode = "linear"', "asymmetric"),
+            (
+                'mode = "nearest", coordinate_transformation_mode = "asymmetric"',
+                "floor",
+            ),
+        ],
+    )
+    def test_resize_11_to_10_unsupported_attributes_fail(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_sizes_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {
+                roi = Constant <value = float[8] {0, 0, 0, 0, 1, 1, 1, 1}> ()
+                scales = Constant <value = float[0] {}> ()
+                sizes = Constant <value = int64[4] {1, 1, 4, 4}> ()
+                y = Resize <coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"> (x, roi, scales, sizes)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="sizes"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_keeps_custom_domain_roi_producer(self) -> None:
+        roi = helper.make_node(
+            "Constant",
+            [],
+            ["roi", "extra"],
+            domain="custom",
+            value=onnx.numpy_helper.from_array(np.zeros(8, dtype=np.float32)),
+        )
+        scales = helper.make_node(
+            "Constant",
+            [],
+            ["scales"],
+            value=helper.make_tensor(
+                "scales", onnx.TensorProto.FLOAT, [4], [1, 1, 2, 2]
+            ),
+        )
+        resize = helper.make_node(
+            "Resize",
+            ["x", "roi", "scales"],
+            ["y"],
+            coordinate_transformation_mode="asymmetric",
+            nearest_mode="floor",
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [roi, scales, resize],
+                "resize",
+                [
+                    helper.make_tensor_value_info(
+                        "x", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                    )
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "y", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                    ),
+                    helper.make_tensor_value_info(
+                        "extra", onnx.TensorProto.FLOAT, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 11),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        assert [(node.op_type, node.domain) for node in converted.graph.node] == [
+            ("Constant", "custom"),
+            ("Constant", ""),
+            ("Resize", ""),
+        ]

@@ -23,9 +23,9 @@ static void GatherNDShapeInference(InferenceContext& ctx) {
   if (!hasNInputShapes(ctx, 2)) {
     return;
   }
-  const auto& data_shape = ctx.getInputType(0)->tensor_type().shape();
+  const auto& data_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
   const auto data_rank = data_shape.dim_size();
-  const auto& indices_shape = ctx.getInputType(1)->tensor_type().shape();
+  const auto& indices_shape = ctx.getInputTypeOrFail(1).tensor_type().shape();
   const auto indices_rank = indices_shape.dim_size();
   const int64_t batch_dims_data = getAttribute(ctx, "batch_dims", 0);
   if (data_rank < 1 || indices_rank < 1) {
@@ -42,6 +42,11 @@ static void GatherNDShapeInference(InferenceContext& ctx) {
   const auto indices_last_dim = indices_shape.dim(indices_rank - 1).dim_value();
   if (indices_last_dim < 0) {
     fail_shape_inference("Last dimension of `indices` input tensor in GatherND op must not be negative");
+  }
+  if (indices_last_dim == 0) {
+    fail_shape_inference(
+        "Last dimension of `indices` input tensor in GatherND op must be greater than 0 "
+        "to form non-empty index tuples; got 0");
   }
   const auto last_index_dimension = checkedAdd(indices_last_dim, batch_dims_data);
   if (last_index_dimension > data_rank) {
@@ -99,18 +104,25 @@ OpSchema GatherNDSchema(bool allow_int32_indices) {
   return schema;
 }
 
-OpSchema ScatterNDSchema(bool allow_int32_indices) {
+OpSchema ScatterNDSchema(bool allow_int32_indices, bool allow_mean) {
   auto schema =
       OpSchema()
-          .SetDoc(kDoc_ScatterND_ver18)
+          .SetDoc(allow_mean ? kDoc_ScatterND_ver29 : kDoc_ScatterND_ver18)
           .Attr(
               "reduction",
-              "Type of reduction to apply: none (default), add, mul, max, min. "
-              "'none': no reduction applied. "
-              "'add':  reduction using the addition operation. "
-              "'mul':  reduction using the multiplication operation. "
-              "'max': reduction using the maximum operation. "
-              "'min': reduction using the minimum operation.",
+              allow_mean ? "Type of reduction to apply: none (default), add, mul, max, min, mean. "
+                           "'none': no reduction applied. "
+                           "'add': reduction using the addition operation. "
+                           "'mul': reduction using the multiplication operation. "
+                           "'max': reduction using the maximum operation. "
+                           "'min': reduction using the minimum operation. "
+                           "'mean': arithmetic mean of all contributions to each output element."
+                         : "Type of reduction to apply: none (default), add, mul, max, min. "
+                           "'none': no reduction applied. "
+                           "'add':  reduction using the addition operation. "
+                           "'mul':  reduction using the multiplication operation. "
+                           "'max': reduction using the maximum operation. "
+                           "'min': reduction using the minimum operation.",
               AttributeProto::STRING,
               std::string("none"))
           .Input(0, "data", "Tensor of rank r >= 1.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -134,10 +146,11 @@ OpSchema ScatterNDSchema(bool allow_int32_indices) {
               OpSchema::Differentiable)
           .Output(0, "output", "Tensor of rank r >= 1.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
           .TypeConstraint("T", OpSchema::all_tensor_types_ir4(), "Constrain input and output types to any tensor type.")
-          .TypeAndShapeInferenceFunction(propagateShapeAndTypeFromFirstInput);
+          .TypeAndShapeInferenceFunction(
+              allow_mean ? ScatterReductionShapeInference : propagateShapeAndTypeFromFirstInput);
   if (allow_int32_indices) {
     schema.SetDoc(
-        std::string(kDoc_ScatterND_ver18) +
+        std::string(allow_mean ? kDoc_ScatterND_ver29 : kDoc_ScatterND_ver18) +
         "\nOpset 29 adds support for int32 indices; int64 indices remain supported.\n");
     schema.TypeConstraint("Tind", {types::Int32, types::Int64}, "Constrain indices to int32 or int64 tensors.");
   }
@@ -559,7 +572,7 @@ std::function<void(OpSchema&)> PadDocGenerator(
       if (!hasNInputShapes(ctx, 1)) {
         return;
       }
-      const auto& input_shape = ctx.getInputType(0)->tensor_type().shape();
+      const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
       const auto input_rank = input_shape.dim_size();
 
       std::vector<int64_t> axes;
@@ -721,13 +734,13 @@ void oneHotShapeInference(InferenceContext& ctx, int version) {
   propagateElemTypeFromInputToOutput(ctx, 2, 0);
   // Set the output shape, if input 0 (indices) shape is available.
   if (hasInputShape(ctx, 0)) {
-    const TensorShapeProto& indices_shape = ctx.getInputType(0)->tensor_type().shape();
+    const TensorShapeProto& indices_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
     int r = indices_shape.dim_size();
     if (r < 1) {
       fail_shape_inference("Indices tensor must have rank >= 1");
     }
     int out_rank = r + 1;
-    int axis = static_cast<int>(getAttribute(ctx, "axis", -1));
+    int64_t axis = getAttribute(ctx, "axis", -1);
     if (axis < -out_rank || axis >= out_rank) {
       // 'axis' may address any slot in the output (rank out_rank = rank(indices) + 1),
       // including the newly inserted one, so the valid range is [-out_rank, out_rank-1].
