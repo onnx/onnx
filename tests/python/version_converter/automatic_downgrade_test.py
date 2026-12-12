@@ -1133,3 +1133,83 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             ("Constant", ""),
             ("Resize", ""),
         ]
+
+    def test_one_hot_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            one_hot (int64[3] indices) => (float[3, 4] y) {
+                depth = Constant <value = int64 {4}> ()
+                values = Constant <value = float[2] {0, 1}> ()
+                y = OneHot <axis = -1> (indices, depth, values)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        indices = np.array([0, 3, 1], dtype=np.int64)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"indices": indices})[0],
+            ReferenceEvaluator(model).run(None, {"indices": indices})[0],
+        )
+
+    def test_one_hot_11_to_10_negative_indices_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            one_hot () => (float[2, 4] y) {
+                indices = Constant <value = int64[2] {1, -1}> ()
+                depth = Constant <value = int64 {4}> ()
+                values = Constant <value = float[2] {0, 1}> ()
+                y = OneHot (indices, depth, values)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="negative indices"):
+            onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("dtype", [np.int8, np.int16, np.float16])
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_one_hot_11_to_10_negative_small_type_indices_fails(
+        self, dtype, raw
+    ) -> None:
+        values = np.array([1, -1], dtype=dtype)
+        if raw:
+            tensor = onnx.numpy_helper.from_array(values, "indices")
+        else:
+            tensor = helper.make_tensor(
+                "indices",
+                helper.np_dtype_to_tensor_dtype(values.dtype),
+                values.shape,
+                values.tolist(),
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Constant", [], ["indices"], value=tensor),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["depth"],
+                        value=helper.make_tensor(
+                            "depth", onnx.TensorProto.INT64, [], [4]
+                        ),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["values"],
+                        value=helper.make_tensor(
+                            "values", onnx.TensorProto.FLOAT, [2], [0, 1]
+                        ),
+                    ),
+                    helper.make_node("OneHot", ["indices", "depth", "values"], ["y"]),
+                ],
+                "one_hot",
+                [],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        with pytest.raises(RuntimeError, match="negative indices"):
+            onnx.version_converter.convert_version(model, 10)
