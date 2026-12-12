@@ -8,10 +8,7 @@ bigger than 2 Gb.
 from __future__ import annotations
 
 import os
-import sys
 from typing import TYPE_CHECKING, Any
-
-import numpy as np
 
 import onnx
 import onnx.external_data_helper as ext_data
@@ -19,6 +16,8 @@ import onnx.helper
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    import numpy as np
 
 
 def _set_external_data(
@@ -217,7 +216,11 @@ class ModelContainer:
                     )
                 np_tensor = self.large_initializers[prop.value]
 
-                tensor_bytes = onnx.numpy_helper.tobytes_little_endian(np_tensor)
+                # Encode like TensorProto.raw_data, packing sub-byte types, so the
+                # file can be read back by onnx.load as well as by this class.
+                tensor_bytes = onnx.numpy_helper._array_to_raw_data(
+                    np_tensor, tensor.data_type
+                )
 
                 if all_tensors_to_one_file:
                     location = file_weight
@@ -312,17 +315,9 @@ class ModelContainer:
                     data_file, info, tensor.name
                 )
 
-                dtype = onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type)
-                shape = tuple(tensor.dims)
-
-                if sys.byteorder == "big":
-                    np_tensor = (
-                        np.frombuffer(raw_data, dtype=dtype).byteswap().reshape(shape)
-                    )
-                else:
-                    np_tensor = np.frombuffer(raw_data, dtype=dtype).reshape(shape)
-
-                self.large_initializers[key] = np_tensor
+                self.large_initializers[key] = onnx.numpy_helper._raw_data_to_array(
+                    raw_data, tensor.data_type, tensor.dims, tensor
+                )
 
 
 def make_large_model(
