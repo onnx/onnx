@@ -1758,6 +1758,30 @@ class TestReferenceEvaluatorAiOnnxMl:
         onnx.checker.check_model(model)
         return model
 
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "post", ["NONE", "LOGISTIC", "SOFTMAX", "SOFTMAX_ZERO", "PROBIT"]
+    )
+    @pytest.mark.parametrize("probability", [True, False])
+    def test_svm_classifier_binary_string_labels(self, post, probability):
+        if post == "PROBIT" and not probability:
+            pytest.skip("PROBIT is only tested with probabilities")
+        x = (np.arange(9).reshape((-1, 3)) - 5).astype(np.float32) / 5
+        model = self._get_test_svm_classifier_binary(post, probability)
+        int_labels, int_scores = ReferenceEvaluator(model).run(None, {"X": x})
+
+        node = model.graph.node[0]
+        (attr,) = [a for a in node.attribute if a.name == "classlabels_ints"]
+        node.attribute.remove(attr)
+        node.attribute.append(
+            onnx.helper.make_attribute("classlabels_strings", ["neg", "pos"])
+        )
+        model.graph.output[0].type.tensor_type.elem_type = TensorProto.STRING
+        str_labels, str_scores = ReferenceEvaluator(model).run(None, {"X": x})
+
+        np.testing.assert_array_equal(str_labels, np.array(["neg", "pos"])[int_labels])
+        assert_allclose(str_scores, int_scores)
+
     @pytest.mark.parametrize(
         "post, expected",
         [
