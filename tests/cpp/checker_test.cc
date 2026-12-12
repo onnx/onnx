@@ -41,6 +41,7 @@ TEST(CHECKER, OptionalMapOfTensors) {
 #ifndef ONNX_NO_EXCEPTIONS
   MapProto mixed_keys = *map;
   mixed_keys.add_string_keys("five");
+  mixed_keys.mutable_values()->add_tensor_values()->CopyFrom(*tensor);
   EXPECT_THROW(checker::check_map(mixed_keys, ctx), checker::ValidationError);
 
   MapProto invalid_key_type = *map;
