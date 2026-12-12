@@ -12,6 +12,7 @@ finding.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import shutil
 import sys
@@ -23,7 +24,7 @@ import atheris
 # Imported before instrument_imports(): protobuf 7.37 and later load this
 # large generated module while onnx registers its descriptors, and
 # instrumenting it adds about 1.4 GB to the harness's memory under ASan.
-from google.protobuf import descriptor_pb2  # noqa: F401
+importlib.import_module("google.protobuf.descriptor_pb2")
 
 with atheris.instrument_imports():
     import numpy as np
