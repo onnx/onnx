@@ -125,7 +125,7 @@ Validation steps must be completed before this point. This is the point of no re
 ### NOTES:
 
 * Once the packages are uploaded to PyPI, **you cannot overwrite it on the same PyPI instance**.
-  * Make sure everything is correct on TestPyPI before uploading to PyPI.
+  * Validate packages using weekly `onnx-weekly` builds and release candidates (`rc1`, `rc2`, etc.) before uploading the final release.
 * Publishing uses GitHub Actions, protected deployment environments, and PyPI Trusted Publishing. Release managers do not enter PyPI passwords or API tokens into the workflow. The Architecture & Infra SIG administers the deployment environments and PyPI project access.
 
 ## After PyPI Release
