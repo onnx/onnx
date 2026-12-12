@@ -28,6 +28,11 @@ from typing import TYPE_CHECKING
 
 import atheris
 
+# Imported before instrument_imports(): protobuf 7.37 and later load this
+# large generated module while onnx registers its descriptors, and
+# instrumenting it adds about 1.4 GB to the harness's memory under ASan.
+from google.protobuf import descriptor_pb2  # noqa: F401
+
 if TYPE_CHECKING:
     from typing import Any
 
