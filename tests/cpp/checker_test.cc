@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #ifdef _WIN32
@@ -52,6 +53,11 @@ TEST(CHECKER, ValidationErrorCodeTest) {
 
   ModelProto model;
   EXPECT_EQ(code_of(model), error_code::kIrVersionMissing);
+
+  model.set_ir_version(-1);
+  EXPECT_EQ(code_of(model), error_code::kIrVersionInvalid);
+  model.set_ir_version(std::numeric_limits<int64_t>::min());
+  EXPECT_EQ(code_of(model), error_code::kIrVersionInvalid);
 
   model.set_ir_version(10);
   EXPECT_EQ(code_of(model), error_code::kOpsetImportMissing);

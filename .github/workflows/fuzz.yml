@@ -51,6 +51,10 @@ jobs:
   fuzz:
     name: Run fuzz harnesses (${{ github.event_name == 'schedule' && 'nightly' || 'smoke' }})
     runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      CLANG_BIN: clang
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +67,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install atheris
-        run: pip install atheris
+        # Build its combined sanitizer/libFuzzer runtimes with the same Clang
+        # that instruments ONNX, rather than a wheel's bundled compiler-rt.
+        run: pip install --no-binary=atheris atheris
 
       - name: Build and install ONNX
         run: pip install -e ".[reference]" -v
@@ -73,14 +79,52 @@ jobs:
           # sanitizer stack traces symbolized.
           CMAKE_ARGS: -DONNX_USE_ASAN=ON
           SKBUILD_CMAKE_BUILD_TYPE: RelWithDebInfo
+          CFLAGS: -fsanitize=fuzzer-no-link
+          CXXFLAGS: -fsanitize=fuzzer-no-link
 
-      - name: Setup ASAN LD_PRELOAD
+      - name: Set up sanitizer and libFuzzer runtimes
+        id: sanitizer
         run: |
-          echo "LD_PRELOAD=$(/usr/bin/c++ -print-file-name=libasan.so):$(/usr/bin/c++ -print-file-name=libstdc++.so)" >> "$GITHUB_ENV"
+          # Build one combined ASan + ASan C++ + UBSan C++ + libFuzzer preload
+          # so full UBSan (including vptr) works alongside libFuzzer coverage.
+          runtime_dir=$(clang -print-runtime-dir)
+          find_rt() {
+            for candidate in "$runtime_dir/libclang_rt.$1-x86_64.a" "$runtime_dir/libclang_rt.$1.a"; do
+              if [ -f "$candidate" ]; then
+                echo "$candidate"
+                return 0
+              fi
+            done
+            echo "Missing compiler-rt archive for $1 in $runtime_dir" >&2
+            return 1
+          }
+          tmpdir="$RUNNER_TEMP/fuzz-runtime"
+          mkdir -p "$tmpdir"
+          cp "$(find_rt asan)" "$tmpdir/asan.a"
+          for obj in asan_preinit.cc.o asan_preinit.cpp.o; do
+            ar d "$tmpdir/asan.a" "$obj" 2>/dev/null || true
+          done
+          preload="$tmpdir/asan_ubsan_with_fuzzer.so"
+          clang++ -shared \
+            -Wl,--whole-archive \
+              "$(find_rt fuzzer_no_main)" \
+              "$tmpdir/asan.a" \
+              "$(find_rt asan_cxx)" \
+            -Wl,--no-whole-archive \
+            -lpthread -ldl -o "$preload"
+          echo "preload=$preload" >> "$GITHUB_OUTPUT"
+
+      - name: Verify native coverage instrumentation
+        run: |
+          extension=$(python -c 'import onnx.onnx_cpp2py_export as ext; print(ext.__file__)')
+          nm -D "$extension" > "$RUNNER_TEMP/onnx-symbols.txt"
+          grep '__sanitizer_cov_' "$RUNNER_TEMP/onnx-symbols.txt"
+        env:
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Generate seed corpora
         run: |
-          mkdir -p corpus crashes/{checker,model_loader,parser,shape_inference,version_converter,compose,external_data,inliner}
+          mkdir -p corpus crashes/{checker,model_loader,parser,shape_inference,version_converter,compose,external_data,inliner,reference_ops}
           python onnx/fuzz/make_seed_corpus.py \
             corpus/version_converter.zip corpus/parser.zip \
             corpus/checker.zip corpus/shape_inference.zip corpus/compose.zip \
@@ -96,6 +140,10 @@ jobs:
           # fuzz_inliner.py builds its own structured models, so it starts
           # from an empty corpus.
           mkdir -p corpus/inliner
+          # fuzz_reference_ops.py also builds its own models.
+          mkdir -p corpus/reference_ops
+        env:
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Set fuzz duration
         id: duration
@@ -110,41 +158,55 @@ jobs:
         run: python onnx/fuzz/fuzz_checker.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/checker/ corpus/checker
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_model_loader.py
         run: python onnx/fuzz/fuzz_model_loader.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/model_loader/ corpus/model_loader
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_parser.py
         run: python onnx/fuzz/fuzz_parser.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/parser/ corpus/parser
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_shape_inference.py
         run: python onnx/fuzz/fuzz_shape_inference.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/shape_inference/ corpus/shape_inference
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_version_converter.py
         run: python onnx/fuzz/fuzz_version_converter.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/version_converter/ corpus/version_converter
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_compose.py
         run: python onnx/fuzz/fuzz_compose.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/compose/ corpus/compose
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_external_data.py
         run: python onnx/fuzz/fuzz_external_data.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/external_data/ corpus/external_data
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_inliner.py
         run: python onnx/fuzz/fuzz_inliner.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/inliner/ corpus/inliner
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
+
+      - name: Run fuzz_reference_ops.py
+        run: python onnx/fuzz/fuzz_reference_ops.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/reference_ops/ corpus/reference_ops
+        env:
+          FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Print backtraces for crashes
         if: failure()
@@ -158,6 +220,8 @@ jobs:
             python -X faulthandler "$harness" "$crash" || true
             echo "::endgroup::"
           done
+        env:
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Upload crash artifacts
         if: failure()
