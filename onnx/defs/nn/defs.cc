@@ -1945,7 +1945,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Flatten,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Flatten_ver24)
         .Input(0, "input", "A tensor of rank >= axis.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -1963,8 +1963,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T",
-            OpSchema::all_tensor_types_ir13(),
-            "Constrain input and output to all tensor types up to IRv13.")
+            OpSchema::all_tensor_types_ir14(),
+            "Constrain input and output to all tensor types up to IRv14.")
         .Attr(
             "axis",
             "Indicate up to which input dimensions "
