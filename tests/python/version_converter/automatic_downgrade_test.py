@@ -1133,3 +1133,67 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             ("Constant", ""),
             ("Resize", ""),
         ]
+
+    def test_topk_10_to_9(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            topk (float[2, 3] x) => (float[2, 2] values, int64[2, 2] indices) {
+                k = Constant <value = int64[1] {2}> ()
+                values, indices = TopK (x, k)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["TopK"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.array([[3, 1, 2], [0, 5, 4]], dtype=np.float32)
+        for got, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(got, expected)
+
+    def test_topk_10_to_9_dynamic_k_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            topk (float[2, 3] x, int64[1] k) => (float[2, N] values, int64[2, N] indices) {
+                values, indices = TopK (x, k)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_topk_10_to_9_custom_domain_constant_fails(self) -> None:
+        k = helper.make_node(
+            "Constant",
+            [],
+            ["k"],
+            domain="custom",
+            value=helper.make_tensor("k", onnx.TensorProto.INT64, [1], [2]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [k, helper.make_node("TopK", ["x", "k"], ["values", "indices"])],
+                "topk",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+                [
+                    helper.make_tensor_value_info(
+                        "values", onnx.TensorProto.FLOAT, None
+                    ),
+                    helper.make_tensor_value_info(
+                        "indices", onnx.TensorProto.INT64, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
