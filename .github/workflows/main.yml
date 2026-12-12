@@ -296,6 +296,8 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
+          disable_search: true
+          plugins: noop
 
       - name: Upload test results to Codecov
         if: github.repository_owner == 'onnx' && !cancelled()
@@ -354,4 +356,6 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: cpp-coverage.xml
+          disable_search: true
+          plugins: noop
           flags: cpp
