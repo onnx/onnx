@@ -15,13 +15,18 @@ def _batchnorm_test_mode(
     mean: np.ndarray,
     var: np.ndarray,
     epsilon: float = 1e-5,
+    spatial: bool = True,
 ) -> np.ndarray:
-    dims_x = len(x.shape)
-    dim_ones = (1,) * (dims_x - 2)
-    s = s.reshape(-1, *dim_ones)
-    bias = bias.reshape(-1, *dim_ones)
-    mean = mean.reshape(-1, *dim_ones)
-    var = var.reshape(-1, *dim_ones)
+    if spatial:
+        # One value per channel, shape (C,).
+        param_shape = (-1,) + (1,) * (len(x.shape) - 2)
+    else:
+        # Opset < 9 with spatial=0: one value per activation, shape (C, D1, ..., Dn).
+        param_shape = x.shape[1:]
+    s = s.reshape(param_shape)
+    bias = bias.reshape(param_shape)
+    mean = mean.reshape(param_shape)
+    var = var.reshape(param_shape)
     y = s * (x - mean) / np.sqrt(var + epsilon) + bias
     return y.astype(x.dtype)
 
@@ -34,13 +39,17 @@ def _batchnorm_training_mode(
     var: np.ndarray,
     momentum: float = 0.9,
     epsilon: float = 1e-5,
+    spatial: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    axis = tuple(np.delete(np.arange(len(x.shape)), 1))
+    # spatial=0 (opset < 9) reduces over the batch axis only.
+    axis = tuple(np.delete(np.arange(len(x.shape)), 1)) if spatial else (0,)
     saved_mean = x.mean(axis=axis)
     saved_var = x.var(axis=axis)
     output_mean = mean * momentum + saved_mean * (1 - momentum)
     output_var = var * momentum + saved_var * (1 - momentum)
-    y = _batchnorm_test_mode(x, s, bias, saved_mean, saved_var, epsilon=epsilon)
+    y = _batchnorm_test_mode(
+        x, s, bias, saved_mean, saved_var, epsilon=epsilon, spatial=spatial
+    )
     return (
         y.astype(x.dtype),
         saved_mean.astype(x.dtype),
@@ -61,15 +70,47 @@ class BatchNormalization_6(OpRun):
         epsilon=None,
         is_test=None,
         momentum=None,
-        spatial=None,  # noqa: ARG002
+        spatial=None,
     ):
         if is_test:
-            res = _batchnorm_test_mode(x, scale, bias, mean, var, epsilon=epsilon)
-        else:
-            res = _batchnorm_training_mode(
-                x, scale, bias, mean, var, epsilon=epsilon, momentum=momentum
+            res = _batchnorm_test_mode(
+                x, scale, bias, mean, var, epsilon=epsilon, spatial=spatial
             )
-        return (res,)
+            return (res,)
+        res, saved_mean, saved_var, output_mean, output_var = _batchnorm_training_mode(
+            x,
+            scale,
+            bias,
+            mean,
+            var,
+            momentum=momentum,
+            epsilon=epsilon,
+            spatial=spatial,
+        )
+        return res, output_mean, output_var, saved_mean, saved_var
+
+
+class BatchNormalization_7(OpRun):
+    def _run(
+        self, x, scale, bias, mean, var, epsilon=None, momentum=None, spatial=None
+    ):
+        # Opset 7 removed is_test: one output is test mode, five outputs training mode.
+        if len(self.onnx_node.output) == 1:
+            res = _batchnorm_test_mode(
+                x, scale, bias, mean, var, epsilon=epsilon, spatial=spatial
+            )
+            return (res,)
+        res, saved_mean, saved_var, output_mean, output_var = _batchnorm_training_mode(
+            x,
+            scale,
+            bias,
+            mean,
+            var,
+            momentum=momentum,
+            epsilon=epsilon,
+            spatial=spatial,
+        )
+        return res, output_mean, output_var, saved_mean, saved_var
 
 
 class BatchNormalization_9(OpRun):

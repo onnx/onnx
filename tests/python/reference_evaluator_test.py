@@ -6420,6 +6420,70 @@ class TestReferenceEvaluator:
         for got, want in zip(actual, expected, strict=True):
             np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
 
+    @pytest.mark.parametrize("opset", [6, 7, 8])
+    @pytest.mark.parametrize("spatial", [0, 1])
+    @pytest.mark.parametrize("training", [False, True])
+    def test_batch_normalization_opset6_to_8(self, opset, spatial, training):
+        # Opset 6 selects the mode with is_test; opsets 7 and 8 with the number
+        # of outputs. spatial=0 uses per-activation parameters of shape (C, D1).
+        rng = np.random.default_rng(0)
+        x = rng.standard_normal((4, 2, 3)).astype(np.float32)
+        param_shape = (2,) if spatial else (2, 3)
+        scale, bias, mean = (
+            rng.standard_normal(param_shape).astype(np.float32) for _ in range(3)
+        )
+        var = rng.uniform(0.5, 2.0, param_shape).astype(np.float32)
+        feeds = {"X": x, "scale": scale, "B": bias, "mean": mean, "var": var}
+        output_names = ["Y"]
+        if training:
+            output_names.extend(
+                ["output_mean", "output_var", "saved_mean", "saved_var"]
+            )
+        attributes = {"epsilon": 1e-5, "momentum": 0.8, "spatial": spatial}
+        if opset == 6:
+            attributes["is_test"] = int(not training)
+        node = make_node("BatchNormalization", list(feeds), output_names, **attributes)
+        model = make_model(
+            make_graph(
+                [node],
+                "g",
+                [
+                    make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape))
+                    for name, value in feeds.items()
+                ],
+                [
+                    make_tensor_value_info(name, TensorProto.FLOAT, None)
+                    for name in output_names
+                ],
+            ),
+            opset_imports=[make_opsetid("", opset)],
+        )
+
+        actual = ReferenceEvaluator(model).run(None, feeds)
+
+        def broadcast(p):
+            return p.reshape(2, 1) if spatial else p
+
+        axis = (0, 2) if spatial else 0
+        stat_mean = x.mean(axis=axis) if training else mean
+        stat_var = x.var(axis=axis) if training else var
+        expected_y = broadcast(scale) * (x - broadcast(stat_mean)) / np.sqrt(
+            broadcast(stat_var) + 1e-5
+        ) + broadcast(bias)
+        expected = [expected_y]
+        if training:
+            expected.extend(
+                [
+                    mean * 0.8 + stat_mean * 0.2,
+                    var * 0.8 + stat_var * 0.2,
+                    stat_mean,
+                    stat_var,
+                ]
+            )
+        assert len(actual) == len(expected)
+        for got, want in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-6)
+
     @pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
     @pytest.mark.parametrize(
         "op_type,attrs,opset,expected",
