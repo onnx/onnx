@@ -1133,3 +1133,64 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             ("Constant", ""),
             ("Resize", ""),
         ]
+
+    def test_gather_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            gather (float[3, 4] data) => (float[2, 4] y) {
+                indices = Constant <value = int64[2] {2, 0}> ()
+                y = Gather <axis = 0> (data, indices)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        data = np.arange(12, dtype=np.float32).reshape(3, 4)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"data": data})[0],
+            ReferenceEvaluator(model).run(None, {"data": data})[0],
+        )
+
+    def test_gather_11_to_10_dynamic_indices(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            gather (float[3, 4] data, int64[2] indices) => (float[2, 4] y) {
+                y = Gather <axis = 0> (data, indices)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+
+    def test_gather_11_to_10_negative_indices_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            gather (float[3, 4] data) => (float[2, 4] y) {
+                indices = Constant <value = int64[2] {0, -1}> ()
+                y = Gather <axis = 0> (data, indices)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="negative indices"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_gather_11_to_10_unloaded_external_indices_fails(self, tmp_path) -> None:
+        indices = onnx.numpy_helper.from_array(
+            np.array([0, -1], dtype=np.int64), "indices"
+        )
+        graph = helper.make_graph(
+            [helper.make_node("Gather", ["data", "indices"], ["y"])],
+            "gather",
+            [helper.make_tensor_value_info("data", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 4])],
+            [indices],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 10)
