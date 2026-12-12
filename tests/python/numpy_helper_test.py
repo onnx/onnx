@@ -148,6 +148,43 @@ class TestNumpyHelper:
             # Differing value types should raise a TypeError
             numpy_helper.from_dict({0: np.array(1), 1: np.array(0.9)})
 
+    def test_from_dict_sequence_values(self):
+        value = {
+            1: [np.array([0.1], dtype=np.float32)],
+            2: [np.array([0.2, 0.3], dtype=np.float32), np.array([], np.float32)],
+        }
+        map_proto = numpy_helper.from_dict(value)
+        assert map_proto.values.elem_type == onnx.SequenceProto.SEQUENCE
+        np.testing.assert_equal(numpy_helper.to_dict(map_proto), value)
+
+    def test_from_dict_map_values(self):
+        value = {1: {b"a": np.array([0.1])}, 2: {b"b": np.array([0.2])}}
+        map_proto = numpy_helper.from_dict(value)
+        assert map_proto.values.elem_type == onnx.SequenceProto.MAP
+        np.testing.assert_equal(numpy_helper.to_dict(map_proto), value)
+
+    def test_from_dict_round_trips_map_with_sequence_values(self):
+        map_proto = onnx.MapProto(key_type=onnx.TensorProto.INT64, keys=[1, 2])
+        map_proto.values.CopyFrom(
+            numpy_helper.from_list(
+                [[np.array([1.0], np.float32)], [np.array([2.0], np.float32)]]
+            )
+        )
+        assert numpy_helper.from_dict(numpy_helper.to_dict(map_proto)) == map_proto
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            ([np.array([0.1])], np.array([0.9])),
+            (np.array([0.1]), [np.array([0.9])]),
+            ({1: np.array([0.1])}, [np.array([0.9])]),
+        ],
+        ids=["sequence_then_tensor", "tensor_then_sequence", "map_then_sequence"],
+    )
+    def test_from_dict_mixed_value_kinds(self, values):
+        with pytest.raises(TypeError):
+            numpy_helper.from_dict(dict(enumerate(values)))
+
     def _to_array_from_array(self, value: int, check_dtype: bool = True):
         onnx_model = helper.make_model(
             helper.make_graph(
