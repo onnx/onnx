@@ -378,6 +378,11 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
+    // Loop-11 allows a loop without loop-carried dependencies; Loop-1 requires at least one.
+    registerAdapter("Loop", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      ONNX_ASSERTM(node->inputs().size() >= 3, "Loop in opset 10 requires at least one loop-carried dependency")
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL2", OpSetID(11), OpSetID(10)));
