@@ -28,8 +28,11 @@ class Imputer(OpRunAiOnnxMl):
 
         if isinstance(values, list):
             values = np.array(values)
-        if len(x.shape) != 2:
-            raise TypeError(f"x must be a matrix but shape is {x.shape}")
+        input_shape = x.shape
+        if x.ndim == 1:
+            x = x.reshape(1, -1)
+        elif x.ndim != 2:
+            raise TypeError(f"x must be a vector or matrix but shape is {x.shape}")
         if values.shape[0] not in (x.shape[1], 1):
             raise TypeError(  # pragma: no cover
                 f"Dimension mismatch {values.shape[0]} != {x.shape[1]}"
@@ -44,4 +47,4 @@ class Imputer(OpRunAiOnnxMl):
                 val = values[min(i, values.shape[0] - 1)]
                 x[x[:, i] == replace, i] = val
 
-        return (x,)
+        return (x.reshape(input_shape),)
