@@ -18,6 +18,9 @@ def update_inputs_outputs_dims(
     provided in input_dims and output_dims. if the dim value provided is negative, a unique dim_param
     will be set for that dimension.
 
+    The number of dimensions provided must match the rank of each input and output.
+    If the rank is unknown (no shape), the provided dimensions define it.
+
     Example. if we have the following shape for inputs and outputs:
 
     * shape(input_1) = ('b', 3, 'w', 'h')
@@ -82,17 +85,25 @@ def update_inputs_outputs_dims(
                 f"Only int or str is accepted as dimension value, incorrect type: {type(dim)}"
             )
 
+    def update_dims(tensor: ValueInfoProto, dims: list[Any]) -> None:
+        tensor_type = tensor.type.tensor_type
+        if not tensor_type.HasField("shape"):
+            # Unknown rank: the provided dims define it.
+            for _ in dims:
+                tensor_type.shape.dim.add()
+        elif len(tensor_type.shape.dim) != len(dims):
+            raise ValueError(
+                f"{tensor.name} has rank {len(tensor_type.shape.dim)}, "
+                f"but {len(dims)} dimensions were provided."
+            )
+        for j, dim in enumerate(dims):
+            update_dim(tensor, dim, j, tensor.name)
+
     for input_ in model.graph.input:
-        input_name = input_.name
-        input_dim_arr = input_dims[input_name]
-        for j, dim in enumerate(input_dim_arr):
-            update_dim(input_, dim, j, input_name)
+        update_dims(input_, input_dims[input_.name])
 
     for output in model.graph.output:
-        output_name = output.name
-        output_dim_arr = output_dims[output_name]
-        for j, dim in enumerate(output_dim_arr):
-            update_dim(output, dim, j, output_name)
+        update_dims(output, output_dims[output.name])
 
     onnx.checker.check_model(model)
     return model

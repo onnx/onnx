@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 import onnx
@@ -56,6 +57,35 @@ class TestToolsFunctions:
         assert (
             updated_def.graph.output[0].type.tensor_type.shape.dim[3].dim_param == "y_3"
         )
+
+    @staticmethod
+    def _identity_model(shape):
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["Y"])],
+            "identity",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, shape)],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, shape)],
+        )
+        return helper.make_model(graph)
+
+    def test_update_inputs_outputs_dim_unknown_rank(self) -> None:
+        updated = update_model_dims.update_inputs_outputs_dims(
+            self._identity_model(None), {"X": [2, "n"]}, {"Y": [2, -1]}
+        )
+        x_dims = updated.graph.input[0].type.tensor_type.shape.dim
+        y_dims = updated.graph.output[0].type.tensor_type.shape.dim
+        assert [(d.dim_value, d.dim_param) for d in x_dims] == [(2, ""), (0, "n")]
+        assert [(d.dim_value, d.dim_param) for d in y_dims] == [(2, ""), (0, "Y_1")]
+
+    @pytest.mark.parametrize(
+        "dims", [[2, 3, 4], [2]], ids=["more_dims_than_rank", "fewer_dims_than_rank"]
+    )
+    def test_update_inputs_outputs_dim_rank_mismatch(self, dims) -> None:
+        model = self._identity_model(["N", 3])
+        with pytest.raises(ValueError, match="X has rank 2"):
+            update_model_dims.update_inputs_outputs_dims(
+                model, {"X": dims}, {"Y": ["N", 3]}
+            )
 
     def test_replace_initializer(self):
         dtype = np.float32
