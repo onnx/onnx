@@ -5077,6 +5077,61 @@ class TestReferenceEvaluator:
         got = ref.run(None, {"X": data})[0]
         assert_allclose(got, np.array([1.152512, -0.152612, 0.0, np.nan]))
 
+    @pytest.mark.parametrize(
+        ("elem_type", "values", "strings"),
+        [
+            (TensorProto.BFLOAT16, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E4M3FN, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E4M3FNUZ, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E5M2, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E5M2FNUZ, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E8M0, [0.5, 1.0, 2.0], ["0.5", "1.0", "2.0"]),
+            (TensorProto.FLOAT4E2M1, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT6E2M3, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT6E3M2, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.UINT4, [0, 1, 15], ["0", "1", "15"]),
+            (TensorProto.INT4, [0, 1, -8], ["0", "1", "-8"]),
+            (TensorProto.UINT2, [0, 1, 3], ["0", "1", "3"]),
+            (TensorProto.INT2, [0, 1, -2], ["0", "1", "-2"]),
+        ],
+    )
+    def test_cast_ml_dtypes_to_string_and_back(self, elem_type, values, strings):
+        np_dtype = onnx.helper.tensor_dtype_to_np_dtype(elem_type)
+        x = np.array(values, dtype=np.float32).astype(np_dtype)
+        model = make_model(
+            make_graph(
+                [
+                    make_node("Cast", ["X"], ["S"], to=TensorProto.STRING),
+                    make_node("Cast", ["S"], ["Y"], to=elem_type),
+                ],
+                "g",
+                [make_tensor_value_info("X", elem_type, [3])],
+                [
+                    make_tensor_value_info("S", TensorProto.STRING, [3]),
+                    make_tensor_value_info("Y", elem_type, [3]),
+                ],
+            )
+        )
+        check_model(model)
+        s, y = ReferenceEvaluator(model).run(None, {"X": x})
+        assert s.tolist() == strings
+        assert y.dtype == np_dtype
+        assert_array_equal(y.view(np.uint8), x.view(np.uint8))
+
+    def test_cast_string_to_float8_saturates(self):
+        model = make_model(
+            make_graph(
+                [make_node("Cast", ["X"], ["Y"], to=TensorProto.FLOAT8E4M3FN)],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, [2])],
+                [make_tensor_value_info("Y", TensorProto.FLOAT8E4M3FN, [2])],
+            )
+        )
+        (y,) = ReferenceEvaluator(model).run(
+            None, {"X": np.array(["1000", "-INF"], dtype=object)}
+        )
+        assert y.astype(np.float32).tolist() == [448.0, -448.0]
+
     def test_split_to_sequence(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, None)
         Y = make_tensor_value_info("Y", TensorProto.INT64, None)
