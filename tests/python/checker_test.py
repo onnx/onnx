@@ -2124,8 +2124,8 @@ class TestChecker:
             (TensorProto.STRING, "string_data", 17),
             (TensorProto.FLOAT6E2M3, "int32_data", 17),
             (TensorProto.FLOAT6E3M2, "int32_data", 17),
-            (TensorProto.INT4, "int32_data", 3),
-            (TensorProto.INT2, "int32_data", 2),
+            (TensorProto.INT4, "int32_data", 9),
+            (TensorProto.INT2, "int32_data", 5),
         ],
     )
     def test_check_tensor_segment_typed_data(
@@ -2344,14 +2344,14 @@ class TestChecker:
 
     def test_check_tensor_packed_subbyte_int32_data(self) -> None:
         """Reject packed sub-byte tensors whose int32_data payload is too small."""
-        # 4-bit types: 8 elements per int32.
-        # 10 elements need ceil(10/8) = 2 int32 values; 1 is too small.
+        # 4-bit types: each int32_data entry holds one byte = 2 elements.
+        # 10 elements need ceil(10/2) = 5 int32 values; 4 is too small.
         for dtype in (TensorProto.INT4, TensorProto.UINT4, TensorProto.FLOAT4E2M1):
             tensor = TensorProto()
             tensor.data_type = dtype
             tensor.dims.extend([10])
             tensor.name = "t"
-            tensor.int32_data.extend([0])  # 1 int32, need 2
+            tensor.int32_data.extend([0] * 4)  # 4 int32, need 5
             with pytest.raises(checker.ValidationError):
                 checker.check_tensor(tensor)
             # Exactly enough int32 values must pass.
@@ -2359,17 +2359,17 @@ class TestChecker:
             tensor2.data_type = dtype
             tensor2.dims.extend([10])
             tensor2.name = "t"
-            tensor2.int32_data.extend([0, 0])  # ceil(10/8) = 2
+            tensor2.int32_data.extend([0] * 5)  # ceil(10/2) = 5
             checker.check_tensor(tensor2)
 
-        # 2-bit types: 16 elements per int32.
-        # 20 elements need ceil(20/16) = 2 int32 values; 1 is too small.
+        # 2-bit types: each int32_data entry holds one byte = 4 elements.
+        # 20 elements need ceil(20/4) = 5 int32 values; 4 is too small.
         for dtype in (TensorProto.INT2, TensorProto.UINT2):
             tensor = TensorProto()
             tensor.data_type = dtype
             tensor.dims.extend([20])
             tensor.name = "t"
-            tensor.int32_data.extend([0])  # 1 int32, need 2
+            tensor.int32_data.extend([0] * 4)  # 4 int32, need 5
             with pytest.raises(checker.ValidationError):
                 checker.check_tensor(tensor)
             # Exactly enough int32 values must pass.
@@ -2377,7 +2377,7 @@ class TestChecker:
             tensor2.data_type = dtype
             tensor2.dims.extend([20])
             tensor2.name = "t"
-            tensor2.int32_data.extend([0, 0])  # ceil(20/16) = 2
+            tensor2.int32_data.extend([0] * 5)  # ceil(20/4) = 5
             checker.check_tensor(tensor2)
 
     @pytest.mark.parametrize(
