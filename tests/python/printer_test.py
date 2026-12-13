@@ -8,6 +8,7 @@ import pytest
 
 import onnx
 from onnx import helper, numpy_helper, parser, printer
+from onnx.fuzz._text import supports_text_round_trip
 
 
 def print_initializer(initializer: onnx.TensorProto) -> str:
@@ -16,6 +17,10 @@ def print_initializer(initializer: onnx.TensorProto) -> str:
 
 
 class TestBasicFunctions:
+    def test_undefined_attribute_is_not_text_round_trip_safe(self) -> None:
+        attribute = onnx.AttributeProto(name="to")
+        assert not supports_text_round_trip(attribute)
+
     def check_graph(self, graph: onnx.GraphProto) -> None:
         assert len(graph.node) == 3
         assert graph.node[0].op_type == "MatMul"

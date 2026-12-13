@@ -34,6 +34,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
 
+# Imported before instrument_imports(): protobuf 7.37 and later load this
+# large generated module while onnx registers its descriptors, and
+# instrumenting it adds about 1.4 GB to the harness's memory under ASan.
+importlib.import_module("google.protobuf.descriptor_pb2")
+
 with atheris.instrument_imports():
     from onnx import defs, helper
     from onnx.reference import ReferenceEvaluator
