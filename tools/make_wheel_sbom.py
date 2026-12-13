@@ -36,24 +36,62 @@ _REQUIREMENT = re.compile(
     r"\(?(?P<specifier>[^;()]*)\)?\s*(?:;\s*(?P<marker>.+))?$"
 )
 _EXTRA_MARKER = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
-# Comparators that map one-to-one onto the "vers" range syntax.
-_VERS_OPERATORS = {">=": ">=", "<=": "<=", ">": ">", "<": "<", "!=": "!=", "==": "="}
-_SPECIFIER = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)\s*(?P<version>[A-Za-z0-9.+!_-]+)$")
+# PEP 440 comparators and their "vers" equivalents; vers writes equality
+# without an operator.
+_VERS_OPERATORS = {">=": ">=", "<=": "<=", ">": ">", "<": "<", "!=": "!=", "==": ""}
+# Only plain release versions are converted, because they can be ordered
+# without a full PEP 440 implementation.
+_SPECIFIER = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)\s*(?P<version>\d+(?:\.\d+)*)$")
+_LOWER_BOUNDS = {">", ">="}
+_UPPER_BOUNDS = {"<", "<="}
 
 
 def _normalize_pypi_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _release_key(version: str) -> tuple[int, ...]:
+    parts = [int(part) for part in version.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
 def _vers_range(specifier: str) -> str | None:
-    """Convert a PEP 440 specifier to a vers range, or None if it has no equivalent."""
-    comparators = []
+    """Convert a PEP 440 specifier to a canonical vers range.
+
+    vers requires the constraints in ascending version order, each version at
+    most once, and the bounds to describe a valid range. Return None when the
+    specifier cannot be expressed that way, for example with wildcards,
+    ``~=``, pre-release versions or an empty range; the original requirement
+    is still recorded as a property.
+    """
+    constraints = []
     for part in filter(None, (item.strip() for item in specifier.split(","))):
         match = _SPECIFIER.match(part)
-        if match is None or "*" in part:
+        if match is None:
             return None
-        comparators.append(_VERS_OPERATORS[match.group("op")] + match.group("version"))
-    return "vers:pypi/" + "|".join(comparators) if comparators else None
+        version = match.group("version")
+        constraints.append((_release_key(version), match.group("op"), version))
+    if not constraints:
+        return None
+    constraints.sort(key=lambda constraint: constraint[0])
+    if len({key for key, _, _ in constraints}) != len(constraints):
+        return None
+
+    bounds = [op for _, op, _ in constraints if op != "!="]
+    if "==" in bounds:
+        valid = len(constraints) == 1
+    else:
+        # At most one lower bound, followed by at most one upper bound.
+        lower = 1 if bounds and bounds[0] in _LOWER_BOUNDS else 0
+        upper = bounds[lower:]
+        valid = len(upper) <= 1 and all(op in _UPPER_BOUNDS for op in upper)
+    if not valid:
+        return None
+    return "vers:pypi/" + "|".join(
+        _VERS_OPERATORS[op] + version for _, op, version in constraints
+    )
 
 
 def _runtime_dependency(requirement: str) -> dict[str, Any]:

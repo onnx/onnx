@@ -46,8 +46,7 @@ Tag: cp312-abi3-manylinux_2_28_x86_64
 """
 
 
-@pytest.fixture
-def wheel(tmp_path: Path) -> Path:
+def _write_wheel(directory: Path, metadata: str = METADATA) -> Path:
     embedded = json.loads((ROOT / "sbom.cdx.json").read_text(encoding="utf-8"))
     embedded["metadata"]["component"].update(
         {
@@ -56,13 +55,18 @@ def wheel(tmp_path: Path) -> Path:
             "purl": "pkg:pypi/onnx-weekly@1.25.0.dev20261213",
         }
     )
-    path = tmp_path / WHEEL_NAME
+    path = directory / WHEEL_NAME
     dist_info = "onnx_weekly-1.25.0.dev20261213.dist-info"
     with ZipFile(path, "w") as archive:
-        archive.writestr(f"{dist_info}/METADATA", METADATA)
+        archive.writestr(f"{dist_info}/METADATA", metadata)
         archive.writestr(f"{dist_info}/WHEEL", WHEEL)
         archive.writestr(f"{dist_info}/sboms/sbom.cdx.json", json.dumps(embedded))
     return path
+
+
+@pytest.fixture
+def wheel(tmp_path: Path) -> Path:
+    return _write_wheel(tmp_path)
 
 
 def test_describes_the_wheel_file(wheel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -105,6 +109,42 @@ def test_adds_runtime_dependencies(wheel: Path) -> None:
 
     root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
     assert {"abseil-cpp", "pkg:pypi/numpy", "pkg:pypi/pillow"} <= set(root["dependsOn"])
+
+
+@pytest.mark.parametrize(
+    ("specifier", "expected"),
+    [
+        (">=1.26", "vers:pypi/>=1.26"),
+        ("==1.26", "vers:pypi/1.26"),
+        # vers requires ascending version order, whatever the PEP 440 order.
+        ("<2.0,>=1.26", "vers:pypi/>=1.26|<2.0"),
+        (">=1.26,!=1.27.1,<2", "vers:pypi/>=1.26|!=1.27.1|<2"),
+        ("!=1.27", "vers:pypi/!=1.27"),
+        ("", None),
+        ("~=1.26", None),
+        ("==1.*", None),
+        (">=2.0rc1", None),
+        (">=1.26,>=1.30", None),
+        ("<1.26,>2", None),
+        (">=1.0,<1", None),
+    ],
+)
+def test_vers_range(specifier: str, expected: str | None) -> None:
+    assert make_wheel_sbom._vers_range(specifier) == expected
+
+
+def test_repeated_requirement_gets_unique_references(tmp_path: Path) -> None:
+    metadata = METADATA + 'Requires-Dist: numpy>=2; extra == "reference"\n'
+
+    bom = make_wheel_sbom.make_wheel_sbom(_write_wheel(tmp_path, metadata))
+
+    numpy = [c for c in bom["components"] if c["name"] == "numpy"]
+    assert [c["scope"] for c in numpy] == ["required", "optional"]
+    assert {c["purl"] for c in numpy} == {"pkg:pypi/numpy"}
+    refs = [c["bom-ref"] for c in bom["components"]]
+    assert len(refs) == len(set(refs))
+    root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
+    assert {c["bom-ref"] for c in numpy} <= set(root["dependsOn"])
 
 
 def test_keeps_only_the_build_tools_used(wheel: Path) -> None:
