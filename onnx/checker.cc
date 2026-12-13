@@ -1644,7 +1644,6 @@ using CallGraph = std::unordered_map<FuncPtr, std::unordered_set<FuncPtr>>;
 
 // Limits to reject obviously malicious models early.
 constexpr int kMaxModelLocalFunctions = 10000;
-constexpr size_t kMaxFunctionCallDepth = 100;
 
 enum class VisitState : uint8_t { Unvisited, InPath, Done };
 

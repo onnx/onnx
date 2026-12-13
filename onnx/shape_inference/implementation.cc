@@ -757,6 +757,7 @@ class ShapeInferenceImplBase {
             schema_registry,
             generated_shape_data_by_name,
             ir_version} {
+    graph_inference_context.active_functions = active_functions;
     if (options.enable_data_propagation && generated_shape_data_by_name == nullptr) {
       fail_shape_inference(
           "Container for generated shape data cannot be nullptr when enable_data_propagation option is set.");
@@ -833,8 +834,8 @@ void InferShapesImpl(
     const ModelLocalFunctionsMap& model_local_functions_map,
     const ISchemaRegistry* schema_registry = OpSchemaRegistry::Instance(),
     DataValueMap* generated_shape_data_by_name = nullptr,
-    const int64_t ir_version = IR_VERSION // default the latest one
-) {
+    const int64_t ir_version = IR_VERSION, // default the latest one
+    std::shared_ptr<std::unordered_set<const FunctionProto*>> active_functions = nullptr) {
   DataValueMap empty;
   if (generated_shape_data_by_name == nullptr) {
     generated_shape_data_by_name = &empty;
@@ -848,7 +849,8 @@ void InferShapesImpl(
       model_local_functions_map,
       schema_registry,
       generated_shape_data_by_name,
-      ir_version);
+      ir_version,
+      std::move(active_functions));
   base.Process(*g);
   base.FinalizeShapeInference();
 }
@@ -951,6 +953,16 @@ static void InferShapeForFunctionNodeInternal(
 }
 
 void ShapeInferenceImplBase::ProcessCall(const NodeProto& caller, const FunctionProto& callee, InferenceContext& ctx) {
+  // Each nested call recurses natively. The checker limits call chains too, but it
+  // can resolve calls differently from shape inference, so enforce the limit here.
+  if (active_functions->size() >= checker::kMaxFunctionCallDepth) {
+    fail_shape_inference(
+        "Function call chain depth exceeds limit (",
+        checker::kMaxFunctionCallDepth,
+        ") while expanding function '",
+        GetFunctionImplId(callee),
+        "'. The model may be malformed or malicious.");
+  }
   if (!active_functions->insert(&callee).second) {
     fail_shape_inference(
         "Cycle detected in model-local function references: function '",
@@ -1220,7 +1232,9 @@ std::vector<const TypeProto*> GraphInferencerImpl::doInferencing(
       symbol_table,
       context_->model_local_functions,
       context_->schema_registry,
-      context_->generated_shape_data_by_name);
+      context_->generated_shape_data_by_name,
+      IR_VERSION,
+      context_->active_functions);
 
   std::vector<const TypeProto*> graph_output_types;
   graph_output_types.reserve(g_->output().size());
