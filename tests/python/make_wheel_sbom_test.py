@@ -212,6 +212,39 @@ def test_lists_libraries_copied_in_by_the_repair_tool(tmp_path: Path) -> None:
     assert {c["bom-ref"] for c in copied.values()} <= set(root["dependsOn"])
 
 
+def test_lists_statically_linked_libstdcxx(tmp_path: Path) -> None:
+    build_dir = (
+        b"/builddir/build/BUILD/gcc-14.2.1-20250110/obj-x86_64-redhat-linux/"
+        b"x86_64-redhat-linux/libstdc++-v3/include/bits/fs_path.h"
+    )
+    comment = (
+        b"GCC: (GNU) 14.2.1 20250110 (Red Hat 14.2.1-11)\0"
+        b"GCC: (GNU) 8.5.0 20210514 (Red Hat 8.5.0-29)\0"
+    )
+    wheel = _write_wheel(
+        tmp_path,
+        extra_files={
+            "onnx/onnx_cpp2py_export.abi3.so": b"\x7fELF" + build_dir + b"\0" + comment,
+            "onnx/other.abi3.so": b"\x7fELF no static runtime code" + comment,
+        },
+    )
+
+    bom = make_wheel_sbom.make_wheel_sbom(wheel)
+
+    (libstdcxx,) = [c for c in bom["components"] if c["name"] == "libstdc++"]
+    assert libstdcxx["version"] == "14.2.1"
+    assert libstdcxx["cpe"] == "cpe:2.3:a:gnu:gcc:14.2.1:*:*:*:*:*:*:*"
+    assert {"name": "onnx:gcc:build", "value": "Red Hat 14.2.1-11"} in libstdcxx[
+        "properties"
+    ]
+    assert {
+        "name": "onnx:wheel:path",
+        "value": "onnx/onnx_cpp2py_export.abi3.so",
+    } in libstdcxx["properties"]
+    root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
+    assert libstdcxx["bom-ref"] in root["dependsOn"]
+
+
 def test_keeps_only_the_build_tools_used(wheel: Path) -> None:
     bom = make_wheel_sbom.make_wheel_sbom(wheel, ["protoc-linux-x86_64"])
 

@@ -13,6 +13,8 @@ it is identical for every platform. This script writes a sidecar SBOM,
   as external components with their accepted version ranges;
 * the shared libraries a wheel repair tool copied into the wheel, such as the
   C++ runtime DLL that delvewheel bundles on Windows;
+* parts of the GCC C++ standard library that manylinux toolchains link
+  statically into the extension (from ``libstdc++_nonshared.a``);
 * only the build tools that were actually used for this wheel (``--build-tool``);
 * links to the source commit and the CI run when run in GitHub Actions.
 """
@@ -56,6 +58,16 @@ _GRAFTED_LIBRARY = re.compile(r"^[^/]+\.libs/[^/]+$|^[^/]+/\.dylibs/[^/]+$")
 _MANGLED_SUFFIX = re.compile(r"-[0-9a-f]{8,32}(?=\.)")
 _VS_FIXEDFILEINFO_SIGNATURE = b"\xbd\x04\xef\xfe"
 _COMPANY_NAME_KEY = "CompanyName\0".encode("utf-16-le")
+# manylinux images build with a newer GCC than the system libstdc++ and link
+# the missing parts statically from libstdc++_nonshared.a. Code from that
+# archive carries the build path of the GCC package, which ONNX's own code
+# (compiled against the installed headers) does not.
+_STATIC_LIBSTDCXX = re.compile(
+    rb"/builddir/build/BUILD/gcc-(?P<version>\d+(?:\.\d+)+)-\d{8}/[^\0]*?/libstdc\+\+-v3/"
+)
+_GCC_COMMENT = re.compile(
+    rb"GCC: \(GNU\) (?P<version>[\d.]+) \d{8} \((?P<build>[^)]+)\)"
+)
 
 
 def _normalize_pypi_name(name: str) -> str:
@@ -180,6 +192,38 @@ def _pe_version_info(data: bytes) -> tuple[str | None, str | None]:
     return version, company
 
 
+def _static_libstdcxx(path: str, data: bytes) -> dict[str, Any] | None:
+    """Return a component for statically linked libstdc++ code in ``data``."""
+    match = _STATIC_LIBSTDCXX.search(data)
+    if match is None:
+        return None
+    version = match.group("version").decode()
+    component: dict[str, Any] = {
+        "type": "library",
+        "bom-ref": f"libstdc++-static:{path}",
+        "name": "libstdc++",
+        "version": version,
+        "description": "Parts of the GCC C++ standard library linked statically "
+        "from libstdc++_nonshared.a",
+        "scope": "required",
+        "cpe": f"cpe:2.3:a:gnu:gcc:{version}:*:*:*:*:*:*:*",
+        "licenses": [
+            {
+                "expression": "GPL-3.0-or-later WITH GCC-exception-3.1",
+                "acknowledgement": "declared",
+            }
+        ],
+        "properties": [{"name": "onnx:wheel:path", "value": path}],
+    }
+    for comment in _GCC_COMMENT.finditer(data):
+        if comment.group("version").decode() == version:
+            component["properties"].append(
+                {"name": "onnx:gcc:build", "value": comment.group("build").decode()}
+            )
+            break
+    return component
+
+
 def _grafted_library(path: str, data: bytes) -> dict[str, Any]:
     file_name = path.rsplit("/", 1)[1]
     component: dict[str, Any] = {
@@ -225,6 +269,13 @@ def make_wheel_sbom(
             _grafted_library(path, archive.read(path))
             for path in archive.namelist()
             if _GRAFTED_LIBRARY.match(path)
+        ]
+        linked = [
+            component
+            for path in archive.namelist()
+            if path.endswith(".so")
+            and not _GRAFTED_LIBRARY.match(path)
+            and (component := _static_libstdcxx(path, archive.read(path)))
         ]
 
     sha256 = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -297,7 +348,7 @@ def make_wheel_sbom(
         ]
 
     runtime = []
-    used_refs = {c["bom-ref"] for c in components + grafted} | {root_ref}
+    used_refs = {c["bom-ref"] for c in components + grafted + linked} | {root_ref}
     for requirement in metadata.get_all("Requires-Dist", []):
         component = _runtime_dependency(requirement)
         base_ref = component["bom-ref"]
@@ -307,7 +358,7 @@ def make_wheel_sbom(
             suffix += 1
         used_refs.add(component["bom-ref"])
         runtime.append(component)
-    added = grafted + runtime
+    added = grafted + linked + runtime
     bom["components"] = components + added
 
     refs = {component["bom-ref"] for component in bom["components"]} | {root_ref}
