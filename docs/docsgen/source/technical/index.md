@@ -20,5 +20,6 @@ float4
 int2
 float6
 kv_cache
+linear_attention_prefix_state
 zero_rank_adapters
 ```
