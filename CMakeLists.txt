@@ -459,7 +459,7 @@ if(NOT ONNX_PROTOC_EXECUTABLE)
 endif()
 message(STATUS "ONNX_PROTOC_EXECUTABLE: ${ONNX_PROTOC_EXECUTABLE}")
 
-# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS HDRS ROOT_DIR) from
+# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS) adapted from
 # https://github.com/tensorflow/tensorflow/blob/d2c3b873/tensorflow/contrib/cmake/tf_core_framework.cmake
 # to solve the problem that customized dir can't be specified when
 # calling PROTOBUF_GENERATE_CPP.
@@ -533,6 +533,12 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
       list(APPEND deps protobuf::protoc)
     endif()
     set(_gen_proto_outputs "${GENERATED_PROTO}")
+    if(NOT ONNX_NAMESPACE STREQUAL "onnx")
+      # gen_proto.py also writes a wrapper including the namespaced header.
+      # Declare it so incremental builds track its generation and consumers.
+      string(REPLACE "_${ONNX_NAMESPACE}" "" _wrapper_we "${GENERATED_FILE_WE}")
+      list(APPEND _gen_proto_outputs "${OUTPUT_PROTO_DIR}/${_wrapper_we}.pb.h")
+    endif()
     if(ONNX_BUILD_PYTHON)
       # gen_proto.py also produces a _pb.py re-export wrapper
       string(REPLACE "-" "_" _stem_py "${FILE_WE}")
@@ -563,7 +569,9 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
     endif()
     list(APPEND GENERATED_FILES "${GENERATED_PROTO}")
 
-    set(_protoc_outputs "${OUTPUT_PB_SRC}")
+    # Both files are outputs of protoc. Include paths and target dependencies
+    # alone do not tell Ninja that consumers must rebuild when the header changes.
+    set(_protoc_outputs "${OUTPUT_PB_SRC}" "${OUTPUT_PROTO_DIR}/${GENERATED_FILE_WE}.pb.h")
     if(ONNX_BUILD_PYTHON)
       string(REPLACE "-" "_" _py_stem "${GENERATED_FILE_WE}")
       set(_pb2_py "${OUTPUT_PROTO_DIR}/${_py_stem}_pb2.py")
@@ -788,7 +796,19 @@ if(ONNX_BUILD_PYTHON)
   install(FILES ${ONNX_PROTO_PY_FILES} DESTINATION onnx)
   # PEP 770: embed SBOM in dist-info/sboms/ inside the wheel.
   if(DEFINED SKBUILD_METADATA_DIR)
-    install(FILES "${CMAKE_SOURCE_DIR}/sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms")
+    set(_source_sbom "${ONNX_ROOT}/sbom.cdx.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source_sbom}")
+    file(READ "${_source_sbom}" _wheel_sbom)
+    # scikit-build-core uses underscores in wheel names (e.g. onnx_weekly).
+    string(REPLACE "_" "-" _dist_name "${SKBUILD_PROJECT_NAME}")
+    set(_dist_version "${SKBUILD_PROJECT_VERSION_FULL}")
+    string(REPLACE "+" "%2B" _purl_version "${_dist_version}")
+    string(REPLACE "!" "%21" _purl_version "${_purl_version}")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component name "\"${_dist_name}\"")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component version "\"${_dist_version}\"")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component purl "\"pkg:pypi/${_dist_name}@${_purl_version}\"")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" CONTENT "${_wheel_sbom}\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms" RENAME sbom.cdx.json)
   endif()
 endif()
 

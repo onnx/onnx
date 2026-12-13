@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from google.protobuf.descriptor import FieldDescriptor
 
-from onnx import TensorProto
+from onnx import AttributeProto, TensorProto
 
 if TYPE_CHECKING:
     from google.protobuf.message import Message
@@ -37,6 +37,8 @@ _PRINTABLE_TYPES = {
 
 def supports_text_round_trip(message: Message) -> bool:
     """Exclude tensor representations that the printer replaces with `...`."""
+    if isinstance(message, AttributeProto):
+        return message.type != AttributeProto.UNDEFINED
     if isinstance(message, TensorProto):
         # External tensors print their metadata rather than decoding data.
         if message.data_location == TensorProto.EXTERNAL:
