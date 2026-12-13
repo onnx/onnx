@@ -79,8 +79,8 @@ RC-Candidates
             * Example: https://github.com/onnx/onnx-tensorrt/issues/956
         * https://github.com/onnx/sklearn-onnx
             * Example: https://github.com/onnx/sklearn-onnx/issues/1079
-        * https://github.com/microsoft/onnxconverter-common
-            * Example: https://github.com/microsoft/onnxconverter-common/issues/277
+        * [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
+            * Coordinate release candidate testing with the package maintainers while the public issue tracker is unavailable.
         * https://github.com/onnx/onnxmltools
             * Example: https://github.com/onnx/onnxmltools/issues/685
         * https://github.com/Quantco/spox
