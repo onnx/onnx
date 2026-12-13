@@ -115,13 +115,12 @@ class TestLargeOnnx:
 
     def test_getitem_unknown_name_raises_key_error(self):
         large_model = _large_linear_regression()
-        with pytest.raises(KeyError, match="#missing"):
-            large_model["#missing"]
-        # Earlier versions raised ValueError; existing handlers must still work.
-        with pytest.raises(ValueError, match="#missing"):
-            large_model["#missing"]
         with pytest.raises(onnx.model_container.LargeTensorNotFoundError) as exc_info:
-            large_model["#missing"]
+            _ = large_model["#missing"]
+        # KeyError follows the item-lookup convention; ValueError was raised by
+        # earlier versions, so existing handlers must still catch it.
+        assert isinstance(exc_info.value, KeyError)
+        assert isinstance(exc_info.value, ValueError)
         assert str(exc_info.value).startswith("Unable to find large tensor '#missing'")
 
     @pytest.mark.parametrize("all_tensors_to_one_file", [True, False])
