@@ -1,0 +1,155 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+ROOT = Path(__file__).parents[2]
+SCRIPT_PATH = ROOT / "tools" / "make_wheel_sbom.py"
+if not SCRIPT_PATH.is_file() or not (ROOT / "sbom.cdx.json").is_file():
+    pytest.skip(
+        "Repository-only tool is not included in source distributions",
+        allow_module_level=True,
+    )
+
+SPEC = importlib.util.spec_from_file_location("make_wheel_sbom", SCRIPT_PATH)
+assert SPEC is not None
+assert SPEC.loader is not None
+make_wheel_sbom = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = make_wheel_sbom
+SPEC.loader.exec_module(make_wheel_sbom)
+
+WHEEL_NAME = "onnx_weekly-1.25.0.dev20261213-cp312-abi3-manylinux_2_28_x86_64.whl"
+METADATA = """\
+Metadata-Version: 2.4
+Name: onnx-weekly
+Version: 1.25.0.dev20261213
+Requires-Dist: numpy>=1.26
+Requires-Dist: protobuf>=6.31.1
+Requires-Dist: ml_dtypes>=0.5.4
+Provides-Extra: reference
+Requires-Dist: Pillow>=12.2.0; extra == "reference"
+"""
+WHEEL = """\
+Wheel-Version: 1.0
+Generator: scikit-build-core
+Root-Is-Purelib: false
+Tag: cp312-abi3-manylinux_2_28_x86_64
+"""
+
+
+@pytest.fixture
+def wheel(tmp_path: Path) -> Path:
+    embedded = json.loads((ROOT / "sbom.cdx.json").read_text(encoding="utf-8"))
+    embedded["metadata"]["component"].update(
+        {
+            "name": "onnx-weekly",
+            "version": "1.25.0.dev20261213",
+            "purl": "pkg:pypi/onnx-weekly@1.25.0.dev20261213",
+        }
+    )
+    path = tmp_path / WHEEL_NAME
+    dist_info = "onnx_weekly-1.25.0.dev20261213.dist-info"
+    with ZipFile(path, "w") as archive:
+        archive.writestr(f"{dist_info}/METADATA", METADATA)
+        archive.writestr(f"{dist_info}/WHEEL", WHEEL)
+        archive.writestr(f"{dist_info}/sboms/sbom.cdx.json", json.dumps(embedded))
+    return path
+
+
+def test_describes_the_wheel_file(wheel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "SOURCE_DATE_EPOCH"):
+        monkeypatch.delenv(variable, raising=False)
+
+    bom = make_wheel_sbom.make_wheel_sbom(wheel)
+
+    component = bom["metadata"]["component"]
+    assert component["name"] == "onnx-weekly"
+    assert component["version"] == "1.25.0.dev20261213"
+    assert component["purl"] == (
+        "pkg:pypi/onnx-weekly@1.25.0.dev20261213?file_name=" + WHEEL_NAME
+    )
+    assert component["hashes"] == [
+        {"alg": "SHA-256", "content": hashlib.sha256(wheel.read_bytes()).hexdigest()}
+    ]
+    assert {"name": "onnx:wheel:tag", "value": "cp312-abi3-manylinux_2_28_x86_64"} in (
+        component["properties"]
+    )
+    assert "externalReferences" not in component
+    assert bom["serialNumber"] == make_wheel_sbom.make_wheel_sbom(wheel)["serialNumber"]
+
+
+def test_adds_runtime_dependencies(wheel: Path) -> None:
+    bom = make_wheel_sbom.make_wheel_sbom(wheel)
+
+    runtime = {c["name"]: c for c in bom["components"] if c.get("isExternal")}
+    assert runtime["numpy"]["versionRange"] == "vers:pypi/>=1.26"
+    assert runtime["numpy"]["scope"] == "required"
+    assert runtime["ml_dtypes"]["purl"] == "pkg:pypi/ml-dtypes"
+    assert runtime["Pillow"]["scope"] == "optional"
+    assert {"name": "onnx:python:extra", "value": "reference"} in runtime["Pillow"][
+        "properties"
+    ]
+    # The C++ protobuf library and the Python protobuf package stay distinct.
+    assert runtime["protobuf"]["bom-ref"] == "pkg:pypi/protobuf"
+    refs = [c["bom-ref"] for c in bom["components"]]
+    assert len(refs) == len(set(refs))
+
+    root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
+    assert {"abseil-cpp", "pkg:pypi/numpy", "pkg:pypi/pillow"} <= set(root["dependsOn"])
+
+
+def test_keeps_only_the_build_tools_used(wheel: Path) -> None:
+    bom = make_wheel_sbom.make_wheel_sbom(wheel, ["protoc-linux-x86_64"])
+
+    excluded = [c["name"] for c in bom["components"] if c.get("scope") == "excluded"]
+    assert excluded == ["protoc-linux-x86_64"]
+    assert "protoc-win64" not in {d["ref"] for d in bom["dependencies"]}
+
+    with pytest.raises(ValueError, match="protoc-unknown"):
+        make_wheel_sbom.make_wheel_sbom(wheel, ["protoc-unknown"])
+
+
+def test_records_ci_context(wheel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "onnx/onnx")
+    monkeypatch.setenv("GITHUB_SHA", "0123abc")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1765584000")
+
+    bom = make_wheel_sbom.make_wheel_sbom(wheel)
+
+    assert bom["metadata"]["timestamp"] == "2025-12-13T00:00:00Z"
+    assert bom["metadata"]["component"]["externalReferences"] == [
+        {
+            "type": "vcs",
+            "url": "https://github.com/onnx/onnx/tree/0123abc",
+            "comment": "Source commit 0123abc",
+        },
+        {
+            "type": "build-system",
+            "url": "https://github.com/onnx/onnx/actions/runs/42/attempts/2",
+            "comment": "CI run that built the wheel",
+        },
+    ]
+
+
+def test_main_writes_sidecar_file(wheel: Path, tmp_path: Path) -> None:
+    output_dir = tmp_path / "sboms"
+
+    assert make_wheel_sbom.main([str(wheel), "--output-dir", str(output_dir)]) == 0
+
+    written = json.loads(
+        (output_dir / f"{WHEEL_NAME}.cdx.json").read_text(encoding="utf-8")
+    )
+    assert written["specVersion"] == "1.7"
+    assert written["metadata"]["component"]["name"] == "onnx-weekly"

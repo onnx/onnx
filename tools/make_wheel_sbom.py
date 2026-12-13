@@ -1,0 +1,242 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+"""Write a CycloneDX build SBOM for each built wheel.
+
+The SBOM embedded in a wheel (PEP 770) cannot record the wheel's own hash, and
+it is identical for every platform. This script writes a sidecar SBOM,
+``<wheel filename>.cdx.json``, that starts from the embedded SBOM and adds:
+
+* the wheel file itself as the described component: its file name, SHA-256
+  and compatibility tags;
+* the runtime dependencies declared in the wheel's ``Requires-Dist`` metadata,
+  as external components with their accepted version ranges;
+* only the build tools that were actually used for this wheel (``--build-tool``);
+* links to the source commit and the CI run when run in GitHub Actions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import uuid
+from datetime import UTC, datetime
+from email import message_from_bytes
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+from zipfile import ZipFile
+
+_REQUIREMENT = re.compile(
+    r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*"
+    r"\(?(?P<specifier>[^;()]*)\)?\s*(?:;\s*(?P<marker>.+))?$"
+)
+_EXTRA_MARKER = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+# Comparators that map one-to-one onto the "vers" range syntax.
+_VERS_OPERATORS = {">=": ">=", "<=": "<=", ">": ">", "<": "<", "!=": "!=", "==": "="}
+_SPECIFIER = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)\s*(?P<version>[A-Za-z0-9.+!_-]+)$")
+
+
+def _normalize_pypi_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _vers_range(specifier: str) -> str | None:
+    """Convert a PEP 440 specifier to a vers range, or None if it has no equivalent."""
+    comparators = []
+    for part in filter(None, (item.strip() for item in specifier.split(","))):
+        match = _SPECIFIER.match(part)
+        if match is None or "*" in part:
+            return None
+        comparators.append(_VERS_OPERATORS[match.group("op")] + match.group("version"))
+    return "vers:pypi/" + "|".join(comparators) if comparators else None
+
+
+def _runtime_dependency(requirement: str) -> dict[str, Any]:
+    match = _REQUIREMENT.match(requirement)
+    if match is None:
+        raise ValueError(f"Cannot parse Requires-Dist entry {requirement!r}")
+    name = match.group("name")
+    specifier = match.group("specifier").strip()
+    marker = (match.group("marker") or "").strip()
+    purl = f"pkg:pypi/{_normalize_pypi_name(name)}"
+
+    component: dict[str, Any] = {
+        "type": "library",
+        "bom-ref": purl,
+        "name": name,
+        "purl": purl,
+        "isExternal": True,
+        "scope": "optional" if _EXTRA_MARKER.search(marker) else "required",
+    }
+    properties = [{"name": "onnx:python:requirement", "value": requirement}]
+    version_range = _vers_range(specifier)
+    if version_range is not None:
+        component["versionRange"] = version_range
+    if extra := _EXTRA_MARKER.search(marker):
+        properties.append({"name": "onnx:python:extra", "value": extra.group(1)})
+    component["properties"] = properties
+    return component
+
+
+def _github_references() -> list[dict[str, str]]:
+    server = os.environ.get("GITHUB_SERVER_URL")
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    if not (server and repository):
+        return []
+    references = []
+    if sha := os.environ.get("GITHUB_SHA"):
+        references.append(
+            {
+                "type": "vcs",
+                "url": f"{server}/{repository}/tree/{sha}",
+                "comment": f"Source commit {sha}",
+            }
+        )
+    if run_id := os.environ.get("GITHUB_RUN_ID"):
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        references.append(
+            {
+                "type": "build-system",
+                "url": f"{server}/{repository}/actions/runs/{run_id}/attempts/{attempt}",
+                "comment": "CI run that built the wheel",
+            }
+        )
+    return references
+
+
+def make_wheel_sbom(
+    wheel: Path, build_tools: list[str] | None = None
+) -> dict[str, Any]:
+    """Return the CycloneDX SBOM document for ``wheel``.
+
+    Args:
+        wheel: Path of the built wheel.
+        build_tools: Names of the excluded (build-only) components used for
+            this wheel, such as the host protoc. Other excluded components of
+            the embedded SBOM are dropped. ``None`` keeps all of them.
+    """
+    with ZipFile(wheel) as archive:
+        (metadata_path,) = (
+            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+        )
+        dist_info = metadata_path.rsplit("/", 1)[0]
+        metadata = message_from_bytes(archive.read(metadata_path))
+        wheel_info = message_from_bytes(archive.read(f"{dist_info}/WHEEL"))
+        bom: dict[str, Any] = json.loads(
+            archive.read(f"{dist_info}/sboms/sbom.cdx.json")
+        )
+
+    sha256 = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    name = metadata["Name"]
+    version = metadata["Version"]
+    purl = (
+        f"pkg:pypi/{_normalize_pypi_name(name)}@{quote(version, safe='')}"
+        f"?file_name={quote(wheel.name, safe='')}"
+    )
+
+    bom["serialNumber"] = uuid.uuid5(uuid.NAMESPACE_URL, f"{purl}#sha256={sha256}").urn
+    bom["version"] = 1
+    metadata_section = bom.setdefault("metadata", {})
+    if epoch := os.environ.get("SOURCE_DATE_EPOCH"):
+        metadata_section["timestamp"] = (
+            datetime.fromtimestamp(int(epoch), tz=UTC)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+    metadata_section["lifecycles"] = [{"phase": "build"}]
+
+    root = metadata_section["component"]
+    root_ref = root.get("bom-ref", purl)
+    root.update(
+        {
+            "bom-ref": root_ref,
+            "name": name,
+            "version": version,
+            "purl": purl,
+            "hashes": [{"alg": "SHA-256", "content": sha256}],
+            "properties": [
+                {"name": "onnx:wheel:file_name", "value": wheel.name},
+                *(
+                    {"name": "onnx:wheel:tag", "value": tag}
+                    for tag in wheel_info.get_all("Tag", [])
+                ),
+            ],
+        }
+    )
+    if references := _github_references():
+        root["externalReferences"] = references
+
+    components = bom.get("components", [])
+    if build_tools is not None:
+        unknown = set(build_tools) - {c["name"] for c in components}
+        if unknown:
+            raise ValueError(f"Unknown build tools: {', '.join(sorted(unknown))}")
+        components = [
+            component
+            for component in components
+            if component.get("scope") != "excluded" or component["name"] in build_tools
+        ]
+
+    runtime = [
+        _runtime_dependency(requirement)
+        for requirement in metadata.get_all("Requires-Dist", [])
+    ]
+    bom["components"] = components + runtime
+
+    refs = {component["bom-ref"] for component in bom["components"]} | {root_ref}
+    dependencies = [
+        dependency
+        for dependency in bom.get("dependencies", [])
+        if dependency["ref"] in refs
+    ]
+    for dependency in dependencies:
+        if dependency["ref"] == root_ref:
+            dependency["dependsOn"] = [
+                *dependency.get("dependsOn", []),
+                *(component["bom-ref"] for component in runtime),
+            ]
+            break
+    else:
+        dependencies.insert(
+            0,
+            {"ref": root_ref, "dependsOn": [c["bom-ref"] for c in runtime]},
+        )
+    dependencies.extend({"ref": component["bom-ref"]} for component in runtime)
+    bom["dependencies"] = dependencies
+    return bom
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("wheels", nargs="+", type=Path, help="wheel files")
+    parser.add_argument(
+        "--build-tool",
+        action="append",
+        dest="build_tools",
+        help="name of a build-only SBOM component used for these wheels; "
+        "repeat for several (default: keep all)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="directory for the SBOM files (default: next to each wheel)",
+    )
+    args = parser.parse_args(argv)
+
+    for wheel in args.wheels:
+        output_dir = args.output_dir or wheel.parent
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"{wheel.name}.cdx.json"
+        bom = make_wheel_sbom(wheel, args.build_tools)
+        output.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
