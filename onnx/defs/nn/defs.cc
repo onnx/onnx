@@ -453,7 +453,7 @@ static void maxUnpoolShapeInference(InferenceContext& ctx) {
         fail_type_inference("'output_shape' must be rank 1 tensor.");
       }
       if (output_shape.dim(0).has_dim_value() &&
-          static_cast<int>(output_shape.dim(0).dim_value()) != input_shape.dim_size()) {
+          output_shape.dim(0).dim_value() != static_cast<int64_t>(input_shape.dim_size())) {
         fail_shape_inference("'output_shape' must have same number of elements as the shape of input tensor X.");
       }
     }
