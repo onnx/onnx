@@ -1187,6 +1187,157 @@ class TestReferenceEvaluator:
 
         assert result == np.array(False)
 
+    def test_optional_empty_and_non_empty(self):
+        tensor_tp = onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, [3])
+        seq_tp = make_sequence_type_proto(tensor_tp)
+        opt_tensor_tp = onnx.helper.make_optional_type_proto(tensor_tp)
+        opt_seq_tp = onnx.helper.make_optional_type_proto(seq_tp)
+
+        # Empty optional tensor -> None, OptionalHasElement -> False
+        empty_graph = make_graph(
+            [
+                make_node("Optional", [], ["opt"], type=tensor_tp),
+                make_node("Identity", ["opt"], ["opt_id"]),
+                make_node("OptionalHasElement", ["opt_id"], ["has"]),
+            ],
+            "empty_opt",
+            [],
+            [
+                make_value_info("opt_id", opt_tensor_tp),
+                make_tensor_value_info("has", TensorProto.BOOL, []),
+            ],
+        )
+        empty_model = make_model(empty_graph, opset_imports=[make_opsetid("", 18)])
+        check_model(empty_model)
+        opt_val, has_val = ReferenceEvaluator(empty_model).run(None, {})
+        assert opt_val is None
+        assert has_val == np.array(False)
+
+        # OptionalGetElement on empty optional raises ValueError
+        get_empty_graph = make_graph(
+            [
+                make_node("Optional", [], ["opt"], type=tensor_tp),
+                make_node("OptionalGetElement", ["opt"], ["out"]),
+            ],
+            "get_empty_opt",
+            [],
+            [make_tensor_value_info("out", TensorProto.FLOAT, [3])],
+        )
+        get_empty_model = make_model(
+            get_empty_graph, opset_imports=[make_opsetid("", 18)]
+        )
+        check_model(get_empty_model)
+        with pytest.raises(ValueError, match="no value"):
+            ReferenceEvaluator(get_empty_model).run(None, {})
+
+        # Non-empty optional tensor with matching TypeProto
+        x = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        tensor_graph = make_graph(
+            [
+                make_node("Optional", ["X"], ["opt"], type=tensor_tp),
+                make_node("OptionalHasElement", ["opt"], ["has"]),
+                make_node("OptionalGetElement", ["opt"], ["out"]),
+            ],
+            "non_empty_opt_tensor",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [3])],
+            [
+                make_value_info("opt", opt_tensor_tp),
+                make_tensor_value_info("has", TensorProto.BOOL, []),
+                make_tensor_value_info("out", TensorProto.FLOAT, [3]),
+            ],
+        )
+        tensor_model = make_model(tensor_graph, opset_imports=[make_opsetid("", 18)])
+        check_model(tensor_model)
+        opt_t, has_t, out_t = ReferenceEvaluator(tensor_model).run(None, {"X": x})
+        assert_array_equal(opt_t, x)
+        assert has_t == np.array(True)
+        assert_array_equal(out_t, x)
+
+        # Mismatched TypeProto raises TypeError
+        with pytest.raises(TypeError):
+            ReferenceEvaluator(tensor_model).run(None, {"X": x.astype(np.int64)})
+
+        # Non-empty optional sequence does not double-wrap the sequence
+        seq_graph = make_graph(
+            [
+                make_node("SequenceConstruct", ["X"], ["seq"]),
+                make_node("Optional", ["seq"], ["opt"], type=seq_tp),
+                make_node("OptionalHasElement", ["opt"], ["has"]),
+                make_node("OptionalGetElement", ["opt"], ["out"]),
+            ],
+            "non_empty_opt_seq",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [3])],
+            [
+                make_value_info("opt", opt_seq_tp),
+                make_tensor_value_info("has", TensorProto.BOOL, []),
+                make_value_info("out", seq_tp),
+            ],
+        )
+        seq_model = make_model(seq_graph, opset_imports=[make_opsetid("", 18)])
+        check_model(seq_model)
+        opt_s, has_s, out_s = ReferenceEvaluator(seq_model).run(None, {"X": x})
+        assert isinstance(opt_s, list)
+        assert len(opt_s) == 1
+        assert_array_equal(opt_s[0], x)
+        assert has_s == np.array(True)
+        assert isinstance(out_s, list)
+        assert len(out_s) == 1
+        assert_array_equal(out_s[0], x)
+
+    def test_if_optional_output_both_branches(self):
+        tensor_tp = onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, [5])
+        seq_tp = make_sequence_type_proto(tensor_tp)
+        opt_seq_tp = onnx.helper.make_optional_type_proto(seq_tp)
+        x = np.array([1, 2, 3, 4, 5], dtype=np.float32)
+
+        then_body = make_graph(
+            [make_node("Optional", [], ["then_opt"], type=seq_tp)],
+            "then_body",
+            [],
+            [make_value_info("then_opt", opt_seq_tp)],
+        )
+        else_body = make_graph(
+            [
+                make_node("Constant", [], ["c"], value=from_array(x)),
+                make_node("SequenceConstruct", ["c"], ["else_seq"]),
+                make_node("Optional", ["else_seq"], ["else_opt"]),
+            ],
+            "else_body",
+            [],
+            [make_value_info("else_opt", opt_seq_tp)],
+        )
+        graph = make_graph(
+            [
+                make_node(
+                    "If",
+                    ["cond"],
+                    ["opt_out"],
+                    then_branch=then_body,
+                    else_branch=else_body,
+                ),
+                make_node("OptionalHasElement", ["opt_out"], ["has"]),
+            ],
+            "if_opt_graph",
+            [make_tensor_value_info("cond", TensorProto.BOOL, [])],
+            [
+                make_value_info("opt_out", opt_seq_tp),
+                make_tensor_value_info("has", TensorProto.BOOL, []),
+            ],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 16)])
+        check_model(model)
+        evaluator = ReferenceEvaluator(model)
+
+        else_out, else_has = evaluator.run(None, {"cond": np.array(False)})
+        assert isinstance(else_out, list)
+        assert len(else_out) == 1
+        assert_array_equal(else_out[0], x)
+        assert else_has == np.array(True)
+
+        then_out, then_has = evaluator.run(None, {"cond": np.array(True)})
+        assert then_out is None
+        assert then_has == np.array(False)
+
     @pytest.mark.parametrize("inputs", ["X", 'X, ""', "X, min"])
     def test_function_forwarding_optional_input(self, inputs):
         model = parser.parse_model(f"""
