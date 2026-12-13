@@ -5,6 +5,7 @@
   "version": 1,
   "metadata": {
     "lifecycles": [{"phase": "build"}],
+    "licenses": [{"license": {"id": "CC0-1.0"}}],
     "component": {
       "type": "library",
       "name": "onnx",
