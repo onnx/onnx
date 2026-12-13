@@ -44,6 +44,8 @@ _VERS_OPERATORS = {">=": ">=", "<=": "<=", ">": ">", "<": "<", "!=": "!=", "==":
 _SPECIFIER = re.compile(r"^(?P<op>>=|<=|==|!=|>|<)\s*(?P<version>\d+(?:\.\d+)*)$")
 _LOWER_BOUNDS = {">", ">="}
 _UPPER_BOUNDS = {"<", "<="}
+_SUPPLIER = {"name": "ONNX Project", "url": ["https://onnx.ai/"]}
+_AUTHORS = [{"name": "ONNX Project Contributors"}]
 
 
 def _normalize_pypi_name(name: str) -> str:
@@ -206,6 +208,24 @@ def make_wheel_sbom(
             ],
         }
     )
+    root["supplier"] = _SUPPLIER
+    if license_expression := metadata["License-Expression"]:
+        root["licenses"] = [
+            {"expression": license_expression, "acknowledgement": "declared"}
+        ]
+    metadata_section["authors"] = _AUTHORS
+    metadata_section["supplier"] = _SUPPLIER
+    metadata_section["tools"] = {
+        "components": [
+            {
+                "type": "application",
+                "name": "onnx-make-wheel-sbom",
+                "version": version,
+                "description": "tools/make_wheel_sbom.py from the ONNX source tree",
+                "supplier": _SUPPLIER,
+            }
+        ]
+    }
     if references := _github_references():
         root["externalReferences"] = references
 
@@ -253,6 +273,16 @@ def make_wheel_sbom(
         )
     dependencies.extend({"ref": component["bom-ref"]} for component in runtime)
     bom["dependencies"] = dependencies
+    # The bundled components and runtime requirements are listed in full, but
+    # system libraries the extension links against (such as the C++ runtime)
+    # are not, so the inventory is declared incomplete.
+    bom["compositions"] = [
+        {
+            "aggregate": "incomplete",
+            "assemblies": [root_ref],
+            "dependencies": [root_ref],
+        }
+    ]
     return bom
 
 

@@ -32,6 +32,7 @@ METADATA = """\
 Metadata-Version: 2.4
 Name: onnx-weekly
 Version: 1.25.0.dev20261213
+License-Expression: Apache-2.0
 Requires-Dist: numpy>=1.26
 Requires-Dist: protobuf>=6.31.1
 Requires-Dist: ml_dtypes>=0.5.4
@@ -88,6 +89,17 @@ def test_describes_the_wheel_file(wheel: Path, monkeypatch: pytest.MonkeyPatch) 
         component["properties"]
     )
     assert "externalReferences" not in component
+    assert component["licenses"] == [
+        {"expression": "Apache-2.0", "acknowledgement": "declared"}
+    ]
+    assert component["supplier"]["name"] == "ONNX Project"
+    assert bom["metadata"]["authors"] == [{"name": "ONNX Project Contributors"}]
+    tool = bom["metadata"]["tools"]["components"][0]
+    assert (tool["name"], tool["version"]) == (
+        "onnx-make-wheel-sbom",
+        "1.25.0.dev20261213",
+    )
+    assert bom["compositions"][0]["aggregate"] == "incomplete"
     assert bom["serialNumber"] == make_wheel_sbom.make_wheel_sbom(wheel)["serialNumber"]
 
 
