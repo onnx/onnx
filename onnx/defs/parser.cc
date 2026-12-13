@@ -665,7 +665,8 @@ Common::Status OnnxParser::PackSubByteInt32Data(TensorProto& tensorProto) {
       return Common::Status::OK();
   }
   const int elements_per_entry = 8 / bit_width;
-  const int32_t mask = (1 << bit_width) - 1;
+  const uint32_t bit_width_unsigned = static_cast<uint32_t>(bit_width);
+  const uint32_t mask = (uint32_t{1} << bit_width_unsigned) - uint32_t{1};
   std::vector<int32_t> packed;
   packed.reserve((tensorProto.int32_data_size() + elements_per_entry - 1) / elements_per_entry);
   for (int i = 0; i < tensorProto.int32_data_size(); ++i) {
@@ -684,7 +685,10 @@ Common::Status OnnxParser::PackSubByteInt32Data(TensorProto& tensorProto) {
     if (i % elements_per_entry == 0) {
       packed.push_back(0);
     }
-    packed.back() |= (value & mask) << ((i % elements_per_entry) * bit_width);
+    const uint32_t shift = static_cast<uint32_t>((i % elements_per_entry) * bit_width);
+    const uint32_t value_bits = static_cast<uint32_t>(value) & mask;
+    const uint32_t packed_bits = static_cast<uint32_t>(packed.back()) | (value_bits << shift);
+    packed.back() = static_cast<int32_t>(packed_bits);
   }
   tensorProto.mutable_int32_data()->Assign(packed.begin(), packed.end());
   return Common::Status::OK();
