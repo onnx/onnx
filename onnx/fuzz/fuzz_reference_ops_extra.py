@@ -429,9 +429,7 @@ def _linear_classifier(fdp):
 
 def _branch(fdp, name: str, shape):
     """A subgraph with no inputs that returns a constant tensor."""
-    value = helper.make_tensor(
-        "v", TensorProto.FLOAT, shape, _floats(fdp, shape).ravel().tolist()
-    )
+    value = helper.make_tensor("v", TensorProto.FLOAT, shape, _floats(fdp, shape))
     node = helper.make_node("Constant", [], ["out"], value=value)
     out = helper.make_tensor_value_info("out", TensorProto.FLOAT, shape)
     return helper.make_graph([node], name, [], [out])
@@ -584,14 +582,12 @@ def _constant(fdp):
     elif kind == "value":
         shape = [_int(fdp, 1, 3) for _ in range(_int(fdp, 0, 2))]
         array = _floats(fdp, shape)
-        value = helper.make_tensor(
-            "t", TensorProto.FLOAT, shape, array.ravel().tolist()
-        )
+        value = helper.make_tensor("t", TensorProto.FLOAT, shape, array)
     else:
         size = _int(fdp, 1, 4)
         count = _int(fdp, 0, size)
         values = helper.make_tensor(
-            "v", TensorProto.FLOAT, [count], _floats(fdp, [count]).tolist()
+            "v", TensorProto.FLOAT, [count], _floats(fdp, [count])
         )
         indices = helper.make_tensor(
             "i", TensorProto.INT64, [count], list(range(count))
