@@ -299,11 +299,12 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph, [make_tensor_value_info("y", TensorProto.FLOAT, (30, 4, 5))]
         )
 
-    @pytest.mark.parametrize("version", all_versions_for("Transpose"))
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Transpose"][1]))
     def test_transpose(self, version) -> None:
-        graph = self._make_graph(
-            [("X", TensorProto.FLOAT, (2, 3, 4))],
+        graph = make_graph(
             [make_node("Transpose", ["X"], ["Y"], perm=[1, 0, 2])],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
             [],
         )
         self._assert_inferred(
@@ -312,34 +313,24 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    @pytest.mark.parametrize("version", all_versions_for("Transpose"))
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Transpose"][1]))
     def test_transpose_perm_too_short_rejected(self, version) -> None:
         # rank-3 input, perm lists only 2 axes -> invalid (must be a
         # permutation of [0, 3) with exactly 3 entries).
-        graph = self._make_graph(
-            [("X", TensorProto.FLOAT, (2, 3, 4))],
+        graph = make_graph(
             [make_node("Transpose", ["X"], ["Y"], perm=[1, 0])],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
             [],
         )
-        with pytest.raises(onnx.shape_inference.InferenceError):
+        with pytest.raises(
+            onnx.shape_inference.InferenceError,
+            match="2 entries but the input tensor has rank 3",
+        ):
             self._inferred(
                 graph,
                 opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
             )
-
-    @pytest.mark.parametrize("version", all_versions_for("Transpose"))
-    def test_transpose_perm_correct_length_still_ok(self, version) -> None:
-        # Guard against over-rejection: a valid full-length perm still infers.
-        graph = self._make_graph(
-            [("X", TensorProto.FLOAT, (2, 3, 4))],
-            [make_node("Transpose", ["X"], ["Y"], perm=[1, 0, 2])],
-            [],
-        )
-        self._assert_inferred(
-            graph,
-            [make_tensor_value_info("Y", TensorProto.FLOAT, (3, 2, 4))],
-            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
-        )
 
     @pytest.mark.parametrize("version", all_versions_for("Transpose"))
     def test_transpose_preexisting(self, version) -> None:
