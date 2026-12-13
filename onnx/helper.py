@@ -78,6 +78,9 @@ VERSION_TABLE: VersionTableType = [
     ("1.21.0", 13, 26, 5, 1),
     ("1.22.0", 13, 27, 5, 1),
     ("1.23.0", 14, 28, 5, 1),
+    ("1.23.1", 14, 28, 5, 1),
+    ("1.23.2", 14, 28, 5, 1),
+    ("1.24.0", 14, 29, 5, 1),
 ]
 
 VersionMapType = dict[tuple[str, int], int]
@@ -235,7 +238,8 @@ def make_graph(
     graph.name = name
     graph.input.extend(inputs)
     graph.output.extend(outputs)
-    graph.initializer.extend(initializer)
+    for tensor in initializer:
+        graph.initializer.add().CopyFrom(tensor)
     graph.sparse_initializer.extend(sparse_initializer)
     graph.value_info.extend(value_info)
     if doc_string:

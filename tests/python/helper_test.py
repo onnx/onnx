@@ -8,6 +8,7 @@ import math
 import random
 import warnings
 from typing import Any
+from unittest import mock
 
 import ml_dtypes
 import numpy as np
@@ -380,6 +381,19 @@ class TestHelperNodeFunctions:
         assert graph.doc_string == ""
         assert graph.value_info[0] == value_info[0]
 
+    def test_graph_copies_initializers_individually(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = mock.MagicMock(spec=GraphProto())
+        monkeypatch.setattr(helper, "GraphProto", lambda: graph)
+        tensor = helper.make_tensor("weight", TensorProto.FLOAT, [1], [1.0])
+
+        result = helper.make_graph([], "test", [], [], initializer=[tensor])
+
+        assert result is graph
+        graph.initializer.extend.assert_not_called()
+        graph.initializer.add.return_value.CopyFrom.assert_called_once_with(tensor)
+
     def test_graph_docstring(self) -> None:
         graph = helper.make_graph([], "my graph", [], [], None, "my docs")
         assert graph.name == "my graph"
@@ -455,6 +469,9 @@ class TestHelperNodeFunctions:
         test([("", 24)], 12)
         test([("", 25)], 13)
         test([("", 26)], 13)
+        test([("", 27)], 13)
+        test([("", 28)], 14)
+        test([("", 29)], 14)
         # standard opset can be referred to using empty-string or "ai.onnx"
         test([("ai.onnx", 9)], 4)
         test([("ai.onnx.ml", 2)], 6)
