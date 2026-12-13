@@ -37,6 +37,12 @@ Reports describing expected behavior, unrealistic preconditions, or issues outsi
 
 Out-of-cycle releases are triggered for confirmed Critical/High vulnerabilities or active exploitation.
 
+## Supported Versions
+
+Security fixes are developed on `main` and ship in the next ONNX release. Only the latest release is supported; older releases do not receive backported security fixes.
+
+GitHub Security Advisories and CVEs are published only for vulnerabilities that affect the latest release when the report is triaged. A report is closed without an advisory or CVE if the issue is already fixed in a published release, or if it affects only code that no longer ships (for example, a removed module). Before reporting, please check that the issue reproduces with the latest release and on `main`.
+
 ## Security announcements
 
 Security advisories are published via GitHub Security Advisories. Users depending on ONNX will be notified automatically via GitHub's dependency graph.

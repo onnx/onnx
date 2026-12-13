@@ -32,6 +32,18 @@ gh api /repos/onnx/onnx/security-advisories --paginate \
   --jq '.[] | select(.state=="triage") | [.created_at, .ghsa_id, .summary] | @tsv' | sort -r | head -5
 ```
 
+## Check fix status first
+
+Before running the discoverability test, check whether the report still applies, using fresh refs rather than a stale local checkout:
+
+```bash
+git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/rel-*:refs/remotes/origin/rel-*' --tags
+```
+
+1. Confirm that the issue reproduces with the latest release (the newest `v*` tag, or the latest PyPI wheel). If it does not, because the bug is already fixed in a published release or the code no longer ships, close the report without an advisory or CVE, citing the Supported Versions section of SECURITY.md.
+2. Check `origin/main` and any open `origin/rel-*` branch for an existing fix, for example with `git log -S'<pattern>' origin/main`. If a fix has already merged, name the PR and the release that will ship it.
+3. Check existing advisories for the same root cause, and dispose of duplicates against the earliest accepted one.
+
 ## Discoverability test (blind agent)
 
 The bar: **can a reasonably skilled person find this in a few minutes given a high-level
@@ -71,5 +83,3 @@ Per advisory, produce a one-row verdict: **GHSA · reporter's severity · found?
 Then a recommended disposition: *downgrade to public issue* (easily discovered) or *retain
 private* (specific instance is non-trivial to find). Cite the SECURITY.md clause for each
 call.
-
-Optionally check whether the bug is already fixed on the current branch before disposing.
