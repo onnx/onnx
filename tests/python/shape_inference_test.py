@@ -2157,6 +2157,26 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize(
+        ("op", "version"), [("CumSum", 11), ("CumSum", 14), ("CumProd", 26)]
+    )
+    def test_cumulative_external_axis_preserves_shape(self, op, version) -> None:
+        axis = TensorProto(
+            data_type=TensorProto.INT64, data_location=TensorProto.EXTERNAL
+        )
+        axis.external_data.add(key="location", value="axis.bin")
+        input_type = helper.make_tensor_type_proto(TensorProto.FLOAT, (2, 3))
+        outputs = onnx.shape_inference.infer_node_outputs(
+            defs.get_schema(op, version),
+            make_node(op, ["x", "axis"], ["z"]),
+            {
+                "x": input_type,
+                "axis": helper.make_tensor_type_proto(TensorProto.INT64, ()),
+            },
+            input_data={"axis": axis},
+        )
+        assert outputs["z"] == input_type
+
     @pytest.mark.parametrize("version", all_versions_for("ScatterND"))
     def test_scatternd_noshape(self, version) -> None:
         # The shape of 'x_reshaped' cannot be inferred, since it is the output of a dynamic reshape.

@@ -551,28 +551,21 @@ void CumulativeOpShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
     return;
   }
   const TensorProto* axis_tensor = ctx.getInputData(1);
-  if (axis_tensor == nullptr) {
-    return; // axis is not a constant
+  if (axis_tensor == nullptr || axis_tensor->data_location() == TensorProto::EXTERNAL) {
+    return;
   }
-  std::vector<int64_t> axis_values;
-  if (axis_tensor->data_type() == TensorProto::INT64) {
-    axis_values = ParseData<int64_t>(axis_tensor);
-  } else if (axis_tensor->data_type() == TensorProto::INT32) {
-    const auto values = ParseData<int32_t>(axis_tensor);
-    axis_values.assign(values.begin(), values.end());
-  } else {
-    return; // the type constraint reports other types
+  if (axis_tensor->data_type() != TensorProto::INT32 && axis_tensor->data_type() != TensorProto::INT64) {
+    return;
   }
-  // Only the value is checked here. Whether a one-element 1-D axis is accepted
-  // is a separate question (see #8796).
-  if (axis_values.size() != 1) {
+  const auto& dims = axis_tensor->dims();
+  if (std::any_of(dims.begin(), dims.end(), [](int64_t dim) { return dim != 1; })) {
     return;
   }
   const int64_t rank = getInputShape(ctx, 0).dim_size();
   if (rank == 0) {
     return;
   }
-  const int64_t axis = axis_values[0];
+  const int64_t axis = GetScalarValueFromTensor<int64_t>(axis_tensor);
   if (axis < -rank || axis >= rank) {
     fail_shape_inference("axis ", axis, " is outside [-", rank, ", ", rank - 1, "] for the input tensor.");
   }

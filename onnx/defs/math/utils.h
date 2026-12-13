@@ -58,8 +58,6 @@ T GetScalarValueFromTensor(const ONNX_NAMESPACE::TensorProto* t) {
 
 void MatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, int input1Idx, int input2Idx);
 
-// Shape inference shared by CumSum and CumProd in every opset: the output has the type and shape
-// of the first input, and a constant `axis` holding a single value must lie in [-rank, rank-1].
 void CumulativeOpShapeInference(ONNX_NAMESPACE::InferenceContext& ctx);
 
 void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx);
