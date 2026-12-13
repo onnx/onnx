@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import tarfile
+import tempfile
 from collections import deque
 from typing import TYPE_CHECKING
 
@@ -113,19 +114,24 @@ class Extractor:
         # a node in a model graph may refer a function.
         # a function contains nodes, some of which may in turn refer a function.
         # we need to find functions referred by graph nodes and
-        # by nodes used to define functions.
+        # by nodes used to define functions, including their subgraphs.
         function_map: dict[tuple[str, str], FunctionProto] = {}
         for function in self.model.functions:
             function_map[(function.name, function.domain)] = function
         referred_local_functions: list[FunctionProto] = []
         queue = deque(nodes)
-        while queue:
+        while queue and function_map:
             node = queue.popleft()
             # check if the node is a function op
             if (node.op_type, node.domain) in function_map:
                 function = function_map.pop((node.op_type, node.domain))
                 referred_local_functions.append(function)
                 queue.extend(function.node)
+            for attribute in node.attribute:
+                if attribute.HasField("g"):
+                    queue.extend(attribute.g.node)
+                for graph in attribute.graphs:
+                    queue.extend(graph.node)
         # needs to be topologically sorted
         return referred_local_functions
 
@@ -212,6 +218,7 @@ def extract_model(
     Arguments:
         input_path (str | os.PathLike): The path to original ONNX model.
         output_path (str | os.PathLike): The path to save the extracted ONNX model.
+            It must not refer to the same file as `input_path`.
         input_names (list of string): The names of the input tensors that to be extracted.
         output_names (list of string): The names of the output tensors that to be extracted.
         check_model (bool): Whether to run model checker on the original model and the extracted model.
@@ -221,6 +228,11 @@ def extract_model(
         raise ValueError(f"Invalid input model path: {input_path}")
     if not output_path:
         raise ValueError("Output model path shall not be empty!")
+    if os.path.exists(output_path) and os.path.samefile(input_path, output_path):
+        raise ValueError(
+            "Output model path shall not refer to the input model: "
+            f"{output_path}. Write the extracted model to a different path."
+        )
     if not input_names:
         raise ValueError("Input tensor names shall not be empty!")
     if not output_names:
@@ -235,8 +247,22 @@ def extract_model(
         onnx.checker.check_model(input_path)
 
     if infer_shapes and os.path.getsize(input_path) > onnx.checker.MAXIMUM_PROTOBUF:
-        onnx.shape_inference.infer_shapes_path(input_path, output_path)
-        model = onnx.load(output_path)
+        # Write the inferred model to a temporary file, not to output_path, so
+        # output_path is only written once extraction has succeeded. The file
+        # goes next to the output, which must be writable anyway. Its external
+        # data still lives next to input_path, so resolve it from there.
+        fd, inferred_path = tempfile.mkstemp(
+            suffix=".onnx",
+            prefix=".extract_model_",
+            dir=os.path.dirname(os.path.abspath(output_path)),
+        )
+        os.close(fd)
+        try:
+            onnx.shape_inference.infer_shapes_path(input_path, inferred_path)
+            model = onnx.load(inferred_path, load_external_data=False)
+        finally:
+            os.remove(inferred_path)
+        onnx.load_external_data_for_model(model, os.path.dirname(input_path))
     elif infer_shapes:
         model = onnx.load(input_path, load_external_data=False)
         model = onnx.shape_inference.infer_shapes(model)

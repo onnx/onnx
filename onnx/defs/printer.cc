@@ -9,7 +9,11 @@
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -27,6 +31,18 @@ std::vector<Widened> ParseRawIntData(const TensorProto& tensor) {
   return std::vector<Widened>(elements.begin(), elements.end());
 }
 
+// Apple's libc++ only provides floating-point to_chars from macOS 13.3 and
+// iOS 16.3.
+#if defined(__APPLE__) &&                                        \
+    ((defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) &&  \
+      __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130300) || \
+     (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && \
+      __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 160300))
+constexpr bool kHasFloatingPointToChars = false;
+#else
+constexpr bool kHasFloatingPointToChars = true;
+#endif
+
 // Format numbers with std::to_chars: locale-independent and, for floating
 // point, the shortest form that round-trips through the parser.
 template <typename T>
@@ -39,23 +55,44 @@ void PrintNumber(std::ostream& os, T value) {
       return;
     }
   }
-  std::array<char, 32> buf{};
-  const auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value);
-  os.write(buf.data(), res.ptr - buf.data());
+  if constexpr (std::is_floating_point_v<T> && !kHasFloatingPointToChars) {
+    // Fall back to a classic-locale stream with enough digits to round-trip.
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(std::numeric_limits<T>::max_digits10) << value;
+    os << stream.str();
+  } else {
+    std::array<char, 32> buf{};
+    const auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    os.write(buf.data(), res.ptr - buf.data());
+  }
 }
 
-bool IsValidIdentifier(const std::string& str) {
+bool IsValidIdentifier(std::string_view str) {
   // Check if str is a valid identifier
-  const char* next_ = str.c_str();
-  const char* end_ = next_ + str.size();
-  if (next_ == end_)
+  if (str.empty())
     return false; // empty string is not a valid identifier
-  if (!IsAlpha(*next_) && (*next_ != '_'))
+  if (!IsAlpha(str.front()) && str.front() != '_')
     return false; // first character must be a letter or '_'
-  ++next_;
-  while ((next_ < end_) && (IsAlnum(*next_) || (*next_ == '_')))
-    ++next_;
-  return next_ == end_;
+  str.remove_prefix(1);
+  for (char ch : str) {
+    if (!IsAlnum(ch) && ch != '_')
+      return false;
+  }
+  return true;
+}
+
+bool IsValidDotIdentifier(std::string_view str) {
+  if (str.empty())
+    return false;
+  while (true) {
+    const auto dot = str.find('.');
+    if (!IsValidIdentifier(str.substr(0, dot)))
+      return false;
+    if (dot == std::string_view::npos)
+      return true;
+    str.remove_prefix(dot + 1);
+  }
 }
 
 class ProtoPrinter {
@@ -115,8 +152,15 @@ class ProtoPrinter {
   }
 
  private:
-  void printId(const std::string& str) {
+  void printId(std::string_view str) {
     if (IsValidIdentifier(str))
+      output_ << str;
+    else
+      printQuoted(str);
+  }
+
+  void printDotId(std::string_view str) {
+    if (IsValidDotIdentifier(str))
       output_ << str;
     else
       printQuoted(str);
@@ -131,14 +175,13 @@ class ProtoPrinter {
     }
   }
 
-  void printQuoted(const std::string& str) {
-    output_ << "\"";
-    for (char ch : str) {
-      if ((ch == '\\') || (ch == '"'))
-        output_ << '\\';
-      output_ << ch;
+  void printQuoted(std::string_view str) {
+    output_ << '"';
+    for (auto pos = str.find_first_of("\\\""); pos != std::string_view::npos; pos = str.find_first_of("\\\"")) {
+      output_ << str.substr(0, pos) << '\\' << str[pos];
+      str.remove_prefix(pos + 1);
     }
-    output_ << "\"";
+    output_ << str << '"';
   }
 
   template <typename T>
@@ -258,10 +301,11 @@ void ProtoPrinter::print(const TypeProto_Opaque& opaqueType) {
   output_ << "opaque(";
   const bool has_domain = opaqueType.has_domain() && !opaqueType.domain().empty();
   if (has_domain) {
-    output_ << opaqueType.domain() << ",";
+    printDotId(opaqueType.domain());
+    output_ << ",";
   }
   if (opaqueType.has_name() && !opaqueType.name().empty()) {
-    output_ << opaqueType.name();
+    printDotId(opaqueType.name());
   }
   output_ << ")";
 }
@@ -402,15 +446,57 @@ void ProtoPrinter::print(const ValueInfoList& vilist) {
   printSet("(", ", ", ")", vilist);
 }
 
+AttributeProto_AttributeType InferAttributeType(const AttributeProto& attr) {
+  if (attr.type() != AttributeProto_AttributeType_UNDEFINED) {
+    return attr.type();
+  }
+  if (attr.has_f())
+    return AttributeProto_AttributeType_FLOAT;
+  if (attr.has_i())
+    return AttributeProto_AttributeType_INT;
+  if (attr.has_s())
+    return AttributeProto_AttributeType_STRING;
+  if (attr.has_t())
+    return AttributeProto_AttributeType_TENSOR;
+  if (attr.has_g())
+    return AttributeProto_AttributeType_GRAPH;
+  if (attr.has_tp())
+    return AttributeProto_AttributeType_TYPE_PROTO;
+  if (attr.has_sparse_tensor())
+    return AttributeProto_AttributeType_SPARSE_TENSOR;
+  if (attr.floats_size() > 0)
+    return AttributeProto_AttributeType_FLOATS;
+  if (attr.ints_size() > 0)
+    return AttributeProto_AttributeType_INTS;
+  if (attr.strings_size() > 0)
+    return AttributeProto_AttributeType_STRINGS;
+  if (attr.tensors_size() > 0)
+    return AttributeProto_AttributeType_TENSORS;
+  if (attr.graphs_size() > 0)
+    return AttributeProto_AttributeType_GRAPHS;
+  if (attr.sparse_tensors_size() > 0)
+    return AttributeProto_AttributeType_SPARSE_TENSORS;
+  if (attr.type_protos_size() > 0)
+    return AttributeProto_AttributeType_TYPE_PROTOS;
+  return AttributeProto_AttributeType_UNDEFINED;
+}
+
 void ProtoPrinter::print(const AttributeProto& attr) {
+  const auto attr_type = InferAttributeType(attr);
   // Special case of attr-ref:
   if (attr.has_ref_attr_name()) {
-    output_ << attr.name() << ": " << AttributeTypeNameMap::ToString(attr.type()) << " = @" << attr.ref_attr_name();
+    printId(attr.name());
+    if (attr_type != AttributeProto_AttributeType_UNDEFINED) {
+      output_ << ": " << AttributeTypeNameMap::ToString(attr_type);
+    }
+    output_ << " = @";
+    printId(attr.ref_attr_name());
     return;
   }
   // General case:
-  output_ << attr.name() << ": " << AttributeTypeNameMap::ToString(attr.type()) << " = ";
-  switch (attr.type()) {
+  printId(attr.name());
+  output_ << ": " << AttributeTypeNameMap::ToString(attr_type) << " = ";
+  switch (attr_type) {
     case AttributeProto_AttributeType_INT:
       print(attr.i());
       break;
@@ -476,11 +562,15 @@ void ProtoPrinter::print(const NodeProto& node) {
   }
   printIdSet("", ", ", "", node.output());
   output_ << " = ";
-  if (!node.domain().empty())
-    output_ << node.domain() << ".";
-  output_ << node.op_type();
-  if (!node.overload().empty())
-    output_ << ":" << node.overload();
+  if (!node.domain().empty()) {
+    printDotId(node.domain());
+    output_ << ".";
+  }
+  printId(node.op_type());
+  if (!node.overload().empty()) {
+    output_ << ":";
+    printId(node.overload());
+  }
   bool has_subgraph = false;
   for (const auto& attr : node.attribute())
     if (attr.has_g() || (attr.graphs_size() > 0))
@@ -576,7 +666,7 @@ void ProtoPrinter::print(const FunctionProto& fn) {
   printId(fn.name());
   output_ << " ";
   if (fn.attribute_size() > 0)
-    printSet("<", ",", ">", fn.attribute());
+    printIdSet("<", ",", ">", fn.attribute());
   printIdSet("(", ", ", ")", fn.input());
   output_ << " => ";
   printIdSet("(", ", ", ")", fn.output());

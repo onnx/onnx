@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "onnx/defs/schema.h"
@@ -14,6 +15,15 @@
 #include "onnx/onnx_pb.h"
 
 namespace ONNX_NAMESPACE::defs::math::utils {
+
+inline constexpr double kPi = 3.14159265358979323846;
+inline constexpr double kTau = 2.0 * kPi;
+
+// Returns ONNX text for a scalar float Constant node. The value is written with enough digits to
+// round-trip a double, so the parser rounds it to float exactly once.
+std::string FloatConstantNode(std::string_view name, double value);
+
+std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name);
 
 std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_types);
 
@@ -50,6 +60,6 @@ void MatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, int input1Idx, 
 
 void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx);
 
-int64_t MathOpTwoIntegers(const std::string& op_type, int64_t a, int64_t b);
+int64_t MathOpTwoIntegers(std::string_view op_type, int64_t a, int64_t b);
 
 } // namespace ONNX_NAMESPACE::defs::math::utils
