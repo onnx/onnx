@@ -42,15 +42,14 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
 
 ## Upload release candidate to PyPI
 
-* Go to "Actions" -> select ["Create Releases"](https://github.com/onnx/onnx/actions/workflows/create_release.yml) -> "Run workflow" on `rel-X.Y.Z`. Set `build_mode=release` and `publish_pypi_release=yes`; leave all other publish inputs at `no`.
+Confirm that `VERSION_NUMBER` on `rel-X.Y.Z` is the candidate you intend to publish (for example, `1.24.0rc1`).
+In **Actions**, open [Create Releases](https://github.com/onnx/onnx/actions/workflows/create_release.yml), choose **Run workflow**, and select `rel-X.Y.Z`. Use these settings to publish the candidate to PyPI:
 
-![Release candidate publishing configuration example](docsgen/source/_static/release-candidate-config.png)
-
-RC-Candidates
-
-* Published to https://pypi.org/ (starting with onnx 1.19.2 before it was test.pypi.org)
-* Build-mode: `release` (the default `preview` mode builds `onnx-weekly` instead).
-* TestPyPI is optional: use `publish_testpypi_release=yes` instead of `publish_pypi_release=yes` for a rehearsal on TestPyPI.
+| Workflow input | Value |
+|---|---|
+| Publish to pypi-weekly | `no` |
+| Caution: Publish to pypi-release | `yes` |
+| Specify the build mode (release or preview) | `release` |
 
 * This button triggers the build of the different OS
 
@@ -119,14 +118,12 @@ Validation steps must be completed before this point. This is the point of no re
 
 ## Upload to Official PyPI
 
-* Run "Create Releases" on `rel-X.Y.Z` with `build_mode=release` and `publish_pypi_release=yes`; leave all other publish inputs at `no`. Confirm `VERSION_NUMBER` is `X.Y.Z` without an RC suffix.
-
-<img width="548" height="749" alt="RunWorkflow_Final" src="https://github.com/user-attachments/assets/d836d0b8-b033-4317-aa21-2aeed3c74d05" />
+Confirm that `VERSION_NUMBER` on the release branch is the final version `X.Y.Z`. Run **Create Releases** on that branch with the [same PyPI settings as the release candidate](#upload-release-candidate-to-pypi).
 
 ### NOTES:
 
 * Once the packages are uploaded to PyPI, **you cannot overwrite it on the same PyPI instance**.
-  * Complete partner validation against the PyPI RC before the final release. If a TestPyPI rehearsal is used, validate it before the corresponding PyPI upload as well.
+  * Validate packages using weekly `onnx-weekly` builds and release candidates (`rc1`, `rc2`, etc.) before uploading the final release.
 * Publishing uses GitHub Actions, protected deployment environments, and PyPI Trusted Publishing. Release managers do not enter PyPI passwords or API tokens into the workflow. The Architecture & Infra SIG administers the deployment environments and PyPI project access.
 
 ## After PyPI Release
