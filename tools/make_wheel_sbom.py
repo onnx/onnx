@@ -182,10 +182,17 @@ def make_wheel_sbom(
             if component.get("scope") != "excluded" or component["name"] in build_tools
         ]
 
-    runtime = [
-        _runtime_dependency(requirement)
-        for requirement in metadata.get_all("Requires-Dist", [])
-    ]
+    runtime = []
+    used_refs = {component["bom-ref"] for component in components} | {root_ref}
+    for requirement in metadata.get_all("Requires-Dist", []):
+        component = _runtime_dependency(requirement)
+        base_ref = component["bom-ref"]
+        suffix = 1
+        while component["bom-ref"] in used_refs:
+            component["bom-ref"] = f"{base_ref}#requirement-{suffix}"
+            suffix += 1
+        used_refs.add(component["bom-ref"])
+        runtime.append(component)
     bom["components"] = components + runtime
 
     refs = {component["bom-ref"] for component in bom["components"]} | {root_ref}
