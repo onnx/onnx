@@ -11,6 +11,8 @@ it is identical for every platform. This script writes a sidecar SBOM,
   and compatibility tags;
 * the runtime dependencies declared in the wheel's ``Requires-Dist`` metadata,
   as external components with their accepted version ranges;
+* the shared libraries a wheel repair tool copied into the wheel, such as the
+  C++ runtime DLL that delvewheel bundles on Windows;
 * only the build tools that were actually used for this wheel (``--build-tool``);
 * links to the source commit and the CI run when run in GitHub Actions.
 """
@@ -22,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -46,6 +49,13 @@ _LOWER_BOUNDS = {">", ">="}
 _UPPER_BOUNDS = {"<", "<="}
 _SUPPLIER = {"name": "ONNX Project", "url": ["https://onnx.ai/"]}
 _AUTHORS = [{"name": "ONNX Project Contributors"}]
+# Where wheel repair tools put the shared libraries they copy in: auditwheel
+# and delvewheel use "<package>.libs/", delocate uses "<package>/.dylibs/".
+_GRAFTED_LIBRARY = re.compile(r"^[^/]+\.libs/[^/]+$|^[^/]+/\.dylibs/[^/]+$")
+# auditwheel and delvewheel add a content hash to the file name.
+_MANGLED_SUFFIX = re.compile(r"-[0-9a-f]{8,32}(?=\.)")
+_VS_FIXEDFILEINFO_SIGNATURE = b"\xbd\x04\xef\xfe"
+_COMPANY_NAME_KEY = "CompanyName\0".encode("utf-16-le")
 
 
 def _normalize_pypi_name(name: str) -> str:
@@ -149,6 +159,47 @@ def _github_references() -> list[dict[str, str]]:
     return references
 
 
+def _pe_version_info(data: bytes) -> tuple[str | None, str | None]:
+    """Return the file version and company name recorded in a Windows DLL."""
+    version = None
+    offset = data.find(_VS_FIXEDFILEINFO_SIGNATURE)
+    if offset >= 0 and offset + 16 <= len(data):
+        _, _, high, low = struct.unpack_from("<4I", data, offset)
+        version = f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
+
+    company = None
+    offset = data.find(_COMPANY_NAME_KEY)
+    if offset >= 0:
+        start = offset + len(_COMPANY_NAME_KEY)
+        while data[start : start + 2] == b"\0\0":  # alignment padding
+            start += 2
+        end = start
+        while end + 1 < len(data) and data[end : end + 2] != b"\0\0":
+            end += 2
+        company = data[start:end].decode("utf-16-le", errors="replace") or None
+    return version, company
+
+
+def _grafted_library(path: str, data: bytes) -> dict[str, Any]:
+    file_name = path.rsplit("/", 1)[1]
+    component: dict[str, Any] = {
+        "type": "library",
+        "bom-ref": f"wheel-file:{path}",
+        "name": _MANGLED_SUFFIX.sub("", file_name, count=1),
+        "description": "Shared library copied into the wheel by the repair tool",
+        "scope": "required",
+        "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(data).hexdigest()}],
+        "properties": [{"name": "onnx:wheel:path", "value": path}],
+    }
+    if file_name.lower().endswith(".dll"):
+        version, company = _pe_version_info(data)
+        if version:
+            component["version"] = version
+        if company:
+            component["supplier"] = {"name": company}
+    return component
+
+
 def make_wheel_sbom(
     wheel: Path, build_tools: list[str] | None = None
 ) -> dict[str, Any]:
@@ -170,6 +221,11 @@ def make_wheel_sbom(
         bom: dict[str, Any] = json.loads(
             archive.read(f"{dist_info}/sboms/sbom.cdx.json")
         )
+        grafted = [
+            _grafted_library(path, archive.read(path))
+            for path in archive.namelist()
+            if _GRAFTED_LIBRARY.match(path)
+        ]
 
     sha256 = hashlib.sha256(wheel.read_bytes()).hexdigest()
     name = metadata["Name"]
@@ -241,7 +297,7 @@ def make_wheel_sbom(
         ]
 
     runtime = []
-    used_refs = {component["bom-ref"] for component in components} | {root_ref}
+    used_refs = {c["bom-ref"] for c in components + grafted} | {root_ref}
     for requirement in metadata.get_all("Requires-Dist", []):
         component = _runtime_dependency(requirement)
         base_ref = component["bom-ref"]
@@ -251,7 +307,8 @@ def make_wheel_sbom(
             suffix += 1
         used_refs.add(component["bom-ref"])
         runtime.append(component)
-    bom["components"] = components + runtime
+    added = grafted + runtime
+    bom["components"] = components + added
 
     refs = {component["bom-ref"] for component in bom["components"]} | {root_ref}
     dependencies = [
@@ -263,19 +320,20 @@ def make_wheel_sbom(
         if dependency["ref"] == root_ref:
             dependency["dependsOn"] = [
                 *dependency.get("dependsOn", []),
-                *(component["bom-ref"] for component in runtime),
+                *(component["bom-ref"] for component in added),
             ]
             break
     else:
         dependencies.insert(
             0,
-            {"ref": root_ref, "dependsOn": [c["bom-ref"] for c in runtime]},
+            {"ref": root_ref, "dependsOn": [c["bom-ref"] for c in added]},
         )
-    dependencies.extend({"ref": component["bom-ref"]} for component in runtime)
+    dependencies.extend({"ref": component["bom-ref"]} for component in added)
     bom["dependencies"] = dependencies
-    # The bundled components and runtime requirements are listed in full, but
-    # system libraries the extension links against (such as the C++ runtime)
-    # are not, so the inventory is declared incomplete.
+    # Bundled components, libraries copied in by the repair tool and runtime
+    # requirements are listed, but libraries provided by the operating system
+    # or the Python installation (such as the C runtime) are not, so the
+    # inventory is declared incomplete.
     bom["compositions"] = [
         {
             "aggregate": "incomplete",

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import struct
 import sys
 from pathlib import Path
 from zipfile import ZipFile
@@ -47,7 +48,11 @@ Tag: cp312-abi3-manylinux_2_28_x86_64
 """
 
 
-def _write_wheel(directory: Path, metadata: str = METADATA) -> Path:
+def _write_wheel(
+    directory: Path,
+    metadata: str = METADATA,
+    extra_files: dict[str, bytes] | None = None,
+) -> Path:
     embedded = json.loads((ROOT / "sbom.cdx.json").read_text(encoding="utf-8"))
     embedded["metadata"]["component"].update(
         {
@@ -62,6 +67,8 @@ def _write_wheel(directory: Path, metadata: str = METADATA) -> Path:
         archive.writestr(f"{dist_info}/METADATA", metadata)
         archive.writestr(f"{dist_info}/WHEEL", WHEEL)
         archive.writestr(f"{dist_info}/sboms/sbom.cdx.json", json.dumps(embedded))
+        for name, data in (extra_files or {}).items():
+            archive.writestr(name, data)
     return path
 
 
@@ -157,6 +164,52 @@ def test_repeated_requirement_gets_unique_references(tmp_path: Path) -> None:
     assert len(refs) == len(set(refs))
     root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
     assert {c["bom-ref"] for c in numpy} <= set(root["dependsOn"])
+
+
+def _fake_dll(version: tuple[int, int, int, int], company: str) -> bytes:
+    """Bytes carrying the version resource fields that DLLs record."""
+    fixed_file_info = struct.pack(
+        "<4I",
+        0xFEEF04BD,
+        0x00010000,
+        (version[0] << 16) | version[1],
+        (version[2] << 16) | version[3],
+    )
+    company_name = "CompanyName\0".encode("utf-16-le") + b"\0\0"
+    company_name += (company + "\0").encode("utf-16-le")
+    return b"MZ" + b"\0" * 62 + fixed_file_info + b"\0" * 8 + company_name
+
+
+def test_lists_libraries_copied_in_by_the_repair_tool(tmp_path: Path) -> None:
+    dll = _fake_dll((14, 44, 35211, 0), "Microsoft Corporation")
+    so = b"\x7fELF fake shared object"
+    wheel = _write_wheel(
+        tmp_path,
+        extra_files={
+            "onnx_weekly.libs/msvcp140-400aa17deeaa4c051cb94131ca31aa1f.dll": dll,
+            "onnx_weekly.libs/libgomp-a34b3233.so.1.0.0": so,
+            "onnx/.dylibs/libomp.dylib": so,
+            "onnx/onnx_cpp2py_export.pyd": so,
+        },
+    )
+
+    bom = make_wheel_sbom.make_wheel_sbom(wheel)
+
+    copied = {
+        c["name"]: c
+        for c in bom["components"]
+        if c.get("description", "").startswith("Shared library copied")
+    }
+    assert set(copied) == {"msvcp140.dll", "libgomp.so.1.0.0", "libomp.dylib"}
+    msvcp = copied["msvcp140.dll"]
+    assert msvcp["version"] == "14.44.35211.0"
+    assert msvcp["supplier"] == {"name": "Microsoft Corporation"}
+    assert msvcp["hashes"] == [
+        {"alg": "SHA-256", "content": hashlib.sha256(dll).hexdigest()}
+    ]
+    assert "version" not in copied["libgomp.so.1.0.0"]
+    root = next(d for d in bom["dependencies"] if d["ref"] == "onnx")
+    assert {c["bom-ref"] for c in copied.values()} <= set(root["dependsOn"])
 
 
 def test_keeps_only_the_build_tools_used(wheel: Path) -> None:
