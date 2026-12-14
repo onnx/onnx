@@ -4,16 +4,130 @@
 
 #include "onnx/version_converter/convert.h"
 
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
+#include "onnx/checker.h"
 #include "onnx/common/ir_pb_converter.h"
 #include "onnx/shape_inference/implementation.h"
 
 namespace ONNX_NAMESPACE::version_conversion {
 
+namespace {
+
+struct CapturedTensorType {
+  int32_t elem_type = TensorProto_DataType_UNDEFINED;
+  bool has_sizes = false;
+  std::vector<Dimension> sizes;
+};
+
+struct CapturedTensorScope {
+  const CapturedTensorScope* parent = nullptr;
+  std::unordered_map<std::string, CapturedTensorType> values;
+
+  const CapturedTensorType* find(const std::string& name) const {
+    for (const auto* scope = this; scope != nullptr; scope = scope->parent) {
+      const auto value = scope->values.find(name);
+      if (value != scope->values.end()) {
+        return &value->second;
+      }
+    }
+    return nullptr;
+  }
+};
+
+// Runs before all version conversions, not only MVN: captured IR values may lack
+// the outer value's metadata even after model-level shape inference.
+void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const CapturedTensorScope* outer_scope) {
+  assertNonNull(graph);
+  CapturedTensorScope scope{outer_scope, {}};
+  for (const auto& initializer : graph->initializers()) {
+    scope.values[initializer.name()] = {
+        initializer.elem_type(), true, {initializer.sizes().begin(), initializer.sizes().end()}};
+  }
+  for (auto* input : graph->inputs()) {
+    scope.values[input->uniqueName()] = {input->elemType(), input->has_sizes(), input->sizes()};
+  }
+  for (auto* node : graph->nodes()) {
+    for (auto* output : node->outputs()) {
+      if (node->kind() == kCaptured && outer_scope != nullptr) {
+        const auto* source = outer_scope->find(output->uniqueName());
+        if (source != nullptr) {
+          if (output->elemType() == TensorProto_DataType_UNDEFINED) {
+            output->setElemType(source->elem_type);
+          }
+          if (!output->has_sizes() && source->has_sizes) {
+            output->setSizes(source->sizes);
+          }
+        }
+      }
+      scope.values[output->uniqueName()] = {output->elemType(), output->has_sizes(), output->sizes()};
+    }
+  }
+  for (auto* node : graph->nodes()) {
+    for (const auto& attr : node->attributeNames()) {
+      if (node->kindOf(attr) == AttributeKind::g) {
+        PropagateCapturedTensorTypes(node->g(attr), &scope);
+      } else if (node->kindOf(attr) == AttributeKind::gs) {
+        for (const auto& subgraph : node->gs(attr)) {
+          PropagateCapturedTensorTypes(subgraph, &scope);
+        }
+      }
+    }
+  }
+}
+
+// IR <= 3 requires every initializer to also be declared as a graph input.
+// Register newly introduced top-level initializers (e.g., from Reshape_4_5)
+// as typed graph inputs so legacy IR models remain valid after conversion.
+void RegisterNewInitializersAsInputsForLegacyIR(const ModelProto& mp_in, ModelProto& mp_out) {
+  if (!mp_out.has_ir_version() || mp_out.ir_version() > 3) {
+    return;
+  }
+  std::unordered_set<std::string> existing_inputs;
+  for (const auto& input : mp_out.graph().input()) {
+    existing_inputs.insert(input.name());
+  }
+  std::unordered_set<std::string> original_initializers;
+  for (const auto& init : mp_in.graph().initializer()) {
+    original_initializers.insert(init.name());
+  }
+  for (const auto& init : mp_out.graph().initializer()) {
+    if (original_initializers.count(init.name()) == 0 && existing_inputs.insert(init.name()).second) {
+      auto* input = mp_out.mutable_graph()->add_input();
+      input->set_name(init.name());
+      auto* tensor_type = input->mutable_type()->mutable_tensor_type();
+      tensor_type->set_elem_type(init.data_type());
+      auto* shape = tensor_type->mutable_shape();
+      for (int64_t dim : init.dims()) {
+        shape->add_dim()->set_dim_value(dim);
+      }
+    }
+  }
+}
+
+} // namespace
+
 ModelProto ConvertVersion(const ModelProto& mp_in, int target_version) {
+#ifndef ONNX_NO_EXCEPTIONS
+  bool input_valid = true;
+  try {
+    checker::check_model(
+        mp_in,
+        /*full_check=*/true,
+        /*skip_opset_compatibility_check=*/false,
+        /*check_custom_domain=*/false,
+        /*check_external_data_files=*/false);
+  } catch (const std::exception&) {
+    input_valid = false;
+  }
+#endif
+
   ModelProto inferred_model = mp_in;
   shape_inference::InferShapes(inferred_model);
 
@@ -27,7 +141,23 @@ ModelProto ConvertVersion(const ModelProto& mp_in, int target_version) {
   }
   OpSetID target_struct = OpSetID(target_version);
   DefaultVersionConverter v;
-  return v.convert_version(inferred_model, initial_struct, target_struct);
+  ModelProto mp_out = v.convert_version(inferred_model, initial_struct, target_struct);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  if (input_valid) {
+    try {
+      checker::check_model(
+          mp_out,
+          /*full_check=*/true,
+          /*skip_opset_compatibility_check=*/false,
+          /*check_custom_domain=*/false,
+          /*check_external_data_files=*/false);
+    } catch (const std::exception& e) {
+      fail_convert("Converted model failed validation for target opset ", target_version, ": ", e.what());
+    }
+  }
+#endif
+  return mp_out;
 }
 
 void DefaultVersionConverter::convert_graph(
@@ -116,7 +246,10 @@ void DefaultVersionConverter::convert_graph(
             std::cerr << "Applying adapter" << '\n';
           }
           // adapt should handle replacing node in graph
+          // An adapter may destroy the original node and return its replacement.
+          const auto metadata_props = cur_op->metadataProps();
           cur_op = op_adapter.adapt(g, cur_op);
+          cur_op->setMetadataProps(metadata_props);
           it = graph_node_list_iterator(cur_op, kNextDirection);
         }
         // Recursively convert any subgraph attributes
@@ -140,7 +273,11 @@ ModelProto DefaultVersionConverter::convert_version(
     const OpSetID& target_version) const {
   const std::string& initial_domain = initial_version.domain();
   const std::string& target_domain = target_version.domain();
-  assertDefaultDomain(initial_domain, target_domain);
+  ONNX_ASSERTM(
+      (initial_domain.empty() || initial_domain == "ai.onnx") && (target_domain.empty() || target_domain == "ai.onnx"),
+      "Warning: default onnx version converter can only convert "
+      " between default domain opset versions ('' or 'ai.onnx')\n")
+  ONNX_ASSERTM(initial_domain == target_domain, "initial_version and target_version must have the same domains")
 
   for (auto it = mp_in.opset_import().begin(); it != mp_in.opset_import().end(); ++it) {
     if (it->domain() == initial_version.domain()) {
@@ -151,12 +288,15 @@ ModelProto DefaultVersionConverter::convert_version(
 
   std::shared_ptr<Graph> g(ImportModelProto(mp_in));
 
+  // Imported capture placeholders lack the types inferred in their enclosing scope.
+  PropagateCapturedTensorTypes(g, nullptr);
   convert_graph(g, initial_version, target_version);
 
   // Export g as ModelProto
   debug("Finished conversion; returning model");
   ModelProto mp_out = PrepareOutput(mp_in);
   ExportModelProto(&mp_out, g);
+  RegisterNewInitializersAsInputsForLegacyIR(mp_in, mp_out);
   return mp_out;
 }
 

@@ -5,9 +5,13 @@
 #include "onnx/defs/math/utils.h"
 
 #include <algorithm>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -17,6 +21,14 @@
 #include "onnx/defs/type_builders.h"
 
 namespace ONNX_NAMESPACE::defs::math::utils {
+
+std::string FloatConstantNode(std::string_view name, double value) {
+  std::ostringstream text;
+  text.imbue(std::locale::classic());
+  text << std::setprecision(std::numeric_limits<double>::max_digits10) << name << " = Constant <value = float {"
+       << value << "}>()";
+  return text.str();
+}
 
 std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_types) {
   return [allowed_types = std::move(allowed_types)](OpSchema& schema) {
@@ -153,7 +165,7 @@ UnaryFloatMathOpGenerator(const char* doc, const char* output_description, std::
   };
 }
 
-int64_t MathOpTwoIntegers(const std::string& op_type, int64_t a, int64_t b) {
+int64_t MathOpTwoIntegers(std::string_view op_type, int64_t a, int64_t b) {
   bool (*checked_op)(int64_t, int64_t, int64_t*) = nullptr;
   if (op_type == "Add") {
     checked_op = checked_add_overflow;
@@ -177,8 +189,8 @@ void MatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, int input1Idx, 
     return;
   }
 
-  const auto shape0 = ctx.getInputType(input1Idx)->tensor_type().shape();
-  const auto shape1 = ctx.getInputType(input2Idx)->tensor_type().shape();
+  const auto shape0 = ctx.getInputTypeOrFail(input1Idx).tensor_type().shape();
+  const auto shape1 = ctx.getInputTypeOrFail(input2Idx).tensor_type().shape();
 
   if (shape0.dim_size() == 0 || shape1.dim_size() == 0) {
     fail_shape_inference("Input tensors of wrong rank (0).");
@@ -237,7 +249,7 @@ void MatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, int input1Idx, 
     }
   }
 
-  *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape() = resultShape;
+  *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape() = std::move(resultShape);
 }
 
 void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
@@ -265,7 +277,7 @@ void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
   MatMulShapeInference(ctx, 0, 3);
 }
 
-static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::string const& equation) {
+static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::string_view equation) {
   // Only accept letters for indices
   auto is_letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
 
@@ -274,38 +286,29 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
     return;
   }
   ONNX_NAMESPACE::TensorShapeProto output_shape;
-  std::string left_equation;
+  const auto mid_index = equation.find("->");
+  auto left_equation = equation.substr(0, mid_index);
 
-  auto mid_index = equation.find("->");
-  if (mid_index != std::string::npos) {
-    // Separate right and left hand sides of the equation
-    left_equation = equation.substr(0, mid_index);
-  } else {
-    // No right hand side
-    left_equation = equation;
-  }
-
-  std::string term;
   size_t num_operands = 0;
   size_t num_ellipsis = 0;
   size_t num_ellipsis_indices = 0;
   size_t first_ellipsis_operand = 0;
 
   // Parse the left-hand side
-  std::stringstream str(left_equation);
   std::map<char, int> label_maps;
   std::unordered_set<char> repeated_labels;
   ONNX_NAMESPACE::TensorShapeProto dims_value, ellipsis_dims_value;
   int num_labels = 0;
   bool ellipsis_flag = true;
 
-  while (!str.eof()) {
-    std::getline(str, term, ',');
+  while (true) {
+    const auto comma = left_equation.find(',');
+    const auto term = left_equation.substr(0, comma);
     auto ellipsis_index = term.find("...");
     if (num_inputs <= num_operands) {
       fail_shape_inference("Number of input tensors does not match the operands in the equation.");
     }
-    const auto& shape = ctx.getInputType(num_operands)->tensor_type().shape();
+    const auto& shape = ctx.getInputTypeOrFail(num_operands).tensor_type().shape();
     size_t rank = shape.dim_size();
     size_t ellipsis_dims = 0;
 
@@ -319,7 +322,7 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
     }
 
     // Validate that term_size is compatible with rank before accessing dimensions
-    if (ellipsis_index != std::string::npos) {
+    if (ellipsis_index != std::string_view::npos) {
       // For ellipsis case, rank must be at least term_size
       if (rank < term_size) {
         fail_shape_inference(
@@ -382,8 +385,12 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
         continue;
 
       } else if (!is_letter(term[index])) {
-        num_illegal_char += 1;
-        continue;
+        fail_shape_inference(
+            "Einsum equation has an unsupported character '",
+            term[index],
+            "' in the term for input ",
+            num_operands,
+            ". Only letters and one ellipsis are allowed.");
       }
 
       const auto inserted = label_maps.emplace(term[index], num_labels).second;
@@ -397,6 +404,10 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
     }
 
     num_operands++;
+    if (comma == std::string_view::npos)
+      break;
+    // Keep empty terms, including a trailing scalar operand.
+    left_equation.remove_prefix(comma + 1);
   }
 
   if (num_inputs != num_operands) {
@@ -404,8 +415,8 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
   }
 
   // Parse the provided right-hand side
-  if (mid_index != std::string::npos) {
-    std::string right_equation = equation.substr(mid_index + 2);
+  if (mid_index != std::string_view::npos) {
+    const auto right_equation = equation.substr(mid_index + 2);
     auto right_ellipsis_index = right_equation.find("...");
 
     for (size_t index = 0; index < right_equation.size();) {
@@ -464,6 +475,73 @@ std::function<void(OpSchema&)> EinsumOpGenerator(std::vector<std::string> allowe
                          equation.end()); // Remove space char
           einsumShapeInference(ctx, equation);
         });
+  };
+}
+
+std::function<void(OpSchema&)> CosineSumWindowOpDocGenerator(const char* name) {
+  return [=](OpSchema& schema) {
+    std::string doc;
+    POPULATE_OP_DOC_STR(
+        doc = R"DOC(
+Generates a {name} window as described in the paper https://ieeexplore.ieee.org/document/1455106.
+)DOC";
+        ReplaceAll(doc, "{name}", name););
+
+    schema.SetDoc(doc);
+    schema.Attr(
+        "output_datatype",
+        "The data type of the output tensor. "
+        "Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. "
+        "The default value is 1 = FLOAT. ",
+        AttributeProto::INT,
+        static_cast<int64_t>(TensorProto_DataType_FLOAT));
+    schema.Attr(
+        "periodic",
+        "If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window "
+        "of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.",
+        AttributeProto::INT,
+        static_cast<int64_t>(1));
+    schema.Input(
+        0,
+        "size",
+        "A scalar value indicating the length of the window.",
+        "T1",
+        OpSchema::Single,
+        true,
+        1,
+        OpSchema::NonDifferentiable);
+    std::string output_doc("A {name} window with length: size. The output has the shape: [size].");
+    ReplaceAll(output_doc, "{name}", name);
+    schema.Output(0, "output", output_doc, "T2", OpSchema::Single, true, 1, OpSchema::NonDifferentiable);
+    schema.TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
+      // Update the output data type to the output_datatype
+      auto output_datatype = getAttribute(ctx, "output_datatype", static_cast<int64_t>(TensorProto_DataType_FLOAT));
+      updateOutputElemType(ctx, 0, narrow<int32_t>(output_datatype));
+
+      if (!hasInputShape(ctx, 0)) {
+        // If no shape is available for the input, skip shape inference.
+        return;
+      }
+
+      const auto* const size = ctx.getInputData(0);
+      if (size == nullptr) {
+        // Size is not available, so return early
+        return;
+      }
+
+      if (size->dims_size() != 0) {
+        fail_shape_inference("size input must be a scalar.");
+      }
+
+      auto size_value = defs::math::utils::GetScalarValueFromTensor<int64_t>(size);
+      if (size_value <= 0) {
+        fail_shape_inference("size input must be greater than 0.");
+      }
+
+      ONNX_NAMESPACE::TensorShapeProto result_shape;
+      result_shape.add_dim()->set_dim_value(size_value);
+      updateOutputShape(ctx, 0, result_shape);
+    });
   };
 }
 
