@@ -14,6 +14,10 @@ If this does not come from your own use of ONNX, say so. Maintainers use this
 section to prioritize reviews.
 -->
 
+Affected project or deployment:
+
+Who benefits:
+
 ### Checklist
 
 - [ ] The human author has reviewed this PR in full and takes responsibility for its content.
