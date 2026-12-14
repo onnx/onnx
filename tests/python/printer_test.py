@@ -257,6 +257,42 @@ class TestBasicFunctions:
         )
 
     @pytest.mark.parametrize(
+        ("dtype", "values", "expected"),
+        [
+            (ml_dtypes.int4, [1, -2, 7, -8, 0], "{1,-2,7,-8,0}"),
+            (ml_dtypes.uint4, [1, 2, 15, 0, 9], "{1,2,15,0,9}"),
+            # FLOAT4E2M1 literals are bit codes: 0.5, -1.0, 6.0.
+            (ml_dtypes.float4_e2m1fn, [0.5, -1.0, 6.0], "{1,10,7}"),
+            (ml_dtypes.int2, [1, -2, 0, -1, 1], "{1,-2,0,-1,1}"),
+            (ml_dtypes.uint2, [1, 2, 3, 0, 3], "{1,2,3,0,3}"),
+        ],
+    )
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_sub_byte_initializer_prints_one_value_per_element(
+        self, dtype, values, expected: str, raw: bool
+    ) -> None:
+        array = np.array(values, dtype=dtype)
+        initializer = numpy_helper.from_array(array, name="weights")
+        if not raw:
+            initializer = helper.make_tensor(
+                "weights", initializer.data_type, array.shape, array.tolist()
+            )
+
+        assert expected in print_initializer(initializer)
+
+    def test_packed_int32_data_size_mismatch_raises(self) -> None:
+        # Three INT4 elements need two packed int32_data entries.
+        initializer = helper.make_tensor(
+            "weights", onnx.TensorProto.INT4, [3], [1, 2, 3]
+        )
+        del initializer.int32_data[-1]
+
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="Data size mismatch"
+        ):
+            print_initializer(initializer)
+
+    @pytest.mark.parametrize(
         ("data_type", "dims", "raw_data"),
         [
             (onnx.TensorProto.INT4, [3], b"\x21"),  # too few bytes
