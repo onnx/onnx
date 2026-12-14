@@ -2265,7 +2265,32 @@ This version of the operator has been available since version 1 of the default O
 
 ### <a name="MatMul-1"></a>**MatMul-1**</a>
 
-  Matrix product that behaves like [numpy.matmul](https://numpy.org/doc/stable/reference/generated/numpy.matmul.html).
+  Both inputs must have rank at least 1. The inputs and output have the same element type `T`.
+
+  For two-dimensional inputs with shapes `(M, K)` and `(K, N)`, the output has shape `(M, N)` and is computed as:
+
+  ```text
+  Y[i, j] = sum(A[i, k] * B[k, j] for k in range(K))
+  ```
+
+  For inputs with rank greater than 2, the last two dimensions are matrix dimensions and the preceding dimensions are batch dimensions. The batch dimensions are aligned from right to left and broadcast: corresponding dimensions must be equal or one of them must be 1. When one dimension is 1, the other determines the output dimension. Missing leading dimensions are treated as 1. The output has the broadcast batch dimensions followed by `(M, N)`. The contracting dimensions `K` must match and are not broadcast.
+
+  One-dimensional inputs are promoted to matrices before applying these rules: a leading dimension of 1 is inserted for `A` with shape `(K,)`, giving `(1, K)`, and a trailing dimension of 1 is inserted for `B` with shape `(K,)`, giving `(K, 1)`. After multiplication, the corresponding inserted dimensions are removed from the output. Other dimensions of size 1 are preserved. Two one-dimensional inputs therefore produce a scalar tensor with shape `()`.
+
+  Examples of input and output shapes:
+
+  | Shape of A | Shape of B | Shape of Y |
+  | --- | --- | --- |
+  | `(2, 3)` | `(3, 4)` | `(2, 4)` |
+  | `(3,)` | `(3, 4)` | `(4,)` |
+  | `(2, 3)` | `(3,)` | `(2,)` |
+  | `(3,)` | `(3,)` | `()` |
+  | `(5, 2, 3)` | `(3, 4)` | `(5, 2, 4)` |
+  | `(2, 1, 3, 4)` | `(1, 5, 4, 6)` | `(2, 5, 3, 6)` |
+  | `(1, 3)` | `(3, 1)` | `(1, 1)` |
+  | `(2, 0)` | `(0, 3)` | `(2, 3)` |
+
+  A zero-sized contracting dimension (`K = 0`) produces zeros in the output. Inputs with rank 0, unequal contracting dimensions, or incompatible batch dimensions are invalid.
 
 #### Version
 
@@ -8544,7 +8569,32 @@ This version of the operator has been available since version 9 of the default O
 
 ### <a name="MatMul-9"></a>**MatMul-9**</a>
 
-  Matrix product that behaves like [numpy.matmul](https://numpy.org/doc/stable/reference/generated/numpy.matmul.html).
+  Both inputs must have rank at least 1. The inputs and output have the same element type `T`.
+
+  For two-dimensional inputs with shapes `(M, K)` and `(K, N)`, the output has shape `(M, N)` and is computed as:
+
+  ```text
+  Y[i, j] = sum(A[i, k] * B[k, j] for k in range(K))
+  ```
+
+  For inputs with rank greater than 2, the last two dimensions are matrix dimensions and the preceding dimensions are batch dimensions. The batch dimensions are aligned from right to left and broadcast: corresponding dimensions must be equal or one of them must be 1. When one dimension is 1, the other determines the output dimension. Missing leading dimensions are treated as 1. The output has the broadcast batch dimensions followed by `(M, N)`. The contracting dimensions `K` must match and are not broadcast.
+
+  One-dimensional inputs are promoted to matrices before applying these rules: a leading dimension of 1 is inserted for `A` with shape `(K,)`, giving `(1, K)`, and a trailing dimension of 1 is inserted for `B` with shape `(K,)`, giving `(K, 1)`. After multiplication, the corresponding inserted dimensions are removed from the output. Other dimensions of size 1 are preserved. Two one-dimensional inputs therefore produce a scalar tensor with shape `()`.
+
+  Examples of input and output shapes:
+
+  | Shape of A | Shape of B | Shape of Y |
+  | --- | --- | --- |
+  | `(2, 3)` | `(3, 4)` | `(2, 4)` |
+  | `(3,)` | `(3, 4)` | `(4,)` |
+  | `(2, 3)` | `(3,)` | `(2,)` |
+  | `(3,)` | `(3,)` | `()` |
+  | `(5, 2, 3)` | `(3, 4)` | `(5, 2, 4)` |
+  | `(2, 1, 3, 4)` | `(1, 5, 4, 6)` | `(2, 5, 3, 6)` |
+  | `(1, 3)` | `(3, 1)` | `(1, 1)` |
+  | `(2, 0)` | `(0, 3)` | `(2, 3)` |
+
+  A zero-sized contracting dimension (`K = 0`) produces zeros in the output. Inputs with rank 0, unequal contracting dimensions, or incompatible batch dimensions are invalid.
 
 #### Version
 
@@ -16586,7 +16636,32 @@ This version of the operator has been available since version 13 of the default 
 
 ### <a name="MatMul-13"></a>**MatMul-13**</a>
 
-  Matrix product that behaves like [numpy.matmul](https://numpy.org/doc/stable/reference/generated/numpy.matmul.html).
+  Both inputs must have rank at least 1. The inputs and output have the same element type `T`.
+
+  For two-dimensional inputs with shapes `(M, K)` and `(K, N)`, the output has shape `(M, N)` and is computed as:
+
+  ```text
+  Y[i, j] = sum(A[i, k] * B[k, j] for k in range(K))
+  ```
+
+  For inputs with rank greater than 2, the last two dimensions are matrix dimensions and the preceding dimensions are batch dimensions. The batch dimensions are aligned from right to left and broadcast: corresponding dimensions must be equal or one of them must be 1. When one dimension is 1, the other determines the output dimension. Missing leading dimensions are treated as 1. The output has the broadcast batch dimensions followed by `(M, N)`. The contracting dimensions `K` must match and are not broadcast.
+
+  One-dimensional inputs are promoted to matrices before applying these rules: a leading dimension of 1 is inserted for `A` with shape `(K,)`, giving `(1, K)`, and a trailing dimension of 1 is inserted for `B` with shape `(K,)`, giving `(K, 1)`. After multiplication, the corresponding inserted dimensions are removed from the output. Other dimensions of size 1 are preserved. Two one-dimensional inputs therefore produce a scalar tensor with shape `()`.
+
+  Examples of input and output shapes:
+
+  | Shape of A | Shape of B | Shape of Y |
+  | --- | --- | --- |
+  | `(2, 3)` | `(3, 4)` | `(2, 4)` |
+  | `(3,)` | `(3, 4)` | `(4,)` |
+  | `(2, 3)` | `(3,)` | `(2,)` |
+  | `(3,)` | `(3,)` | `()` |
+  | `(5, 2, 3)` | `(3, 4)` | `(5, 2, 4)` |
+  | `(2, 1, 3, 4)` | `(1, 5, 4, 6)` | `(2, 5, 3, 6)` |
+  | `(1, 3)` | `(3, 1)` | `(1, 1)` |
+  | `(2, 0)` | `(0, 3)` | `(2, 3)` |
+
+  A zero-sized contracting dimension (`K = 0`) produces zeros in the output. Inputs with rank 0, unequal contracting dimensions, or incompatible batch dimensions are invalid.
 
 #### Version
 
@@ -20907,7 +20982,7 @@ This version of the operator has been available since version 17 of the default 
 <dt><tt>output_datatype</tt> : int (default is 1)</dt>
 <dd>The data type of the output tensor. Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. The default value is 1 = FLOAT. </dd>
 <dt><tt>periodic</tt> : int (default is 1)</dt>
-<dd>If 1, returns a window to be used as periodic function. If 0, return a symmetric window. When 'periodic' is specified, hann computes a window of length size + 1 and returns the first size points. The default value is 1. </dd>
+<dd>If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.</dd>
 </dl>
 
 #### Inputs
@@ -20991,7 +21066,7 @@ This version of the operator has been available since version 17 of the default 
 <dt><tt>output_datatype</tt> : int (default is 1)</dt>
 <dd>The data type of the output tensor. Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. The default value is 1 = FLOAT. </dd>
 <dt><tt>periodic</tt> : int (default is 1)</dt>
-<dd>If 1, returns a window to be used as periodic function. If 0, return a symmetric window. When 'periodic' is specified, hann computes a window of length size + 1 and returns the first size points. The default value is 1. </dd>
+<dd>If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.</dd>
 </dl>
 
 #### Inputs
@@ -21031,7 +21106,7 @@ This version of the operator has been available since version 17 of the default 
 <dt><tt>output_datatype</tt> : int (default is 1)</dt>
 <dd>The data type of the output tensor. Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. The default value is 1 = FLOAT. </dd>
 <dt><tt>periodic</tt> : int (default is 1)</dt>
-<dd>If 1, returns a window to be used as periodic function. If 0, return a symmetric window. When 'periodic' is specified, hann computes a window of length size + 1 and returns the first size points. The default value is 1. </dd>
+<dd>If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.</dd>
 </dl>
 
 #### Inputs
@@ -34986,6 +35061,68 @@ This version of the operator has been available since version 29 of the default 
 <dd>Constrain input, weights, bias, and output to floating-point tensors.</dd>
 <dt><tt>Tind</tt> : tensor(int32), tensor(int64)</dt>
 <dd>Constrain group indices to int32 or int64 tensors.</dd>
+</dl>
+
+### <a name="HammingWindow-29"></a>**HammingWindow-29**</a>
+
+  Generates a one-dimensional Hamming window of length `N`, where `N` is the
+  positive integer specified by the scalar input `size`.
+
+  For each integer index `n` with `0 <= n < N`, the window value is
+
+  ```
+  w[n] = alpha - beta * cos(2 * pi * n / D)
+  ```
+
+  where `D = N` when `periodic = 1`, and `D = N - 1` when `periodic = 0`.
+  A periodic window is equivalent to the first `N` elements of a symmetric window
+  of length `N + 1`.
+
+  The window values are cast to `output_datatype`. The output tensor has shape `[N]`.
+
+  The default coefficients `alpha = 0.54` and `beta = 0.46` follow equation (30b),
+  Section V-D of [Harris (1978)](https://ieeexplore.ieee.org/document/1455106).
+  Setting `alpha = 25/46` and `beta = 21/46` gives the coefficients used by
+  HammingWindow-17.
+
+#### Version
+
+This version of the operator has been available since version 29 of the default ONNX operator set.
+
+#### Attributes
+
+<dl>
+<dt><tt>alpha</tt> : float (default is 0.54)</dt>
+<dd>The constant coefficient `alpha` of the window. The default value is 0.54.</dd>
+<dt><tt>beta</tt> : float (default is 0.46)</dt>
+<dd>The cosine coefficient `beta` of the window. The default value is 0.46.</dd>
+<dt><tt>output_datatype</tt> : int (default is 1)</dt>
+<dd>The data type of the output tensor. Strictly must be one of the values from DataType enum in TensorProto whose values correspond to T2. The default value is 1 = FLOAT. </dd>
+<dt><tt>periodic</tt> : int (default is 1)</dt>
+<dd>If 1, returns a periodic window of length size, equivalent to the first size elements of a symmetric window of length size + 1. If 0, returns a symmetric window of length size. The default value is 1.</dd>
+</dl>
+
+#### Inputs
+
+<dl>
+<dt><tt>size</tt> (non-differentiable) : T1</dt>
+<dd>A scalar value indicating the length of the window.</dd>
+</dl>
+
+#### Outputs
+
+<dl>
+<dt><tt>output</tt> (non-differentiable) : T2</dt>
+<dd>A Hamming window with length: size. The output has the shape: [size].</dd>
+</dl>
+
+#### Type Constraints
+
+<dl>
+<dt><tt>T1</tt> : tensor(int32), tensor(int64)</dt>
+<dd>Constrain the input size to int32_t or int64_t.</dd>
+<dt><tt>T2</tt> : tensor(uint8), tensor(uint16), tensor(uint32), tensor(uint64), tensor(int8), tensor(int16), tensor(int32), tensor(int64), tensor(float16), tensor(float), tensor(double), tensor(bfloat16)</dt>
+<dd>Constrain output types to numeric tensors.</dd>
 </dl>
 
 ### <a name="LinearAttention-29"></a>**LinearAttention-29**</a>

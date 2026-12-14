@@ -60,14 +60,14 @@ Follow these steps before every public release upload, including each release ca
 
 First prepare a draft for the exact RC version as described above, including the RC suffix in the tag and marking the draft as a prerelease.
 
-* Go to "Actions" -> select ["Create Releases"](https://github.com/onnx/onnx/actions/workflows/create_release.yml) -> Push the button "Run workflow" with the following config:
+Confirm that `VERSION_NUMBER` on `rel-X.Y.Z` is the candidate you intend to publish (for example, `1.24.0rc1`).
+In **Actions**, open [Create Releases](https://github.com/onnx/onnx/actions/workflows/create_release.yml), choose **Run workflow**, and select `rel-X.Y.Z`. Use these settings to publish the candidate to PyPI:
 
-<img width="339" height="586" alt="make-release-config" src="https://github.com/user-attachments/assets/9e2ab1df-3db5-4161-9d2e-fa95153e189a" />
-
-RC-Candidates
-
-* Published to https://pypi.org/ (starting with onnx 1.19.2 before it was test.pypi.org)
-* Build-mode: Release
+| Workflow input | Value |
+|---|---|
+| Publish to pypi-weekly | `no` |
+| Caution: Publish to pypi-release | `yes` |
+| Specify the build mode (release or preview) | `release` |
 
 * This button triggers the build of the different OS
 
@@ -77,7 +77,7 @@ RC-Candidates
 
 <img width="1556" height="335" alt="create_releases_artifact_overview" src="https://github.com/user-attachments/assets/5f1cb1db-9a22-4a15-84bf-bb68c488898a" />
 
-* Before the final merge, it must be confirmed manually via the set up deployment environments.
+* After reviewing the build artifacts, complete any publication approval configured in the deployment environment.
 
 ## Package verification
 
@@ -97,8 +97,8 @@ RC-Candidates
             * Example: https://github.com/onnx/onnx-tensorrt/issues/956
         * https://github.com/onnx/sklearn-onnx
             * Example: https://github.com/onnx/sklearn-onnx/issues/1079
-        * https://github.com/microsoft/onnxconverter-common
-            * Example: https://github.com/microsoft/onnxconverter-common/issues/277
+        * [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
+            * Coordinate release candidate testing with the package maintainers while the public issue tracker is unavailable.
         * https://github.com/onnx/onnxmltools
             * Example: https://github.com/onnx/onnxmltools/issues/685
         * https://github.com/Quantco/spox
@@ -125,9 +125,7 @@ After the final-version PR merges, prepare a new draft for the exact final versi
 
 ## Upload to Official PyPI
 
-* Starting with the release of 1.19, the final release will also be pushed to pypi via Github “Action" -> "Create releases" (see above). Use the following config for official release:
-
-<img width="548" height="749" alt="RunWorkflow_Final" src="https://github.com/user-attachments/assets/d836d0b8-b033-4317-aa21-2aeed3c74d05" />
+Confirm that `VERSION_NUMBER` on the release branch is the final version `X.Y.Z`. Run **Create Releases** on that branch with the [same PyPI settings as the release candidate](#upload-release-candidate-to-pypi).
 
 The workflow uploads every wheel, the source distribution, and `onnx-<VERSION_NUMBER>.sigstore.json` to the draft GitHub Release before publishing the same distributions to PyPI. The Sigstore bundle contains the SLSA build provenance generated for the release artifacts.
 
@@ -136,7 +134,7 @@ After the workflow succeeds, inspect the draft assets and click `Publish release
 ### NOTES:
 
 * Once the packages are uploaded to PyPI, **you cannot overwrite it on the same PyPI instance**.
-  * Make sure everything is correct on TestPyPI before uploading to PyPI.
+  * Validate packages using weekly `onnx-weekly` builds and release candidates (`rc1`, `rc2`, etc.) before uploading the final release.
 * Publishing uses GitHub Actions, protected deployment environments, and PyPI Trusted Publishing. Release managers do not enter PyPI passwords or API tokens into the workflow. The Architecture & Infra SIG administers the deployment environments and PyPI project access.
 
 ## After PyPI Release
