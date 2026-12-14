@@ -21,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <vector>
 
 #include "onnx/common/common.h"
 
@@ -354,9 +355,13 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
   std::string id;
   CHECK_PARSER_STATUS(ParseIdentifier(id));
   int dtype = PrimitiveTypeNameMap::Lookup(id);
-  if (dtype != 0) {
+  if (dtype != 0 || id == "undefined") {
     auto* tensortype = typeProto.mutable_tensor_type();
-    tensortype->set_elem_type(dtype);
+    if (dtype != 0) {
+      tensortype->set_elem_type(dtype);
+    } else {
+      tensortype->clear_elem_type();
+    }
     tensortype->clear_shape();
     // Grammar:
     // float indicates scalar (rank 0)
@@ -374,34 +379,44 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
   } else {
     switch (KeyWordMap::Lookup(id)) {
       case KeyWordMap::KeyWord::SEQ_TYPE: {
-        // Grammar: seq ( type )
+        // Grammar: seq ( [type] )
         MATCH('(');
         auto* seqtype = typeProto.mutable_sequence_type();
-        PARSE(*seqtype->mutable_elem_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*seqtype->mutable_elem_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::MAP_TYPE: {
-        // Grammar: map ( prim-type , type )
+        // Grammar: map ( prim-type , [type] )
         MATCH('(');
         auto* maptype = typeProto.mutable_map_type();
         CHECK_PARSER_STATUS(ParseIdentifier(id));
         dtype = PrimitiveTypeNameMap::Lookup(id);
-        if (dtype == 0) {
+        if (dtype == 0 && id != "undefined") {
           return ParseError("Expecting primitive type as map key type.");
         }
-        maptype->set_key_type(dtype);
+        if (dtype != 0) {
+          maptype->set_key_type(dtype);
+        } else {
+          maptype->clear_key_type();
+        }
         MATCH(',');
-        PARSE(*maptype->mutable_value_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*maptype->mutable_value_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::OPTIONAL_TYPE: {
-        // Grammar: optional ( type )
+        // Grammar: optional ( [type] )
         MATCH('(');
         auto* opttype = typeProto.mutable_optional_type();
-        PARSE(*opttype->mutable_elem_type());
-        MATCH(')');
+        if (!Matches(')')) {
+          PARSE(*opttype->mutable_elem_type());
+          MATCH(')');
+        }
         break;
       }
       case KeyWordMap::KeyWord::SPARSE_TENSOR_TYPE: {
@@ -409,9 +424,13 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
         MATCH('(');
         CHECK_PARSER_STATUS(ParseIdentifier(id));
         dtype = PrimitiveTypeNameMap::Lookup(id);
-        if (dtype != 0) {
+        if (dtype != 0 || id == "undefined") {
           auto* sparsetype = typeProto.mutable_sparse_tensor_type();
-          sparsetype->set_elem_type(dtype);
+          if (dtype != 0) {
+            sparsetype->set_elem_type(dtype);
+          } else {
+            sparsetype->clear_elem_type();
+          }
           sparsetype->clear_shape();
           // Grammar:
           // float indicates scalar (rank 0)
@@ -446,19 +465,28 @@ Common::Status OnnxParser::Parse(TypeProto& typeProto) {
         opaquetype->clear_domain();
         opaquetype->clear_name();
         if (!Matches(')')) {
+          auto parse_opaque_part = [&](std::string& out) -> Common::Status {
+            if (NextChar() == '"') {
+              return ParserBase::Parse(out);
+            }
+            CHECK_PARSER_STATUS(ParseIdentifier(out));
+            while (Matches('.')) {
+              std::string next_component;
+              CHECK_PARSER_STATUS(ParseIdentifier(next_component));
+              out += '.';
+              out += next_component;
+            }
+            return Common::Status::OK();
+          };
           std::string domain_or_name;
-          CHECK_PARSER_STATUS(ParseIdentifier(domain_or_name));
-          while (Matches('.')) {
-            std::string next_component;
-            CHECK_PARSER_STATUS(ParseIdentifier(next_component));
-            domain_or_name += '.';
-            domain_or_name += next_component;
-          }
+          CHECK_PARSER_STATUS(parse_opaque_part(domain_or_name));
           if (Matches(',')) {
             opaquetype->set_domain(domain_or_name);
-            std::string name;
-            CHECK_PARSER_STATUS(ParseIdentifier(name));
-            opaquetype->set_name(name);
+            if (NextChar() != ')') {
+              std::string name;
+              CHECK_PARSER_STATUS(parse_opaque_part(name));
+              opaquetype->set_name(name);
+            }
           } else {
             opaquetype->set_name(domain_or_name);
           }
@@ -513,7 +541,17 @@ Common::Status OnnxParser::ParseFunctionInputOutput(IdList& idlist, ValueInfoLis
       std::string* name = idlist.Add();
       ValueInfoProto* vi = nullptr;
 
+      bool has_type = false;
       if (NextIsType()) {
+        SavePos();
+        (void)ParseOptionalIdentifier();
+        const char after = NextChar();
+        RestorePos();
+        // A bare type keyword followed immediately by ',' or ')' is an untyped
+        // input/output name (e.g. `Fn (x) => (seq)`), not a `Type Name` pair.
+        has_type = (after != ',' && after != ')');
+      }
+      if (has_type) {
         vi = vilist.Add();
         PARSE(*(vi->mutable_type()));
       }
@@ -594,6 +632,66 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto) {
   *tensorProto.mutable_name() = ParseOptionalIdentifier();
   (void)Matches('='); // Optional, to unify handling of initializers as well as tensor-protos in other contexts
   return Parse(tensorProto, typeProto);
+}
+
+// Literals of 4-bit and 2-bit types are written one value per element, but
+// TensorProto.int32_data stores these types packed: each entry holds one byte of
+// two 4-bit or four 2-bit elements, the first element in the least significant bits.
+Common::Status OnnxParser::PackSubByteInt32Data(TensorProto& tensorProto) {
+  int bit_width = 0;
+  int32_t min_value = 0;
+  int32_t max_value = 0;
+  switch (tensorProto.data_type()) {
+    case TensorProto::DataType::TensorProto_DataType_INT4:
+      bit_width = 4;
+      min_value = -8;
+      max_value = 7;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT4:
+    case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+      bit_width = 4;
+      max_value = 15;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_INT2:
+      bit_width = 2;
+      min_value = -2;
+      max_value = 1;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT2:
+      bit_width = 2;
+      max_value = 3;
+      break;
+    default:
+      return Common::Status::OK();
+  }
+  const int elements_per_entry = 8 / bit_width;
+  const uint32_t bit_width_unsigned = static_cast<uint32_t>(bit_width);
+  const uint32_t mask = (uint32_t{1} << bit_width_unsigned) - uint32_t{1};
+  std::vector<int32_t> packed;
+  packed.reserve((tensorProto.int32_data_size() + elements_per_entry - 1) / elements_per_entry);
+  for (int i = 0; i < tensorProto.int32_data_size(); ++i) {
+    const int32_t value = tensorProto.int32_data(i);
+    if (value < min_value || value > max_value) {
+      return ParseError(
+          "Value ",
+          value,
+          " is out of range [",
+          min_value,
+          ", ",
+          max_value,
+          "] for data type ",
+          tensorProto.data_type());
+    }
+    if (i % elements_per_entry == 0) {
+      packed.push_back(0);
+    }
+    const uint32_t shift = static_cast<uint32_t>((i % elements_per_entry) * bit_width);
+    const uint32_t value_bits = static_cast<uint32_t>(value) & mask;
+    const uint32_t packed_bits = static_cast<uint32_t>(packed.back()) | (value_bits << shift);
+    packed.back() = static_cast<int32_t>(packed_bits);
+  }
+  tensorProto.mutable_int32_data()->Assign(packed.begin(), packed.end());
+  return Common::Status::OK();
 }
 
 // Parse TensorProto data given its type:
@@ -677,6 +775,7 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto, const TypeProto& tens
         }
       } while (Matches(','));
       MATCH('}');
+      CHECK_PARSER_STATUS(PackSubByteInt32Data(tensorProto));
     }
   } else if (Matches('[')) {
     tensorProto.set_data_location(TensorProto::DataLocation::TensorProto_DataLocation_EXTERNAL);
@@ -694,7 +793,7 @@ bool OnnxParser::NextIsIdentifier() {
 
 bool OnnxParser::NextIsType() {
   auto id = PeekIdentifier();
-  if (PrimitiveTypeNameMap::Lookup(id) != 0)
+  if (PrimitiveTypeNameMap::Lookup(id) != 0 || id == "undefined")
     return true;
   switch (KeyWordMap::Lookup(id)) {
     case KeyWordMap::KeyWord::SEQ_TYPE:
@@ -789,7 +888,7 @@ Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, Attri
 Common::Status OnnxParser::Parse(AttributeProto& attr) {
   attr.Clear();
   std::string name;
-  CHECK_PARSER_STATUS(ParseIdentifier(name));
+  CHECK_PARSER_STATUS(ParseQuotableIdentifier(name));
   return Parse(attr, name);
 }
 
@@ -899,19 +998,20 @@ Common::Status OnnxParser::Parse(NodeProto& node) {
   PARSE(*node.mutable_output());
   MATCH('=');
   std::string domain;
-  std::string id = ParseOptionalIdentifier();
+  std::string id;
+  CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(id));
   while (Matches('.')) {
     if (!domain.empty())
       domain += '.';
     domain += id;
-    CHECK_PARSER_STATUS(ParseIdentifier(id));
+    CHECK_PARSER_STATUS(ParseQuotableIdentifier(id));
   }
   node.set_domain(domain);
   node.set_op_type(id);
 
   if (Matches(':')) {
     std::string overload;
-    CHECK_PARSER_STATUS(ParseIdentifier(overload));
+    CHECK_PARSER_STATUS(ParseQuotableIdentifier(overload));
     node.set_overload(overload);
   }
   PARSE(*node.mutable_attribute());

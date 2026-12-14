@@ -24,8 +24,8 @@ class Softmax_13_12 final : public Adapter {
   void adapt_softmax_13_12(const std::shared_ptr<Graph>& graph, Node* node) const {
     ONNX_ASSERTM(node->inputs().size() >= 1, "Softmax node must have at least 1 input")
 
-    int64_t new_axis = node->hasAttribute(kaxis) ? node->i(kaxis) : -1;
-    int input_rank = static_cast<int>(node->inputs()[0]->sizes().size());
+    int64_t new_axis = getValidatedAxis(node, node->inputs()[0], -1);
+    const auto input_rank = static_cast<int64_t>(node->inputs()[0]->sizes().size());
 
     // Handle Softmax on the last axis (default behavior in opset 13)
     if (new_axis == -1) {
@@ -44,7 +44,7 @@ class Softmax_13_12 final : public Adapter {
     if (new_axis != input_rank - 1) {
       ONNX_ASSERTM(input_rank > 0, "Softmax with a non-last axis needs a known input rank")
       ONNX_ASSERTM(new_axis >= 0 && new_axis < input_rank, "Softmax axis is out of range for the input rank")
-      std::vector<int64_t> perm(input_rank);
+      std::vector<int64_t> perm(static_cast<size_t>(input_rank));
       std::iota(perm.begin(), perm.end(), 0);
       std::swap(perm[new_axis], perm[input_rank - 1]);
 
