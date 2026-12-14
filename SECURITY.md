@@ -78,6 +78,8 @@ The release workflows additionally write a build SBOM for every wheel, named `<w
 
 When a published vulnerability in a dependency does not affect ONNX, maintainers record this as an [OpenVEX](https://openvex.dev/) statement in the [`.vex/`](.vex/) directory. Vulnerability scanners that accept OpenVEX input can use these documents to suppress findings that do not apply to ONNX. A `not_affected` statement only covers the dependency as used by ONNX; if your own code uses the same dependency directly, assess the vulnerability for that usage separately.
 
+The SBOM ([`sbom.cdx.json`](sbom.cdx.json)) and the VEX documents are released under [CC0-1.0](LICENSES/CC0-1.0.txt), so they can be copied into other SBOMs and vulnerability databases without attribution. This covers only these documents; the components they describe keep their own licenses.
+
 ## EU Cyber Resilience Act (CRA) Stewardship
 
 ONNX is hosted by [LF AI & Data](https://lfaidata.foundation/), a Linux Foundation project. Under the Linux Foundation's CRA stewardship framework, LF AI & Data's CRA steward is the Linux Foundation, and its policy is available at https://www.linuxfoundation.org/security. The Linux Foundation is registered with ENISA's single reporting platform and handles the CRA-mandated regulatory reporting timelines (a 24-hour early warning followed by a 72-hour formal notification) for actively exploited vulnerabilities and severe security incidents affecting in-scope digital products.
