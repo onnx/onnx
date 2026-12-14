@@ -807,6 +807,24 @@ if(ONNX_BUILD_PYTHON)
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component name "\"${_dist_name}\"")
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component version "\"${_dist_version}\"")
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component purl "\"pkg:pypi/${_dist_name}@${_purl_version}\"")
+    # Record which protobuf runtime library the extension links. Release
+    # wheels use the lite runtime (ONNX_USE_LITE_PROTO), which has no
+    # descriptors, reflection, or text and JSON formats; this lets
+    # vulnerability assessments tell which protobuf code is present.
+    if(LINKED_PROTOBUF_TARGET STREQUAL "protobuf::libprotobuf-lite")
+      set(_protobuf_library "libprotobuf-lite")
+    else()
+      set(_protobuf_library "libprotobuf")
+    endif()
+    string(JSON _component_count LENGTH "${_wheel_sbom}" components)
+    math(EXPR _last_component "${_component_count} - 1")
+    foreach(_index RANGE ${_last_component})
+      string(JSON _component_name GET "${_wheel_sbom}" components ${_index} name)
+      if(_component_name STREQUAL "protobuf")
+        string(JSON _wheel_sbom SET "${_wheel_sbom}" components ${_index} properties
+          "[{\"name\": \"onnx:protobuf:library\", \"value\": \"${_protobuf_library}\"}]")
+      endif()
+    endforeach()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" CONTENT "${_wheel_sbom}\n")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms" RENAME sbom.cdx.json)
   endif()
