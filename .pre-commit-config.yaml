@@ -67,6 +67,13 @@ repos:
         types_or: [c, c++]
         exclude: "^third_party/"
 
+      - id: adapter-header-filenames
+        name: adapter header filenames are lowercase
+        entry: pixi run python tools/check_adapter_filenames.py
+        language: system
+        always_run: true
+        pass_filenames: false
+
       # TODO: Enable this step which creates some churn
       # - id: prettier
       #   name: prettier
