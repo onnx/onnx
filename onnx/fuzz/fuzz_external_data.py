@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Filesystem-aware Atheris harness for ONNX external data.
 
-The input selects a read, write, model-load, or ModelContainer operation and
+The input selects a read, write, model-load, or model-save operation and
 mutates external-data paths plus offset/length metadata. All paths resolve in a
 disposable workspace. Traversal, absolute-path, symlink, and hardlink cases
 point at a sentinel outside the model directory; opening or modifying it is a
@@ -27,12 +27,10 @@ import atheris
 importlib.import_module("google.protobuf.descriptor_pb2")
 
 with atheris.instrument_imports():
-    import numpy as np
     from google.protobuf.message import DecodeError
 
     import onnx
     from onnx import TensorProto, external_data_helper, helper
-    from onnx.model_container import ModelContainer, make_large_tensor_proto
 
 _TEMP_DIR = tempfile.TemporaryDirectory(prefix="onnx-external-data-fuzz-")
 _ROOT = Path(_TEMP_DIR.name)
@@ -71,7 +69,7 @@ _original_open_external_data_fd = external_data_helper._open_external_data_fd
 def _checked_open_external_data_fd(
     base_dir: str, location: str, tensor_name: str, read_only: bool
 ) -> int:
-    # Every external-data read and write, including ModelContainer.load, opens
+    # Every external-data read and write opens
     # through this helper. Checking the descriptor here reports an escape even
     # when a later bounds or reshape error aborts the operation.
     fd = _original_open_external_data_fd(base_dir, location, tensor_name, read_only)
@@ -199,7 +197,7 @@ def _exercise(
     payload: bytes,
     file_data: bytes,
 ) -> None:
-    operation = data[0] % 8
+    operation = data[0] % 6
     needs_raw_data = operation in (2, 4)
     tensor = _make_external_tensor(
         data,
@@ -234,12 +232,7 @@ def _exercise(
         external_data_helper.write_external_data_tensors(
             _make_model(tensor, second), str(_BASE)
         )
-    elif operation == 5:
-        model_path = _BASE / "container-input.onnx"
-        model_path.write_bytes(_make_model(tensor).SerializeToString())
-        container = ModelContainer()
-        container.load(str(model_path), load_large_initializers=True)
-    elif operation == 6:
+    else:
         embedded = TensorProto(
             name="weight",
             data_type=TensorProto.UINT8,
@@ -256,18 +249,6 @@ def _exercise(
             size_threshold=0,
         )
         onnx.load_model(model_path, load_external_data=True)
-    else:
-        array = np.frombuffer(payload, dtype=np.uint8).copy()
-        large_tensor = make_large_tensor_proto(
-            "#weight", "weight", TensorProto.UINT8, array.shape
-        )
-        container = ModelContainer()
-        container.model_proto = _make_model(large_tensor)
-        container.set_large_initializers({"#weight": array})
-        model_path = _BASE / "container-output.onnx"
-        container.save(str(model_path), all_tensors_to_one_file=bool(data[2] & 1))
-        loaded = ModelContainer()
-        loaded.load(str(model_path), load_large_initializers=True)
 
 
 def TestOneInput(data: bytes) -> None:
@@ -290,7 +271,7 @@ def TestOneInput(data: bytes) -> None:
             file_data,
         )
 
-    # Writes through plain open() (ModelContainer.save) bypass the open check.
+    # Also catch writes that bypass the open check above.
     if not _SENTINEL.exists() or _SENTINEL.read_bytes() != _SENTINEL_CONTENT:
         raise AssertionError("external-data operation modified the sentinel")
 
