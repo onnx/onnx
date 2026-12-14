@@ -198,28 +198,32 @@ class ProtoPrinter {
     printQuoted(val);
   }
 
-  template <typename Collection>
-  void printSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+  template <typename Collection, typename Fn>
+  void
+  printDelimited(const char* open, const char* separator, const char* close, const Collection& coll, const Fn& emit) {
     const char* sep = "";
     output_ << open;
-    for (auto& elt : coll) {
+    for (const auto& elt : coll) {
       output_ << sep;
-      print(elt);
+      emit(elt);
       sep = separator;
     }
     output_ << close;
   }
 
   template <typename Collection>
+  void printSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->print(elt); });
+  }
+
+  template <typename Collection>
   void printIdSet(const char* open, const char* separator, const char* close, const Collection& coll) {
-    const char* sep = "";
-    output_ << open;
-    for (auto& elt : coll) {
-      output_ << sep;
-      printId(elt);
-      sep = separator;
-    }
-    output_ << close;
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printId(elt); });
+  }
+
+  template <typename Collection>
+  void printQuotedSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printQuoted(elt); });
   }
 
   std::ostream& output_;
@@ -419,16 +423,9 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
       case TensorProto::DataType::TensorProto_DataType_DOUBLE:
         printSet(" {", ",", "}", tensor.double_data());
         break;
-      case TensorProto::DataType::TensorProto_DataType_STRING: {
-        const char* sep = "{";
-        for (const auto& elt : tensor.string_data()) {
-          output_ << sep;
-          printQuoted(elt);
-          sep = ", ";
-        }
-        output_ << "}";
+      case TensorProto::DataType::TensorProto_DataType_STRING:
+        printQuotedSet(" {", ", ", "}", tensor.string_data());
         break;
-      }
       default:
         output_ << "...";
         break;
@@ -512,16 +509,9 @@ void ProtoPrinter::print(const AttributeProto& attr) {
     case AttributeProto_AttributeType_STRING:
       printQuoted(attr.s());
       break;
-    case AttributeProto_AttributeType_STRINGS: {
-      const char* sep = "[";
-      for (const auto& elt : attr.strings()) {
-        output_ << sep;
-        printQuoted(elt);
-        sep = ", ";
-      }
-      output_ << "]";
+    case AttributeProto_AttributeType_STRINGS:
+      printQuotedSet("[", ", ", "]", attr.strings());
       break;
-    }
     case AttributeProto_AttributeType_GRAPH:
       indent();
       print(attr.g());
