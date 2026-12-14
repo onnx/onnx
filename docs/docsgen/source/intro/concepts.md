@@ -355,14 +355,6 @@ made with this tool.
 ```{image} images/linreg1.png
 ```
 
-The `onnx2py` module in [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
-generates a Python script that recreates an ONNX graph. To generate an editable
-script from `my_model.onnx`, run
-
-```bash
-python -m onnxconverter_common.onnx2py my_model.onnx my_model.py
-```
-
 [zetane](https://github.com/zetane/viewer)
 can load onnx model and show intermediate results
 when the model is executed.
