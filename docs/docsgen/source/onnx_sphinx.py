@@ -410,6 +410,7 @@ def get_markdown_doc(
             "[DequantizePacked decoding specification](DequantizePacked.md)": (
                 "[DequantizePacked decoding specification](../repo-docs/DequantizePacked.md)"
             ),
+            "(PRNG.md)": "(../repo-docs/PRNG.md)",
         }
         for key, value in rep.items():
             doc = doc.replace(key, value)
