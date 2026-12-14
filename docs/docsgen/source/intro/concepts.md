@@ -355,10 +355,6 @@ made with this tool.
 ```{image} images/linreg1.png
 ```
 
-[onnx2py.py](https://github.com/microsoft/onnxconverter-common/blob/master/onnxconverter_common/onnx2py.py)
-creates a python file from an ONNX graph. This script can create
-the same graph. It may be modified by a user to change the graph.
-
 [zetane](https://github.com/zetane/viewer)
 can load onnx model and show intermediate results
 when the model is executed.
