@@ -37,8 +37,8 @@ _PRINTABLE_TYPES = {
 
 def supports_text_round_trip(message: Message) -> bool:
     """Exclude tensor representations that the printer replaces with `...`."""
-    if isinstance(message, AttributeProto):
-        return message.type != AttributeProto.UNDEFINED
+    if isinstance(message, AttributeProto) and message.type == AttributeProto.UNDEFINED:
+        return False
     if isinstance(message, TensorProto):
         # External tensors print their metadata rather than decoding data.
         if message.data_location == TensorProto.EXTERNAL:

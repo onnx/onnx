@@ -20,6 +20,30 @@ class TestBasicFunctions:
     def test_undefined_attribute_is_not_text_round_trip_safe(self) -> None:
         attribute = onnx.AttributeProto(name="to")
         assert not supports_text_round_trip(attribute)
+        node = onnx.NodeProto()
+        node.attribute.append(attribute)
+        assert not supports_text_round_trip(node)
+
+    @pytest.mark.parametrize(
+        "data_type", [onnx.TensorProto.INT4, onnx.TensorProto.STRING]
+    )
+    def test_unsupported_tensor_attribute_is_not_text_round_trip_safe(
+        self, data_type: int
+    ) -> None:
+        tensor = onnx.TensorProto(data_type=data_type, dims=[1], raw_data=b"\x00")
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert not supports_text_round_trip(node.attribute[0])
+        assert not supports_text_round_trip(node)
+
+    def test_parser_fuzz_int4_attribute_is_not_text_round_trip_safe(self) -> None:
+        node = parser.parse_node("Y = Constant<value = int4[9854775807] {0}>()")
+        assert not supports_text_round_trip(node)
+
+    def test_supported_tensor_attribute_is_text_round_trip_safe(self) -> None:
+        tensor = helper.make_tensor("value", onnx.TensorProto.FLOAT, [1], [1.0])
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert supports_text_round_trip(node.attribute[0])
+        assert supports_text_round_trip(node)
 
     def check_graph(self, graph: onnx.GraphProto) -> None:
         assert len(graph.node) == 3
@@ -305,3 +329,21 @@ class TestBasicFunctions:
         assert printer.to_text(reparsed) == text
         assert list(reparsed.input) == [io_name]
         assert list(reparsed.output) == [io_name]
+
+    def test_empty_string_tensor_and_strings_attribute_roundtrip(self) -> None:
+        node = helper.make_node(
+            "Constant",
+            [],
+            ["Y"],
+            value=helper.make_tensor("u", onnx.TensorProto.STRING, [0], []),
+        )
+        empty_strings_attr = node.attribute.add()
+        empty_strings_attr.name = "tags"
+        empty_strings_attr.type = onnx.AttributeProto.STRINGS
+        text = printer.to_text(node)
+        assert "string[0] u {}" in text
+        assert "tags: strings = []" in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.attribute[0].t.string_data) == []
+        assert list(reparsed.attribute[1].strings) == []
