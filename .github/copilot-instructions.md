@@ -1,3 +1,7 @@
+Also follow the project guide in [`AGENTS.md`](../AGENTS.md). It covers
+building, testing, linting, code conventions, and how to write PR descriptions,
+including the "Use case" section of the pull request template.
+
 ## PR titles
 
 PRs are squash-merged, so the **PR title becomes the commit message on `main`**. As a starting point, agent-authored PRs should use [Conventional Commits](https://www.conventionalcommits.org/) for their title — this isn't yet a project-wide requirement for human contributors:
