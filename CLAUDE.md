@@ -141,6 +141,14 @@ runtime).
 Include the checklist from the template verbatim and leave the box unchecked;
 only the human author may check it.
 
+The template's optional sections (root cause or what changed, fix approach,
+spec/compatibility impact, security impact, auto-generated files, backport) are
+a starting point for agent-authored PRs; no checker enforces them. Fill in those
+that apply, and use brief content or N/A for trivial cleanup PRs. For security
+impact, see [SECURITY.md](SECURITY.md); for a backport, note the minimum affected
+version and see the Long-Term Support section of
+[RELEASE-MANAGEMENT.md](RELEASE-MANAGEMENT.md).
+
 Fill the "Use case" section only with facts the human author gave you or that
 a linked issue or downstream PR states: the project or product that uses ONNX
 and hit the problem, and who benefits from the fix. Never infer or invent a
