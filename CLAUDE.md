@@ -111,3 +111,9 @@ Mention testing only if it is not covered by CI (e.g., manual verification on a 
 runtime).
 Include the checklist from the template verbatim and leave the box unchecked;
 only the human author may check it.
+
+Fill the "Use case" section only with facts the human author gave you or that
+a linked issue or downstream PR states: the project or product that uses ONNX
+and hit the problem, and who benefits from the fix. Never infer or invent a
+downstream user. If you do not know, ask the human author before opening the
+PR. If they have no such use case, write that plainly.

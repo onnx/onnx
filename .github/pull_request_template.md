@@ -1,8 +1,18 @@
-
-
 ### Motivation and Context
 
 Fixes #
+
+### Use case
+
+<!--
+Where did you run into this? Name the project, product or pipeline that uses
+ONNX and is affected (for example a converter, runtime, model hub or your own
+deployment), and link the downstream issue or PR if there is one. Which
+projects or users benefit once this is merged?
+
+If this does not come from your own use of ONNX, say so. Maintainers use this
+section to prioritize reviews.
+-->
 
 ### Checklist
 
