@@ -21,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <vector>
 
 #include "onnx/common/common.h"
 
@@ -633,6 +634,66 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto) {
   return Parse(tensorProto, typeProto);
 }
 
+// Literals of 4-bit and 2-bit types are written one value per element, but
+// TensorProto.int32_data stores these types packed: each entry holds one byte of
+// two 4-bit or four 2-bit elements, the first element in the least significant bits.
+Common::Status OnnxParser::PackSubByteInt32Data(TensorProto& tensorProto) {
+  int bit_width = 0;
+  int32_t min_value = 0;
+  int32_t max_value = 0;
+  switch (tensorProto.data_type()) {
+    case TensorProto::DataType::TensorProto_DataType_INT4:
+      bit_width = 4;
+      min_value = -8;
+      max_value = 7;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT4:
+    case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+      bit_width = 4;
+      max_value = 15;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_INT2:
+      bit_width = 2;
+      min_value = -2;
+      max_value = 1;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT2:
+      bit_width = 2;
+      max_value = 3;
+      break;
+    default:
+      return Common::Status::OK();
+  }
+  const int elements_per_entry = 8 / bit_width;
+  const uint32_t bit_width_unsigned = static_cast<uint32_t>(bit_width);
+  const uint32_t mask = (uint32_t{1} << bit_width_unsigned) - uint32_t{1};
+  std::vector<int32_t> packed;
+  packed.reserve((tensorProto.int32_data_size() + elements_per_entry - 1) / elements_per_entry);
+  for (int i = 0; i < tensorProto.int32_data_size(); ++i) {
+    const int32_t value = tensorProto.int32_data(i);
+    if (value < min_value || value > max_value) {
+      return ParseError(
+          "Value ",
+          value,
+          " is out of range [",
+          min_value,
+          ", ",
+          max_value,
+          "] for data type ",
+          tensorProto.data_type());
+    }
+    if (i % elements_per_entry == 0) {
+      packed.push_back(0);
+    }
+    const uint32_t shift = static_cast<uint32_t>((i % elements_per_entry) * bit_width);
+    const uint32_t value_bits = static_cast<uint32_t>(value) & mask;
+    const uint32_t packed_bits = static_cast<uint32_t>(packed.back()) | (value_bits << shift);
+    packed.back() = static_cast<int32_t>(packed_bits);
+  }
+  tensorProto.mutable_int32_data()->Assign(packed.begin(), packed.end());
+  return Common::Status::OK();
+}
+
 // Parse TensorProto data given its type:
 Common::Status OnnxParser::Parse(TensorProto& tensorProto, const TypeProto& tensorTypeProto) {
   if (!tensorTypeProto.has_tensor_type())
@@ -714,6 +775,7 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto, const TypeProto& tens
         }
       } while (Matches(','));
       MATCH('}');
+      CHECK_PARSER_STATUS(PackSubByteInt32Data(tensorProto));
     }
   } else if (Matches('[')) {
     tensorProto.set_data_location(TensorProto::DataLocation::TensorProto_DataLocation_EXTERNAL);
