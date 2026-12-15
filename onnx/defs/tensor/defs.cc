@@ -1191,6 +1191,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if split is not an initializer
               return;
             }
+            checkInitializerRank(*split_proto, "split", 1, 1);
             split = ParseData<int64_t>(split_proto);
             if (split.size() != ctx.getNumOutputs()) {
               fail_shape_inference(

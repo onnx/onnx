@@ -118,7 +118,9 @@ def test_trilu_accepts_k_with_one_value(shape):
     assert _infer("Trilu", 14, [3, 3], {"k": _i64([1], shape)}) == [3, 3]
 
 
-def _infer_split(version, x_shape, split, n_outputs):
+def _infer_split(
+    version, x_shape, split, n_outputs, *, declare_split_without_shape=False
+):
     outputs = [f"y{i}" for i in range(n_outputs)]
     graph = helper.make_graph(
         [helper.make_node("Split", ["x", "split"], outputs)],
@@ -127,6 +129,10 @@ def _infer_split(version, x_shape, split, n_outputs):
         [helper.make_empty_tensor_value_info(name) for name in outputs],
         [numpy_helper.from_array(split, "split")],
     )
+    if declare_split_without_shape:
+        graph.value_info.append(
+            helper.make_tensor_value_info("split", TensorProto.INT64, None)
+        )
     model = helper.make_model(
         graph, opset_imports=[helper.make_opsetid("", version)], ir_version=10
     )
@@ -152,3 +158,20 @@ def test_split_rejects_split_that_is_not_1d(version, shape):
 def test_split_accepts_1d_split(version):
     split = np.array([1, 3], dtype=np.int64)
     assert _infer_split(version, [4, 3], split, 2) == [[1, 3], [3, 3]]
+
+
+@pytest.mark.parametrize("version", SPLIT_VERSIONS)
+def test_split_rejects_rank_2_initializer_when_value_info_omits_shape(version):
+    split = _i64([[2, 2]])
+    with pytest.raises(
+        onnx.shape_inference.InferenceError,
+        match="Input 'split' must have rank 1 but has rank 2",
+    ):
+        _infer_split(version, [4, 3], split, 2, declare_split_without_shape=True)
+
+
+@pytest.mark.parametrize("version", SPLIT_VERSIONS)
+def test_split_accepts_vector_initializer_when_value_info_omits_shape(version):
+    split = _i64([2, 2])
+    shapes = _infer_split(version, [4, 3], split, 2, declare_split_without_shape=True)
+    assert shapes == [[2, 3], [2, 3]]
