@@ -314,6 +314,34 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Transpose"][1]))
+    @pytest.mark.parametrize("shape", [(), (2, 3, 4)], ids=["scalar", "rank3"])
+    @pytest.mark.parametrize("empty_perm", [False, True], ids=["omitted", "empty"])
+    def test_transpose_omitted_or_empty_perm(
+        self, version: int, shape: tuple[int, ...], empty_perm: bool
+    ) -> None:
+        node = make_node("Transpose", ["X"], ["Y"])
+        if empty_perm:
+            node.attribute.append(
+                helper.make_attribute("perm", [], attr_type=onnx.AttributeProto.INTS)
+            )
+        graph = make_graph(
+            [node], "test", [make_tensor_value_info("X", TensorProto.FLOAT, shape)], []
+        )
+        opsets = [make_opsetid(ONNX_DOMAIN, version)]
+        if empty_perm and shape:
+            with pytest.raises(
+                onnx.shape_inference.InferenceError,
+                match="0 entries but the input tensor has rank 3",
+            ):
+                self._inferred(graph, opset_imports=opsets)
+        else:
+            self._assert_inferred(
+                graph,
+                [make_tensor_value_info("Y", TensorProto.FLOAT, shape[::-1])],
+                opset_imports=opsets,
+            )
+
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Transpose"][1]))
     def test_transpose_perm_too_short_rejected(self, version) -> None:
         # rank-3 input, perm lists only 2 axes -> invalid (must be a
         # permutation of [0, 3) with exactly 3 entries).

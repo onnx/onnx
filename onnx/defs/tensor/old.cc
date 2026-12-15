@@ -2537,7 +2537,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             perm.reserve(shape.dim_size());
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
-          } else if (!perm.empty()) {
+          } else {
             // perm must list each axis in [0, rank) exactly once, so its length
             // must equal the input rank. The per-index range and repeat checks
             // below do not catch a perm that is too short, which would
@@ -2613,7 +2613,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             perm.reserve(shape.dim_size());
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
-          } else if (!perm.empty()) {
+          } else {
             // perm must list each axis in [0, rank) exactly once, so its length
             // must equal the input rank. The per-index range and repeat checks
             // below do not catch a perm that is too short, which would
@@ -2689,7 +2689,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             perm.reserve(shape.dim_size());
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
-          } else if (!perm.empty()) {
+          } else {
             // perm must list each axis in [0, rank) exactly once, so its length
             // must equal the input rank. The per-index range and repeat checks
             // below do not catch a perm that is too short, which would
@@ -2764,7 +2764,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             perm.reserve(shape.dim_size());
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
-          } else if (!perm.empty()) {
+          } else {
             // perm must list each axis in [0, rank) exactly once, so its length
             // must equal the input rank. The per-index range and repeat checks
             // below do not catch a perm that is too short, which would
@@ -2838,7 +2838,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (!has_perm_attr) {
             for (int i = shape.dim_size() - 1; i >= 0; --i)
               perm.push_back(i);
-          } else if (!perm.empty()) {
+          } else {
             // perm must list each axis in [0, rank) exactly once, so its length
             // must equal the input rank. The per-index range and repeat checks
             // below do not catch a perm that is too short, which would
@@ -2878,6 +2878,8 @@ ONNX_OPERATOR_SET_SCHEMA(
               }
             }
           }
+
+          getOutputShape(ctx, 0);
 
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           for (int64_t i : perm) {
