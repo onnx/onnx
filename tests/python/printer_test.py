@@ -8,6 +8,7 @@ import pytest
 
 import onnx
 from onnx import helper, numpy_helper, parser, printer
+from onnx.fuzz._text import supports_text_round_trip
 
 
 def print_initializer(initializer: onnx.TensorProto) -> str:
@@ -16,6 +17,34 @@ def print_initializer(initializer: onnx.TensorProto) -> str:
 
 
 class TestBasicFunctions:
+    def test_undefined_attribute_is_not_text_round_trip_safe(self) -> None:
+        attribute = onnx.AttributeProto(name="to")
+        assert not supports_text_round_trip(attribute)
+        node = onnx.NodeProto()
+        node.attribute.append(attribute)
+        assert not supports_text_round_trip(node)
+
+    @pytest.mark.parametrize(
+        "data_type", [onnx.TensorProto.INT4, onnx.TensorProto.STRING]
+    )
+    def test_unsupported_tensor_attribute_is_not_text_round_trip_safe(
+        self, data_type: int
+    ) -> None:
+        tensor = onnx.TensorProto(data_type=data_type, dims=[1], raw_data=b"\x00")
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert not supports_text_round_trip(node.attribute[0])
+        assert not supports_text_round_trip(node)
+
+    def test_parser_fuzz_int4_attribute_is_not_text_round_trip_safe(self) -> None:
+        node = parser.parse_node("Y = Constant<value = int4[9854775807] {0}>()")
+        assert not supports_text_round_trip(node)
+
+    def test_supported_tensor_attribute_is_text_round_trip_safe(self) -> None:
+        tensor = helper.make_tensor("value", onnx.TensorProto.FLOAT, [1], [1.0])
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert supports_text_round_trip(node.attribute[0])
+        assert supports_text_round_trip(node)
+
     def check_graph(self, graph: onnx.GraphProto) -> None:
         assert len(graph.node) == 3
         assert graph.node[0].op_type == "MatMul"
@@ -72,6 +101,7 @@ class TestBasicFunctions:
             "opaque(test.domain,MyType)",
             "opaque(MyType)",
             "opaque()",
+            'opaque("my-domain","bad name")',
         ],
     )
     def test_opaque_type_roundtrip(self, type_text: str) -> None:
@@ -204,3 +234,116 @@ class TestBasicFunctions:
         # arguments. Use a proto type outside the supported set.
         with pytest.raises(TypeError):
             printer.to_text(onnx.AttributeProto())
+
+    def test_undefined_type_roundtrip(self) -> None:
+        vi = onnx.ValueInfoProto(name="Y")
+        vi.type.tensor_type.SetInParent()
+        graph = helper.make_graph(
+            [helper.make_node("Relu", ["X"], ["Y"])],
+            "undef_graph",
+            [helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [1])],
+            [],
+            value_info=[vi],
+        )
+        text = printer.to_text(graph)
+        assert "undefined[] Y" in text
+        reparsed = parser.parse_graph(text)
+        assert printer.to_text(reparsed) == text
+        assert (
+            reparsed.value_info[0].type.tensor_type.elem_type
+            == onnx.TensorProto.UNDEFINED
+        )
+
+    def test_attribute_quoted_name_roundtrip(self) -> None:
+        node = helper.make_node("Crop", ["X"], ["Y"])
+        node.attribute.append(helper.make_attribute("bad-attr", 7))
+        text = printer.to_text(node)
+        assert '"bad-attr": int = 7' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].name == "bad-attr"
+
+    def test_untyped_attr_ref_roundtrip(self) -> None:
+        node = parser.parse_node("Y = Constant<value_int = @ref_val>()")
+        text = printer.to_text(node)
+        assert "value_int = @ref_val" in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].ref_attr_name == "ref_val"
+        assert reparsed.attribute[0].type == onnx.AttributeProto.UNDEFINED
+
+    def test_ir1_attribute_without_type_roundtrip(self) -> None:
+        node = helper.make_node("ATen", ["X"], ["Y"])
+        attr = node.attribute.add()
+        attr.name = ".o"
+        attr.i = 7
+        text = printer.to_text(node)
+        assert '".o": int = 7' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert reparsed.attribute[0].name == ".o"
+        assert reparsed.attribute[0].i == 7
+
+    def test_node_quoted_domain_op_and_overload_roundtrip(self) -> None:
+        node = helper.make_node(
+            "bad op", ["X"], ["Y"], domain="my-domain", overload="v 1"
+        )
+        text = printer.to_text(node)
+        assert '"my-domain"."bad op":"v 1"' in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert (reparsed.domain, reparsed.op_type, reparsed.overload) == (
+            "my-domain",
+            "bad op",
+            "v 1",
+        )
+
+    def test_function_quoted_attribute_roundtrip(self) -> None:
+        fn = helper.make_function(
+            "my-domain",
+            "MyFn",
+            ["X"],
+            ["Y"],
+            [helper.make_node("Identity", ["X"], ["Y"])],
+            [helper.make_opsetid("", 19)],
+            attributes=["bad-attr"],
+        )
+        text = printer.to_text(fn)
+        assert '<"bad-attr">' in text
+        reparsed = parser.parse_function(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.attribute) == ["bad-attr"]
+
+    @pytest.mark.parametrize("io_name", ["seq", "float", "map", "optional"])
+    def test_function_type_keyword_io_name_roundtrip(self, io_name: str) -> None:
+        fn = helper.make_function(
+            "my.domain",
+            "MyFn",
+            [io_name],
+            [io_name],
+            [helper.make_node("Identity", [io_name], [io_name])],
+            [helper.make_opsetid("", 19)],
+        )
+        text = printer.to_text(fn)
+        reparsed = parser.parse_function(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.input) == [io_name]
+        assert list(reparsed.output) == [io_name]
+
+    def test_empty_string_tensor_and_strings_attribute_roundtrip(self) -> None:
+        node = helper.make_node(
+            "Constant",
+            [],
+            ["Y"],
+            value=helper.make_tensor("u", onnx.TensorProto.STRING, [0], []),
+        )
+        empty_strings_attr = node.attribute.add()
+        empty_strings_attr.name = "tags"
+        empty_strings_attr.type = onnx.AttributeProto.STRINGS
+        text = printer.to_text(node)
+        assert "string[0] u {}" in text
+        assert "tags: strings = []" in text
+        reparsed = parser.parse_node(text)
+        assert printer.to_text(reparsed) == text
+        assert list(reparsed.attribute[0].t.string_data) == []
+        assert list(reparsed.attribute[1].strings) == []
