@@ -1252,6 +1252,9 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset8(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
   const auto num_outputs_total = ctx.getNumOutputs();
@@ -1423,6 +1426,9 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset11(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
   const auto num_outputs_total = ctx.getNumOutputs();
@@ -1963,7 +1969,9 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset13(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
-  assert(num_inputs >= 2);
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
   const auto num_outputs_total = ctx.getNumOutputs();

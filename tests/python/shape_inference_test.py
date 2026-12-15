@@ -9731,6 +9731,36 @@ class TestShapeInference(TestShapeInferenceHelper):
             assert tensor_type.elem_type == TensorProto.INT64
             assert len(tensor_type.shape.dim) == 1
 
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Loop"][1]))
+    @pytest.mark.parametrize("num_slots", [0, 1, 2])
+    def test_loop_input_slots(self, version: int, num_slots: int) -> None:
+        iteration = make_tensor_value_info("iteration", TensorProto.INT64, ())
+        condition = make_tensor_value_info("condition", TensorProto.BOOL, ())
+        body = make_graph([], "body", [iteration, condition], [condition, iteration])
+        loop = make_node("Loop", ["M", "cond"][:num_slots], ["scan"], body=body)
+        graph = make_graph(
+            [loop],
+            "loop_input_slots",
+            [
+                make_tensor_value_info("M", TensorProto.INT64, ()),
+                make_tensor_value_info("cond", TensorProto.BOOL, ()),
+            ],
+            [make_empty_tensor_value_info("scan")],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+        if num_slots < 2:
+            with pytest.raises(
+                onnx.shape_inference.InferenceError,
+                match=rf"at least 2 input slots for M and cond, got {num_slots}\.",
+            ):
+                onnx.shape_inference.infer_shapes(model, strict_mode=True)
+        else:
+            inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+            scan = inferred.graph.output[0].type.tensor_type
+            assert scan.elem_type == TensorProto.INT64
+            assert len(scan.shape.dim) == 1
+
     @pytest.mark.parametrize("version", [1, 11, 13, 16, 21])
     @pytest.mark.parametrize("loop_first", [False, True])
     def test_loop_rejects_fewer_outputs_than_loop_carried_inputs(

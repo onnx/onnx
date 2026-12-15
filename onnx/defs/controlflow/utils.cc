@@ -75,7 +75,9 @@ void IfInferenceFunction(InferenceContext& ctx) {
 
 void LoopInferenceFunction(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
-  assert(num_inputs >= 2);
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
 
   // Loop outputs are the N loop-carried dependencies followed by K scan
