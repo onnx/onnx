@@ -46,8 +46,9 @@ std::vector<Component> ParseRawComplexData(const TensorProto& tensor) {
     std::string bytes = tensor.raw_data();
     // raw_data is little-endian per the ONNX spec.
     if (!is_processor_little_endian()) {
-      for (size_t offset = 0; offset < bytes.size(); offset += sizeof(Component)) {
-        std::reverse(bytes.begin() + offset, bytes.begin() + offset + sizeof(Component));
+      constexpr auto kComponentSize = static_cast<std::string::difference_type>(sizeof(Component));
+      for (auto first = bytes.begin(); first != bytes.end(); first += kComponentSize) {
+        std::reverse(first, first + kComponentSize);
       }
     }
     std::memcpy(values.data(), bytes.data(), values.size() * sizeof(Component));
@@ -61,7 +62,8 @@ size_t CheckPackedRawDataSize(const TensorProto& tensor, int bits) {
   const auto num_elements = static_cast<uint64_t>(safe_dim_product(
       tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
   // ceil(num_elements * bits / 8), split so the product cannot overflow.
-  const uint64_t required = num_elements / 8 * bits + (num_elements % 8 * bits + 7) / 8;
+  const auto bit_width = static_cast<uint64_t>(bits);
+  const uint64_t required = ((num_elements / 8) * bit_width) + ((((num_elements % 8) * bit_width) + 7) / 8);
   if (tensor.raw_data().size() != required) {
     fail_shape_inference(
         "Data size mismatch. Tensor: ",
@@ -89,7 +91,7 @@ std::vector<int32_t> UnpackSubByteData(const TensorProto& tensor, int bits, bool
     const auto count = static_cast<uint64_t>(safe_dim_product(
         tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
     const uint64_t elements_per_entry = 8 / static_cast<uint64_t>(bits);
-    const uint64_t required = count / elements_per_entry + (count % elements_per_entry != 0 ? 1 : 0);
+    const uint64_t required = (count / elements_per_entry) + (count % elements_per_entry != 0 ? 1 : 0);
     if (static_cast<uint64_t>(tensor.int32_data_size()) != required) {
       fail_shape_inference(
           "Data size mismatch. Tensor: ",
@@ -139,7 +141,7 @@ std::vector<int32_t> ParseRawData6Bit(const TensorProto& tensor) {
     if (shift > 2) {
       value |= static_cast<uint32_t>(static_cast<uint8_t>(raw[byte + 1])) << (8 - shift);
     }
-    values[i] = static_cast<int32_t>(value & 0x3F);
+    values[i] = static_cast<int32_t>(value & 0x3FU);
   }
   return values;
 }
