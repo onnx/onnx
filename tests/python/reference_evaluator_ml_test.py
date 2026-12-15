@@ -138,6 +138,11 @@ class TestReferenceEvaluatorAiOnnxMl:
                 np.array([[2**40, -7], [3, 2**40]], dtype=np.int64),
             ),
             (
+                np.array([b"a", "東京".encode(), "a", b"unknown"], dtype=object),
+                {"default_int64": -7},
+                np.array([3, 2**40, 3, -7], dtype=np.int64),
+            ),
+            (
                 np.array([3, -1, 2**40], dtype=np.int64),
                 {"default_string": "other"},
                 np.array(["a", "other", "東京"], dtype=object),

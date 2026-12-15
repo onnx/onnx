@@ -18,5 +18,8 @@ class CategoryMapper(OpRunAiOnnxMl):
             categories = dict(zip(cats_strings, cats_int64s, strict=True))
             default = default_int64
             dtype = np.int64
-        mapped = [categories.get(value, default) for value in x.flat]
+        mapped = []
+        for value in x.flat:
+            key = value.decode("utf-8") if isinstance(value, bytes) else value
+            mapped.append(categories.get(key, default))
         return (np.asarray(mapped, dtype=dtype).reshape(x.shape),)
