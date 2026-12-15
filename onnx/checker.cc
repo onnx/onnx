@@ -1308,7 +1308,7 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
   // Once 'type' is required, an attribute must say what it holds: an UNDEFINED one has no text form
   // that parses back and no schema can give it a meaning. Only a reference inside a function body is
   // exempt, because there the type comes from the attribute it refers to.
-  const bool is_function_reference = is_reference && !ctx.is_main_graph();
+  const bool is_function_reference = is_reference && current_function_attributes != nullptr;
   if (ctx.get_ir_version() >= 0x00000002 && !is_function_reference && attr.type() == AttributeProto::UNDEFINED) {
     fail_check("Field 'type' of attribute (name: ", attr.name(), ") must not be UNDEFINED.");
   }

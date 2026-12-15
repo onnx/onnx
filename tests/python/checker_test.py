@@ -574,7 +574,10 @@ class TestChecker:
         )
         model = helper.make_model(
             graph,
-            opset_imports=[helper.make_opsetid("", 21), helper.make_opsetid("custom", 1)],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("custom", 1),
+            ],
         )
         with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
             checker.check_model(model, full_check=True)
