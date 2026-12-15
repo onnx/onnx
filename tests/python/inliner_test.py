@@ -8,9 +8,106 @@ import pytest
 
 from onnx import checker, defs, helper, inliner, numpy_helper, parser
 from onnx.reference import ReferenceEvaluator
+from onnx.reference.op_run import OpRunExpand
 
 
 class TestInliner:
+    @pytest.mark.parametrize("version", [9, 17, 18])
+    def test_shrink_builder_version(self, version):
+        model = parser.parse_model(
+            f"""
+            <ir_version: 9, opset_import: ["" : {version}]>
+            g (float[2] x) => (float[2] y) {{ y = Shrink(x) }}
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "Shrink")], inline_schema_functions=True
+        )
+        checker.check_model(expanded, full_check=True)
+        if version < 18:
+            assert expanded.graph.node[0].op_type == "Shrink"
+            return
+        assert all(node.op_type != "Shrink" for node in expanded.graph.node)
+        schema = defs.get_schema("Shrink", version)
+        assert schema.get_context_dependent_function(
+            model.graph.node[0].SerializeToString(),
+            [model.graph.input[0].type.SerializeToString()],
+        )
+
+        class Shrink(OpRunExpand):
+            op_domain = ""
+
+        evaluator = ReferenceEvaluator(model, new_ops=[Shrink])
+        (actual,) = evaluator.run(None, {"x": np.array([0.25, 2], dtype=np.float32)})
+        np.testing.assert_array_equal(actual, [0, 2])
+
+    @pytest.mark.parametrize("attribute", ["lambd", "bias"])
+    def test_shrink_retained_function(self, attribute):
+        model = parser.parse_model(
+            f"""
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            g (float[2] X) => (float[2] Y) {{ Y = local.s <a = 1.0> (X) }}
+            <domain: "local", opset_import: ["" : 18]>
+            s <a> (float[2] inner) => (float[2] z) {{
+                z = Shrink <{attribute}: float = @a> (inner)
+            }}
+            """
+        )
+        node = model.functions[0].node[0]
+        assert not defs.get_schema(
+            "Shrink"
+        ).get_context_dependent_function_with_opset_version(
+            18,
+            node.SerializeToString(),
+            [model.graph.input[0].type.SerializeToString()],
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "Shrink")], inline_schema_functions=True
+        )
+        checker.check_model(expanded)
+        retained = expanded.functions[0].node[0]
+        assert retained.op_type == "Shrink"
+        assert retained.attribute[0].ref_attr_name == "a"
+
+    def test_shrink_typed_local_input(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            g (int64[2] X) => (int64[2] Y) { Y = local.s(X) }
+            <domain: "local", opset_import: ["" : 18]>
+            s (int64[2] inner) => (int64[2] z) { z = Shrink(inner) }
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "Shrink")], inline_schema_functions=True
+        )
+        checker.check_model(expanded)
+        assert all(n.op_type != "Shrink" for n in expanded.functions[0].node)
+
+    def test_shrink_subgraph_local_input(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18]>
+            g (bool cond, float[2] X) => (float[2] Y) {
+                Y = If (cond) <
+                    then_branch = then_graph () => (float[2] y) {
+                        inner = Identity(X)
+                        y = Shrink(inner)
+                    },
+                    else_branch = else_graph () => (float[2] z) { z = Identity(X) }
+                >
+            }
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "Shrink")], inline_schema_functions=True
+        )
+        checker.check_model(expanded, full_check=True)
+        branch = next(
+            a.g for a in expanded.graph.node[0].attribute if a.name == "then_branch"
+        )
+        assert branch.node[-1].op_type == "Shrink"
+
     @pytest.mark.parametrize(
         ("dtype", "values", "bias", "threshold", "expected"),
         [

@@ -1920,7 +1920,7 @@ static void ShrinkCompare(FunctionBuilder& b, const std::string& name, double cu
   const double upper = std::ldexp(1.0, std::numeric_limits<T>::digits);
   const double lower = std::numeric_limits<T>::is_signed ? -upper : 0.0;
   cutoff = less ? std::ceil(cutoff) : std::floor(cutoff);
-  if (!(cutoff >= lower && cutoff < upper)) {
+  if (std::isnan(cutoff) || cutoff < lower || cutoff >= upper) {
     b.Const(name, less ? cutoff >= upper : cutoff < lower);
     return;
   }
@@ -1945,9 +1945,7 @@ static void BuildIntegerShrink(FunctionBuilder& b, double lambda, double bias) {
   ShrinkCompare<T>(b, "positive", lambda, false);
   b.Add("bits = Cast(input)", "to", static_cast<int64_t>(TensorProto::UINT64));
   b.Const("floorBias", ShrinkOffset(std::floor(bias)));
-  if (std::floor(bias) == bias) {
-    b.Add("plus = Add(bits, floorBias) minus = Sub(bits, floorBias)");
-  } else {
+  if (std::floor(bias) < bias) {
     // Truncating x +/- bias toward zero selects floor or ceil according to
     // the sign of the exact result, even if the bias crosses zero.
     ShrinkCompare<T>(b, "sumNegative", -bias, true);
@@ -1956,6 +1954,8 @@ static void BuildIntegerShrink(FunctionBuilder& b, double lambda, double bias) {
     b.Add("addend = Add(floorBias, addUnit) plus = Add(bits, addend)");
     b.Add("subtractUnit = Cast(differencePositive)", "to", static_cast<int64_t>(TensorProto::UINT64));
     b.Add("subtrahend = Add(floorBias, subtractUnit) minus = Sub(bits, subtrahend)");
+  } else {
+    b.Add("plus = Add(bits, floorBias) minus = Sub(bits, floorBias)");
   }
   b.Const("zero", int64_t{0});
   b.Add("plusSigned = Cast(plus)", "to", static_cast<int64_t>(TensorProto::INT64));
@@ -1970,6 +1970,8 @@ static bool BuildShrink(const FunctionBodyBuildContext& ctx, const OpSchema& sch
     return false;
   const auto* threshold = ctx.getAttribute("lambd");
   const auto* offset = ctx.getAttribute("bias");
+  if ((threshold && threshold->has_ref_attr_name()) || (offset && offset->has_ref_attr_name()))
+    return false;
   const float lambda = threshold ? threshold->f() : 0.5f;
   const float bias = offset ? offset->f() : 0.0f;
   FunctionBuilder b(function);
