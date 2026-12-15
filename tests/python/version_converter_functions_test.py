@@ -69,6 +69,59 @@ class TestVersionConverter:
         with pytest.raises(onnx.version_converter.ConvertError, match="ReduceMean"):
             onnx.version_converter.convert_version(model, 18)
 
+    def test_function_default_graph_attribute_boundary(self) -> None:
+        # The default graph is reachable only through attribute_proto: no node
+        # of the function body holds it.
+        default_branch = helper.make_graph(
+            [
+                helper.make_node(
+                    "Constant",
+                    [],
+                    ["c"],
+                    value=helper.make_tensor("c", TensorProto.FLOAT, [2], [1.0, 3.0]),
+                ),
+                helper.make_node("ReduceMean", ["c"], ["m"], axes=[0]),
+            ],
+            "default_branch",
+            [],
+            [helper.make_tensor_value_info("m", TensorProto.FLOAT, [1])],
+        )
+        if_node = helper.make_node("If", ["cond"], ["y"])
+        for branch in ("then_branch", "else_branch"):
+            if_node.attribute.append(
+                onnx.AttributeProto(
+                    name=branch, ref_attr_name="branch", type=onnx.AttributeProto.GRAPH
+                )
+            )
+        function = helper.make_function(
+            "local",
+            "DefaultBranch",
+            ["cond"],
+            ["y"],
+            [if_node],
+            [helper.make_opsetid("", 17)],
+            attribute_protos=[helper.make_attribute("branch", default_branch)],
+        )
+        graph = helper.make_graph(
+            [helper.make_node("DefaultBranch", ["cond"], ["y"], domain="local")],
+            "default_graph_attribute",
+            [helper.make_tensor_value_info("cond", TensorProto.BOOL, [])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+        )
+        model = helper.make_model(
+            graph,
+            functions=[function],
+            opset_imports=[
+                helper.make_opsetid("", 17),
+                helper.make_opsetid("local", 1),
+            ],
+        )
+        checker.check_model(model)
+        converted = onnx.version_converter.convert_version(model, 16)
+        assert list(converted.functions) == list(model.functions)
+        with pytest.raises(onnx.version_converter.ConvertError, match="ReduceMean"):
+            onnx.version_converter.convert_version(model, 18)
+
     @pytest.mark.parametrize("sparse_indices", [False, True])
     def test_preserve_function_with_unloaded_external_constant(
         self, sparse_indices: bool
