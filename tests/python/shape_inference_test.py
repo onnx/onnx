@@ -1148,6 +1148,41 @@ class TestShapeInference(TestShapeInferenceHelper):
     @pytest.mark.parametrize(
         "op_type,version", [("Upsample", 7), ("Upsample", 9), ("Resize", 10)]
     )
+    @pytest.mark.parametrize(
+        "scale,message",
+        [
+            (math.nan, "finite"),
+            (math.inf, "finite"),
+            (-1.0, "greater than 0"),
+            (0.0, "greater than 0"),
+        ],
+    )
+    def test_upsample_resize_scale_invalid_for_unknown_dim(
+        self, op_type, version, scale, message
+    ) -> None:
+        # The check does not depend on the input dimension being known.
+        scales = [1.0, scale]
+        if version == 7:
+            graph = self._make_graph(
+                [("x", TensorProto.FLOAT, (1, None))],
+                [make_node(op_type, ["x"], ["y"], scales=scales)],
+                [],
+            )
+        else:
+            graph = self._make_graph(
+                [("x", TensorProto.FLOAT, (1, None)), ("scales", TensorProto.FLOAT, (2,))],
+                [make_node(op_type, ["x", "scales"], ["y"])],
+                [],
+                initializer=[make_tensor("scales", TensorProto.FLOAT, (2,), scales)],
+            )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize(
+        "op_type,version", [("Upsample", 7), ("Upsample", 9), ("Resize", 10)]
+    )
     def test_upsample_resize_scale_valid_edges(self, op_type, version) -> None:
         scales = [0.5, 1e-3, 1.0, 2.0]
         if version == 7:
