@@ -557,6 +557,28 @@ class TestChecker:
         with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
             checker.check_model(model, full_check=True)
 
+    def test_check_attribute_undefined_type_is_rejected_for_a_reference_in_the_main_graph(
+        self,
+    ) -> None:
+        # A reference only means something inside a function body, so it must not exempt the check here.
+        node = helper.make_node("MyOp", ["X"], ["Y"], domain="custom")
+        attr = node.attribute.add()
+        attr.name = "to"
+        attr.type = onnx.AttributeProto.UNDEFINED
+        attr.ref_attr_name = "alpha"
+        graph = helper.make_graph(
+            [node],
+            "g",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1])],
+        )
+        model = helper.make_model(
+            graph,
+            opset_imports=[helper.make_opsetid("", 21), helper.make_opsetid("custom", 1)],
+        )
+        with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
+            checker.check_model(model, full_check=True)
+
     def test_check_attribute_undefined_type_allowed_before_ir_version_2(self) -> None:
         # Before IR version 2 the type field does not exist, so a missing one is not an error.
         attr = onnx.AttributeProto(name="alpha", f=0.5)
