@@ -100,8 +100,10 @@ int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_a
 }
 
 void AssertTensorDataLoaded(const Tensor& tensor) {
+  // data_location decides where the data is, as in the checker: with DEFAULT,
+  // any external_data entries are ignored and the data is inline.
   ONNX_ASSERTM(
-      tensor.external_data().empty(),
+      tensor.data_location() != TensorProto_DataLocation_EXTERNAL,
       "Tensor '",
       tensor.name(),
       "' is stored as external data that has not been loaded; load the external data before converting the model")

@@ -1081,6 +1081,17 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             onnx.version_converter.convert_version(model, to_opset)
 
     @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
+    def test_inline_constant_input_with_stale_external_data_is_folded(self, op) -> None:
+        # data_location is DEFAULT, so the entries do not describe the data.
+        model, to_opset = _make_constant_input_model(op, custom_constant=False)
+        for tensor in model.graph.initializer:
+            entry = tensor.external_data.add()
+            entry.key, entry.value = "location", "stale.bin"
+        converted = onnx.version_converter.convert_version(model, to_opset)
+        assert len(converted.graph.initializer) == 0
+        assert [n.op_type for n in converted.graph.node] == [op]
+
+    @pytest.mark.parametrize("op", list(_CONSTANT_INPUT_CASES))
     def test_loaded_external_constant_input_is_folded(self, op, tmp_path) -> None:
         model, to_opset = _make_constant_input_model(op, custom_constant=False)
         path = tmp_path / "model.onnx"
