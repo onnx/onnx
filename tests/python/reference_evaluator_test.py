@@ -5163,8 +5163,8 @@ class TestReferenceEvaluator:
             context.prec = 100
             mid = Decimal(midpoint)
             delta = Decimal("1e-40")
-            above_float = Decimal.from_float(np.nextafter(float(mid), np.inf))
-            below_float = Decimal.from_float(np.nextafter(float(mid), -np.inf))
+            above_float = Decimal(np.nextafter(float(mid), np.inf))
+            below_float = Decimal(np.nextafter(float(mid), -np.inf))
             values = [
                 mid - delta,
                 mid,
@@ -5174,12 +5174,14 @@ class TestReferenceEvaluator:
                 -mid + delta,
                 above_float - delta,
                 below_float + delta,
+                mid - Decimal("1e-10"),
+                mid + Decimal("1e-10"),
             ]
             strings = np.array([str(value) for value in values], dtype=string_dtype)
         (result,) = ReferenceEvaluator(model).run(None, {"X": strings})
         assert_array_equal(
             result.astype(np.float32),
-            np.array([1.0, 1.0, upper, -upper, -1.0, -1.0, upper, 1.0]),
+            np.array([1.0, 1.0, upper, -upper, -1.0, -1.0, upper, 1.0, 1.0, upper]),
         )
 
     @pytest.mark.parametrize(
@@ -5240,7 +5242,7 @@ class TestReferenceEvaluator:
                 np.array(-maximum, dtype=dtype),
             )
         )
-        midpoint = Decimal.from_float(maximum + (maximum - previous) / 2)
+        midpoint = Decimal(maximum + (maximum - previous) / 2)
         with localcontext() as context:
             context.prec = 100
             delta = Decimal("1e-40")

@@ -66,21 +66,27 @@ def _parse_low_precision_float_strings(
         return values.astype(dtype).astype(np.float64)
 
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        below = np.nextafter(parsed, -np.inf)
-        above = np.nextafter(parsed, np.inf)
+        if to == onnx.TensorProto.FLOAT8E8M0:
+            boundary = parsed
+            below = np.nextafter(boundary, -np.inf)
+            above = np.nextafter(boundary, np.inf)
+        else:
+            # Some ml_dtypes builds cast float64 through float32.
+            boundary = parsed.astype(np.float32)
+            below = np.nextafter(boundary, np.float32(-np.inf)).astype(np.float64)
+            above = np.nextafter(boundary, np.float32(np.inf)).astype(np.float64)
         lower = convert(below)
         upper = convert(above)
 
-        # A low-precision rounding boundary is exactly representable in float64.
-        # Only nudge values at such a boundary, and only if the decimal differs.
+        # Compare against destination boundaries representable in the intermediate.
         different = (lower != upper) & ~(np.isnan(lower) & np.isnan(upper))
         if to == onnx.TensorProto.FLOAT8E8M0:
-            significand, _ = np.frexp(np.abs(parsed))
+            significand, _ = np.frexp(np.abs(boundary))
             threshold = 0.75 if round_mode == "nearest" else 0.5
             at_boundary = significand == threshold
         else:
             finite_ends = np.isfinite(lower) & np.isfinite(upper)
-            at_boundary = finite_ends & (parsed == lower / 2 + upper / 2)
+            at_boundary = finite_ends & (boundary == lower / 2 + upper / 2)
             if np.any(~finite_ends & different):
                 maximum = float(ml_dtypes.finfo(dtype).max)
                 previous = float(
@@ -90,7 +96,7 @@ def _parse_low_precision_float_strings(
                     )
                 )
                 overflow_boundary = maximum + (maximum - previous) / 2
-                at_boundary |= ~finite_ends & (np.abs(parsed) == overflow_boundary)
+                at_boundary |= ~finite_ends & (np.abs(boundary) == overflow_boundary)
 
         for index in np.ndindex(x.shape):
             if not (
@@ -104,7 +110,7 @@ def _parse_low_precision_float_strings(
                 continue
             decimal_value = Decimal(value)
             if decimal_value.is_finite():
-                binary_value = Decimal.from_float(float(parsed[index]))
+                binary_value = Decimal(float(boundary[index]))
                 if decimal_value < binary_value:
                     parsed[index] = below[index]
                 elif decimal_value > binary_value:
