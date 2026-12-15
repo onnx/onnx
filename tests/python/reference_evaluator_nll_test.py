@@ -186,3 +186,23 @@ def test_expanded_weighted_mean_bfloat16(ignore_index):
     )
     assert loss.dtype == x.dtype
     assert loss == dtype(0.25)
+
+
+@pytest.mark.parametrize("dtype", _LOW_PRECISION)
+@pytest.mark.parametrize("reduction", ["sum", "mean"])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("ignore_index", [None, _IGNORE_INDEX])
+def test_expanded_reduction_precision(dtype, reduction, weighted, ignore_index):
+    # Cancellation leaves a small representable loss after large partial sums.
+    x = np.array([[-65504], [-32], [65504]], dtype=dtype)
+    target = np.zeros(3, dtype=np.int64)
+    weight = np.array([2], dtype=dtype) if weighted else None
+    if ignore_index is not None:
+        x = np.vstack((x, x[:1]))
+        target = np.append(target, ignore_index)
+    loss = _negative_log_likelihood_loss(
+        x, target, weight, reduction, ignore_index, expand=True
+    )
+    expected = 32 / 3 if reduction == "mean" else 32 * (2 if weighted else 1)
+    assert loss.dtype == np.dtype(dtype)
+    assert loss == dtype(expected)
