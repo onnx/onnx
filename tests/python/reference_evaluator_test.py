@@ -10094,6 +10094,20 @@ class TestReferenceEvaluator:
         assert_array_equal(inverse, np.array([1, 0, 1], dtype=np.int64))
         assert_array_equal(counts, np.array([1, 2], dtype=np.int64))
 
+    @pytest.mark.parametrize("largest", [0, 1])
+    @pytest.mark.parametrize("k", [1, 2])
+    def test_topk_ties_on_non_last_axis(self, largest, k) -> None:
+        node = make_node(
+            "TopK", ["X", "K"], ["Values", "Indices"], axis=-2, largest=largest
+        )
+        x = np.array([[0, 255], [255, 0], [255, 0], [0, 255]], dtype=np.uint8)
+        values, indices = ReferenceEvaluator(node).run(
+            None, {"X": x, "K": np.array([k], dtype=np.int64)}
+        )
+        expected = [[1, 0], [2, 3]] if largest else [[0, 1], [3, 2]]
+        assert_array_equal(indices, np.array(expected[:k], dtype=np.int64))
+        assert_array_equal(values, np.full((k, 2), 255 if largest else 0, dtype=x.dtype))
+
     @pytest.mark.parametrize("k_value", [0, -1])
     def test_topk_rejects_non_positive_k(self, k_value) -> None:
         node = make_node("TopK", ["X", "K"], ["Values", "Indices"], axis=0)
