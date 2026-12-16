@@ -116,6 +116,7 @@ __all__ = [
     "GreaterOrEqual",
     "GridSample_16",
     "GridSample_20",
+    "GroupedMatMul",
     "GRU",
     "HammingWindow_17",
     "HammingWindow_29",
@@ -398,6 +399,7 @@ from onnx.reference.ops.op_global_max_pool import GlobalMaxPool
 from onnx.reference.ops.op_greater import Greater
 from onnx.reference.ops.op_greater_or_equal import GreaterOrEqual
 from onnx.reference.ops.op_grid_sample import GridSample_16, GridSample_20
+from onnx.reference.ops.op_grouped_matmul import GroupedMatMul
 from onnx.reference.ops.op_gru import GRU
 from onnx.reference.ops.op_hamming_window import HammingWindow_17, HammingWindow_29
 from onnx.reference.ops.op_hann_window import HannWindow

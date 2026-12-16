@@ -371,6 +371,43 @@ class TestReferenceEvaluator:
                 },
             )
 
+    def test_grouped_matmul_bfloat16_repeated_selections(self):
+        model = parser.parse_model("""
+            <ir_version: 14, opset_import: ["" : 29]>
+            g (bfloat16[2, 2] X, bfloat16[2, 2, 2] W, int64[2, 3] I, bfloat16[2, 2] B)
+              => (bfloat16[2, 3, 2] Y) {
+                Y = GroupedMatMul (X, W, I, B)
+            }
+        """)
+        bf16 = ml_dtypes.bfloat16
+        feeds = {
+            "X": np.array([[256, 1], [1, 2]], dtype=bf16),
+            "W": np.array([[[1, 0], [1, 1]], [[0, 1], [1, -1]]], dtype=bf16),
+            "I": np.array([[1, 0], [0, 1], [1, 0]], dtype=np.int64).T,
+            "B": np.array([[-256, 2], [1, 0]], dtype=bf16),
+        }
+        # The first row's group 0 product rounds from 257 to 256 before bias.
+        expected = np.array(
+            [[[2, 255], [0, 3], [2, 255]], [[-253, 4], [3, -1], [-253, 4]]],
+            dtype=bf16,
+        )
+        expanded = type("GroupedMatMul", (OpRunExpand,), {"op_domain": ""})
+        for ops in (None, [expanded]):
+            (got,) = ReferenceEvaluator(model, new_ops=ops).run(None, feeds)
+            assert got.dtype == bf16
+            assert_array_equal(got, expected)
+
+    @pytest.mark.parametrize("index", [-1, 2])
+    def test_grouped_matmul_invalid_group(self, index):
+        node = make_node("GroupedMatMul", ["X", "W", "I"], ["Y"])
+        feeds = {
+            "X": np.ones((1, 3), dtype=np.float32),
+            "W": np.ones((2, 3, 4), dtype=np.float32),
+            "I": np.array([[0, index]], dtype=np.int32),
+        }
+        with pytest.raises(ValueError, match="Group indices"):
+            ReferenceEvaluator(node).run(None, feeds)
+
     m2_def = """
         <
             ir_version: 7,
