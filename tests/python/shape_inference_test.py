@@ -1381,20 +1381,40 @@ class TestShapeInference(TestShapeInferenceHelper):
             )
 
     @pytest.mark.parametrize("version", all_versions_for("RMSNormalization"))
-    def test_rms_normalization(self, version) -> None:
+    @pytest.mark.parametrize("axis", [-4, 2, 3])
+    def test_rms_normalization(self, version, axis) -> None:
+        shape = ("N", "C", "H", "W")
         graph = self._make_graph(
             [
-                ("X", TensorProto.FLOAT, ("N", "C", "H", "W")),
-                ("scale", TensorProto.FLOAT, ("H", "W")),
+                ("X", TensorProto.FLOAT, shape),
+                ("scale", TensorProto.FLOAT, shape[axis:]),
             ],
-            [make_node("RMSNormalization", ["X", "scale"], ["y"], axis=2)],
+            [make_node("RMSNormalization", ["X", "scale"], ["y"], axis=axis)],
             [],
         )
         self._assert_inferred(
             graph,
-            [make_tensor_value_info("y", TensorProto.FLOAT, ("N", "C", "H", "W"))],
+            [make_tensor_value_info("y", TensorProto.FLOAT, shape)],
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
+
+    @pytest.mark.parametrize("version", all_versions_for("RMSNormalization"))
+    @pytest.mark.parametrize("axis", [-3, 2, 3])
+    def test_rms_normalization_invalid_axis(self, version, axis) -> None:
+        graph = self._make_graph(
+            [
+                ("X", TensorProto.FLOAT, (2, 3)),
+                ("scale", TensorProto.FLOAT, (3,)),
+            ],
+            [make_node("RMSNormalization", ["X", "scale"], ["y"], axis=axis)],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="Unexpected axis"
+        ):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
 
     @pytest.mark.parametrize("version", all_versions_for("RMSNormalization"))
     def test_rms_normalization_output_has_scale_type(self, version) -> None:

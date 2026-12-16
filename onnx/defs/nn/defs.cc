@@ -2703,7 +2703,7 @@ static void RMSNormalizationShapeInference(InferenceContext& ctx) {
     // positive value.
     axis += input_ndim;
   }
-  if (axis < 0) {
+  if (axis < 0 || axis >= input_ndim) {
     fail_shape_inference(
         "Unexpected axis value (", axis, ") rank of first input is ", input_ndim, " in ", ctx.getDisplayName(), ".");
   }
