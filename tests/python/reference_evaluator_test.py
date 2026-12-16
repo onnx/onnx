@@ -6578,6 +6578,32 @@ class TestReferenceEvaluator:
         assert got.shape == indices.shape
         assert got.dtype == data.dtype
 
+    @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
+    def test_gathernd_multiple_batch_dims(self, index_dtype) -> None:
+        node = make_node("GatherND", ["X", "I"], ["Y"], batch_dims=2)
+        x = np.arange(2 * 3 * 5 * 4, dtype=np.float32).reshape(2, 3, 5, 4)
+        indices = np.array([[-1, 1, 1], [0, -2, 3]], dtype=index_dtype)
+        indices = np.broadcast_to(indices[:, :, None, None], (2, 3, 2, 1))
+        (y,) = ReferenceEvaluator(node).run(None, {"X": x, "I": indices})
+        expected = np.empty((2, 3, 2, 4), dtype=x.dtype)
+        for b, h in np.ndindex(2, 3):
+            expected[b, h] = x[b, h, indices[b, h, :, 0]]
+        assert_array_equal(y, expected)
+        with pytest.raises(ValueError, match="batch dimensions must match"):
+            ReferenceEvaluator(node).run(None, {"X": x, "I": indices[:1]})
+
+    def test_gathernd_scalar_and_empty(self) -> None:
+        node = make_node("GatherND", ["X", "I"], ["Y"])
+        evaluator = ReferenceEvaluator(node)
+        x = np.arange(6, dtype=np.int32).reshape(2, 3)
+        (scalar,) = evaluator.run(None, {"X": x, "I": np.array([1, -1], dtype=np.int64)})
+        assert isinstance(scalar, np.ndarray)
+        assert scalar.shape == ()
+        assert scalar.item() == 5
+        (empty,) = evaluator.run(None, {"X": x, "I": np.empty((0, 1), dtype=np.int64)})
+        assert empty.shape == (0, 3)
+        assert empty.dtype == x.dtype
+
     def test_gather_empty_indices(self):
         data_info = make_tensor_value_info("X", TensorProto.FLOAT, None)
         indices_info = make_tensor_value_info("I", TensorProto.INT64, None)
