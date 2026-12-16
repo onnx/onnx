@@ -191,16 +191,22 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "sbom.cdx.json"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) ONNX Project Contributors"
-SPDX-License-Identifier = "Apache-2.0"
+SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
 path = ".vex/**.json"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) ONNX Project Contributors"
-SPDX-License-Identifier = "Apache-2.0"
+SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
 path = "AGENTS.md"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) ONNX Project Contributors"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "onnx/reference/ops/GGML_LICENSE"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright (c) 2023-2026 The ggml authors"
+SPDX-License-Identifier = "MIT"
