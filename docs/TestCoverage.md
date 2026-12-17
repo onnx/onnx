@@ -14586,7 +14586,28 @@ expect(
 
 
 ### HammingWindow
-There are 1 test cases, listed as following:
+There are 3 test cases, listed as following:
+<details>
+<summary>alpha_beta</summary>
+
+```python
+# Test custom coefficients
+node = onnx.helper.make_node(
+    "HammingWindow", inputs=["x"], outputs=["y"], alpha=0.5, beta=0.5
+)
+size = np.int32(10)
+y = 0.5 - 0.5 * np.cos(
+    2 * np.pi * np.arange(0, size, 1, dtype=np.float32) / size
+)
+expect(
+    node,
+    inputs=[size],
+    outputs=[y.astype(np.float32)],
+    name="test_hammingwindow_alpha_beta",
+)
+```
+
+</details>
 <details>
 <summary>hammingwindow</summary>
 
@@ -14598,8 +14619,8 @@ node = onnx.helper.make_node(
     outputs=["y"],
 )
 size = np.int32(10)
-a0 = 25 / 46
-a1 = 1 - a0
+a0 = 0.54
+a1 = 0.46
 y = a0 - a1 * np.cos(2 * np.pi * np.arange(0, size, 1, dtype=np.float32) / size)
 expect(
     node,
@@ -14613,8 +14634,8 @@ node = onnx.helper.make_node(
     "HammingWindow", inputs=["x"], outputs=["y"], periodic=0
 )
 size = np.int32(10)
-a0 = 25 / 46
-a1 = 1 - a0
+a0 = 0.54
+a1 = 0.46
 y = a0 - a1 * np.cos(
     2 * np.pi * np.arange(0, size, 1, dtype=np.float32) / (size - 1)
 )
@@ -14624,6 +14645,30 @@ expect(
     outputs=[y.astype(np.float32)],
     name="test_hammingwindow_symmetric",
 )
+```
+
+</details>
+<details>
+<summary>v17</summary>
+
+```python
+# Keep the legacy coefficients covered independently of the latest schema.
+for periodic in (0, 1):
+    node = onnx.helper.make_node(
+        "HammingWindow", ["x"], ["y"], periodic=periodic
+    )
+    size = np.int32(10)
+    denominator = size if periodic else size - 1
+    y = 25 / 46 - (21 / 46) * np.cos(
+        2 * np.pi * np.arange(size, dtype=np.float32) / denominator
+    )
+    expect(
+        node,
+        inputs=[size],
+        outputs=[y.astype(np.float32)],
+        name=f"test_hammingwindow_v17_periodic_{periodic}",
+        opset_imports=[onnx.helper.make_opsetid("", 17)],
+    )
 ```
 
 </details>
@@ -18088,7 +18133,7 @@ expect(node, inputs=[x], outputs=[y], name="test_lppool_3d_default")
 
 
 ### MatMul
-There are 1 test cases, listed as following:
+There are 2 test cases, listed as following:
 <details>
 <summary>matmul</summary>
 
@@ -18140,6 +18185,27 @@ a = np.random.randn(3).astype(np.float32)
 b = np.random.randn(3).astype(np.float32)
 c = np.matmul(a, b)
 expect(node, inputs=[a, b], outputs=[c], name="test_matmul_1d_1d")
+```
+
+</details>
+<details>
+<summary>zero_contraction</summary>
+
+```python
+node = onnx.helper.make_node("MatMul", inputs=["a", "b"], outputs=["c"])
+
+# An empty sum gives zero, but the output still has two rows and three columns.
+a = np.empty((2, 0), dtype=np.float32)
+b = np.empty((0, 3), dtype=np.float32)
+c = np.zeros((2, 3), dtype=np.float32)
+expect(
+    node,
+    inputs=[a, b],
+    outputs=[c],
+    name="test_matmul_zero_contraction",
+    rtol=0,
+    atol=0,
+)
 ```
 
 </details>
