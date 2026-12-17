@@ -115,16 +115,17 @@ class Extractor:
         # a function contains nodes, some of which may in turn refer a function.
         # we need to find functions referred by graph nodes and
         # by nodes used to define functions, including their subgraphs.
-        function_map: dict[tuple[str, str], FunctionProto] = {}
+        function_map: dict[tuple[str, str, str], FunctionProto] = {}
         for function in self.model.functions:
-            function_map[(function.name, function.domain)] = function
+            function_map[(function.name, function.domain, function.overload)] = function
         referred_local_functions: list[FunctionProto] = []
         queue = deque(nodes)
         while queue and function_map:
             node = queue.popleft()
             # check if the node is a function op
-            if (node.op_type, node.domain) in function_map:
-                function = function_map.pop((node.op_type, node.domain))
+            function_key = (node.op_type, node.domain, node.overload)
+            if function_key in function_map:
+                function = function_map.pop(function_key)
                 referred_local_functions.append(function)
                 queue.extend(function.node)
             for attribute in node.attribute:
