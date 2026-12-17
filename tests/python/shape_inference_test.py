@@ -1037,6 +1037,17 @@ class TestShapeInference(TestShapeInferenceHelper):
         ):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
+    @pytest.mark.parametrize("axis", [-1, 3])
+    def test_squeeze_axes_attribute_out_of_range_opset1(self, axis) -> None:
+        graph = helper.make_graph(
+            [make_node("Squeeze", ["x"], ["y"], axes=[axis])],
+            "g",
+            [make_tensor_value_info("x", TensorProto.FLOAT, (1, 4, 1))],
+            [make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match="axis must be"):
+            self._inferred(graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 1)])
+
     @pytest.mark.parametrize("axis", [3, -4])
     def test_squeeze_axes_attribute_out_of_range_opset11(self, axis) -> None:
         graph = self._make_graph(

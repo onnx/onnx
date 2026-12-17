@@ -5772,6 +5772,12 @@ ONNX_OPERATOR_SET_SCHEMA(
                 axes.push_back(i);
               }
             }
+          } else {
+            for (const auto axis : axes) {
+              if (axis < 0 || axis >= input_ndim) {
+                fail_shape_inference("axis must be in [0, rank-1]. input rank was ", input_ndim);
+              }
+            }
           }
 
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
