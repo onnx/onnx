@@ -682,6 +682,8 @@ class OpSchema final {
 
   ONNX_API static const std::vector<std::string>& all_optional_types_ir13();
 
+  ONNX_API static const std::vector<std::string>& all_optional_types_ir14();
+
   // Calls the passed function with `this` as an argument. Useful for
   // adding docs for templated/macro ops.
   ONNX_API OpSchema& FillUsing(const std::function<void(OpSchema&)>& populator);
