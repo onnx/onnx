@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
 import pytest
 
 import onnx.backend.test.runner as runner_module
@@ -14,6 +15,11 @@ from onnx.backend.test.case import node
 from onnx.backend.test.loader import load_node_model_tests
 from onnx.backend.test.runner import Runner
 from onnx.reference import ReferenceEvaluator
+
+
+def test_runner_rejects_truncated_sequence_output() -> None:
+    with pytest.raises(AssertionError):
+        Runner.assert_similar_outputs([[np.array(1)]], [[]], rtol=0, atol=0)
 
 
 @pytest.fixture
