@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -673,6 +674,68 @@ TEST(FunctionAPITest, TypeContextTest) {
   checkerCtx.set_opset_imports(opset_imports);
   checkerCtx.set_ir_version(7);
   checker::check_function(fnProto, checkerCtx, lexicalScope);
+}
+
+// Verify the context-dependent function bodies registered on the released
+// DepthToSpace schemas. The Reshape 'allowzero' attribute only exists since
+// opset 14, so bodies built for older opsets must omit it.
+TEST(FunctionAPITest, DepthToSpaceFunctionBodies) {
+  const std::vector<std::tuple<int, int, bool>> cases = {
+      {1, 10, false}, {11, 11, false}, {13, 13, false}, {13, 14, true}, {28, 28, true}};
+  for (const auto& [since_version, requested_opset, expect_allowzero] : cases) {
+    SCOPED_TRACE(since_version);
+    SCOPED_TRACE(requested_opset);
+    const auto* schema = OpSchemaRegistry::Schema("DepthToSpace", since_version, ONNX_DOMAIN);
+    ASSERT_NE(schema, nullptr);
+    EXPECT_TRUE(schema->HasContextDependentFunction());
+    for (const auto* mode : {"DCR", "CRD"}) {
+      SCOPED_TRACE(mode);
+      // Opset 1 predates the 'mode' attribute.
+      if (since_version == 1 && std::string(mode) == "CRD") {
+        continue;
+      }
+      NodeProto node;
+      node.set_op_type("DepthToSpace");
+      node.add_input("input");
+      node.add_output("output");
+      auto* blocksize = node.add_attribute();
+      blocksize->set_name("blocksize");
+      blocksize->set_i(2);
+      auto* mode_attr = node.add_attribute();
+      mode_attr->set_name("mode");
+      mode_attr->set_s(mode);
+
+      FunctionBodyBuildContextImpl ctx(node);
+      FunctionProto function;
+      ASSERT_TRUE(schema->BuildContextDependentFunction(ctx, function, requested_opset));
+
+      int transpose_count = 0;
+      int reshape_count = 0;
+      for (const auto& body_node : function.node()) {
+        if (body_node.op_type() == "Transpose") {
+          ++transpose_count;
+          const std::vector<int64_t> expected = std::string(mode) == "DCR"
+              ? std::vector<int64_t>{0, 3, 4, 1, 5, 2}
+              : std::vector<int64_t>{0, 1, 4, 2, 5, 3};
+          const auto& perm = body_node.attribute(0);
+          ASSERT_EQ(perm.ints_size(), 6);
+          for (int i = 0; i < 6; ++i) {
+            EXPECT_EQ(perm.ints(i), expected[i]);
+          }
+        }
+        if (body_node.op_type() == "Reshape") {
+          ++reshape_count;
+          ASSERT_EQ(body_node.attribute_size(), expect_allowzero ? 1 : 0);
+          if (expect_allowzero) {
+            EXPECT_EQ(body_node.attribute(0).name(), "allowzero");
+            EXPECT_EQ(body_node.attribute(0).i(), 1);
+          }
+        }
+      }
+      EXPECT_EQ(transpose_count, 1);
+      EXPECT_EQ(reshape_count, 2);
+    }
+  }
 }
 
 } // namespace ONNX_NAMESPACE::Test

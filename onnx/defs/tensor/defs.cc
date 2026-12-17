@@ -2048,53 +2048,6 @@ static bool BuildContextDependentFunctionBodySpaceToDepth(
   return true;
 }
 
-static bool BuildContextDependentFunctionBodyDepthToSpace(
-    const FunctionBodyBuildContext& ctx,
-    const OpSchema& schema,
-    FunctionProto& functionProto) {
-  const auto* blocksize_attr = ctx.getAttribute("blocksize");
-  if (blocksize_attr == nullptr || !blocksize_attr->has_i() || blocksize_attr->i() <= 0) {
-    return false;
-  }
-  const auto blocksize = blocksize_attr->i();
-  const auto block_area = checkedMultiply(blocksize, blocksize);
-  const auto* mode_attr = ctx.getAttribute("mode");
-  const std::string mode = (mode_attr != nullptr && mode_attr->has_s()) ? mode_attr->s() : "DCR";
-  if (mode != "DCR" && mode != "CRD") {
-    return false;
-  }
-
-  FunctionBuilder builder(functionProto);
-  builder.Const1D("blocksize", blocksize)
-      .Const1D("block_area", block_area)
-      .Const1D("zero", int64_t{0})
-      .Const1D("one", int64_t{1})
-      .Const1D("two", int64_t{2})
-      .Const1D("three", int64_t{3})
-      .Const1D("four", int64_t{4})
-      .Add("input_shape = Shape (input)")
-      .Add("N = Slice (input_shape, zero, one)")
-      .Add("C = Slice (input_shape, one, two)")
-      .Add("H = Slice (input_shape, two, three)")
-      .Add("W = Slice (input_shape, three, four)")
-      .Add("H_block = Mul (H, blocksize)")
-      .Add("W_block = Mul (W, blocksize)")
-      .Add("C_block = Div (C, block_area)");
-  if (mode == "DCR") {
-    builder.Add("tmp_shape = Concat <axis = 0> (N, blocksize, blocksize, C_block, H, W)")
-        .Add("tmp = Reshape <allowzero = 1> (input, tmp_shape)")
-        .Add("tmp_transposed = Transpose <perm = [0, 3, 4, 1, 5, 2]> (tmp)");
-  } else {
-    builder.Add("tmp_shape = Concat <axis = 0> (N, C_block, blocksize, blocksize, H, W)")
-        .Add("tmp = Reshape <allowzero = 1> (input, tmp_shape)")
-        .Add("tmp_transposed = Transpose <perm = [0, 1, 4, 2, 5, 3]> (tmp)");
-  }
-  builder.Add("output_shape = Concat <axis = 0> (N, C_block, H_block, W_block)")
-      .Add("output = Reshape <allowzero = 1> (tmp_transposed, output_shape)");
-  schema.BuildFunction(functionProto);
-  return true;
-}
-
 ONNX_OPERATOR_SET_SCHEMA(
     SpaceToDepth,
     28,
@@ -2232,7 +2185,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
           }
         })
-        .SetContextDependentFunctionBodyBuilder(BuildContextDependentFunctionBodyDepthToSpace));
+        .SetContextDependentFunctionBodyBuilder(BuildDepthToSpaceFunctionBody_opset14));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Tile,

@@ -12,8 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "onnx/common/assertions.h"
 #include "onnx/common/safe_math.h"
 #include "onnx/defs/doc_strings.h"
+#include "onnx/defs/function.h"
 #include "onnx/defs/tensor_proto_util.h"
 #include "onnx/defs/type_builders.h"
 
@@ -769,5 +771,78 @@ void oneHotShapeInference(InferenceContext& ctx, int version) {
       }
     }
   }
+}
+
+static bool BuildDepthToSpaceFunctionBody(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto,
+    int functionOpsetVersion) {
+  ONNX_ASSERT(functionOpsetVersion == 10 || functionOpsetVersion == 14)
+  const auto* blocksize_attr = ctx.getAttribute("blocksize");
+  if (blocksize_attr == nullptr || !blocksize_attr->has_i() || blocksize_attr->i() <= 0) {
+    return false;
+  }
+  const auto blocksize = blocksize_attr->i();
+  const auto block_area = checkedMultiply(blocksize, blocksize);
+  const auto* mode_attr = ctx.getAttribute("mode");
+  const std::string mode = (mode_attr != nullptr && mode_attr->has_s()) ? mode_attr->s() : "DCR";
+  if (mode != "DCR" && mode != "CRD") {
+    return false;
+  }
+
+  FunctionBuilder builder(functionProto);
+  builder.Const1D("blocksize", blocksize)
+      .Const1D("block_area", block_area)
+      .Const1D("zero", int64_t{0})
+      .Const1D("one", int64_t{1})
+      .Const1D("two", int64_t{2})
+      .Const1D("three", int64_t{3})
+      .Const1D("four", int64_t{4})
+      .Add("input_shape = Shape (input)")
+      .Add("N = Slice (input_shape, zero, one)")
+      .Add("C = Slice (input_shape, one, two)")
+      .Add("H = Slice (input_shape, two, three)")
+      .Add("W = Slice (input_shape, three, four)")
+      .Add("H_block = Mul (H, blocksize)")
+      .Add("W_block = Mul (W, blocksize)")
+      .Add("C_block = Div (C, block_area)");
+  if (mode == "DCR") {
+    builder.Add("tmp_shape = Concat <axis = 0> (N, blocksize, blocksize, C_block, H, W)");
+  } else {
+    builder.Add("tmp_shape = Concat <axis = 0> (N, C_block, blocksize, blocksize, H, W)");
+  }
+  builder.Add("tmp = Reshape (input, tmp_shape)");
+  // 'allowzero' is only available since Reshape-14; before that Reshape treats
+  // zeros in the target shape as dimension copies.
+  if (functionOpsetVersion == 14) {
+    builder.AddAttributeToNode("allowzero", int64_t{1});
+  }
+  if (mode == "DCR") {
+    builder.Add("tmp_transposed = Transpose <perm = [0, 3, 4, 1, 5, 2]> (tmp)");
+  } else {
+    builder.Add("tmp_transposed = Transpose <perm = [0, 1, 4, 2, 5, 3]> (tmp)");
+  }
+  builder.Add("output_shape = Concat <axis = 0> (N, C_block, H_block, W_block)")
+      .Add("output = Reshape (tmp_transposed, output_shape)");
+  if (functionOpsetVersion == 14) {
+    builder.AddAttributeToNode("allowzero", int64_t{1});
+  }
+  schema.BuildFunction(functionProto);
+  return true;
+}
+
+bool BuildDepthToSpaceFunctionBody_opset10(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto) {
+  return BuildDepthToSpaceFunctionBody(ctx, schema, functionProto, 10);
+}
+
+bool BuildDepthToSpaceFunctionBody_opset14(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto) {
+  return BuildDepthToSpaceFunctionBody(ctx, schema, functionProto, 14);
 }
 } // namespace ONNX_NAMESPACE

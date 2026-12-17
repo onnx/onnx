@@ -58,6 +58,22 @@ void KeepAspectRatioHelper(
     const std::vector<int64_t>& axes,
     std::vector<int64_t>& sizes_data);
 
+// Builds the function body of the DepthToSpace operator. The _opset10 variant
+// avoids the 'allowzero' attribute of Reshape (added in opset 14) so the body
+// can be expanded at opset 10-13; there Reshape treats zero values in the
+// target shape as dimension copies, so inputs with zero-sized dimensions are
+// not supported by that variant. The _opset14 variant uses 'allowzero = 1'
+// and reproduces the operator semantics exactly.
+bool BuildDepthToSpaceFunctionBody_opset10(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
+bool BuildDepthToSpaceFunctionBody_opset14(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto);
+
 std::function<void(OpSchema&)> PadDocGenerator(
     const char* description,
     const char* mode_description,
