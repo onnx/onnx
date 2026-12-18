@@ -13,7 +13,7 @@ for crashes, hangs, and sanitizer violations.
 |---|---|---|
 | `fuzz_checker.py` | `checker.check_model` | Raw bytes → protobuf parser |
 | `fuzz_compose.py` | `compose.merge_models` | Raw (length-prefixed model pair) **and** structured (toggle byte) |
-| `fuzz_external_data.py` | External-data metadata, read/write helpers, model loading, and `ModelContainer` | Structured bytes + disposable filesystem fixtures |
+| `fuzz_external_data.py` | External-data metadata, read/write helpers, model loading and saving | Structured bytes + disposable filesystem fixtures |
 | `fuzz_inliner.py` | `inliner.inline_local_functions`, `inline_selected_functions` (incl. schema functions) | Raw bytes **and** structured model with local functions (toggle byte) |
 | `fuzz_model_loader.py` | `load_model_from_string` + `checker.check_model` | Raw bytes → protobuf parser |
 | `fuzz_parser.py` | `parser.parse_model`, `parse_graph`, `parse_function`, `parse_node` | UTF-8 text (ONNX text format) |
@@ -189,8 +189,7 @@ expected errors.
 The six-byte input header selects the operation, location, duplicate-metadata
 flags, offset, length, and alternate location. Remaining bytes become bounded
 tensor data. This covers `ExternalDataInfo`, tensor and whole-model reads,
-single- and multi-tensor writes, `onnx.save_model`, and `ModelContainer` load and
-regular save/load paths. Filesystem concurrency is intentionally left to
+single- and multi-tensor writes, and `onnx.save_model`. Filesystem concurrency is intentionally left to
 deterministic regression tests rather than introducing scheduler-dependent fuzz
 results.
 
