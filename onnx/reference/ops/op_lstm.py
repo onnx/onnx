@@ -25,6 +25,7 @@ class CommonLSTM(OpRun):
         H_0: np.ndarray,
         C_0: np.ndarray,
         activations: list,
+        input_forget: int = 0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run a forward pass of the LSTM.
 
@@ -45,7 +46,7 @@ class CommonLSTM(OpRun):
             )
             i, o, f, c = np.split(gates, 4, -1)
             i = act_f(i + p_i * C_t)
-            if self.input_forget:
+            if input_forget:
                 # Coupled input and forget gates: f = 1 - i.
                 f = 1 - i
             else:
@@ -74,6 +75,7 @@ class CommonLSTM(OpRun):
         P: np.ndarray,
         num_directions: int,
         activations: list,
+        input_forget: int = 0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if self.direction not in {"forward", "reverse", "bidirectional"}:
             raise RuntimeError(f"Unknown direction {self.direction!r}.")
@@ -94,6 +96,7 @@ class CommonLSTM(OpRun):
                 H_0[0],
                 C_0[0],
                 activations[0],
+                input_forget,
             )
             # Add num_directions axis to outputs
             Y = np.expand_dims(Y, 1)
@@ -109,6 +112,7 @@ class CommonLSTM(OpRun):
                 H_0[0],
                 C_0[0],
                 activations[0],
+                input_forget,
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -124,6 +128,7 @@ class CommonLSTM(OpRun):
                 H_0[0],
                 C_0[0],
                 activations[0],
+                input_forget,
             )
             Yb, Yb_h, Yb_c = self._run_forward(
                 np.flip(X, axis=0),
@@ -134,6 +139,7 @@ class CommonLSTM(OpRun):
                 H_0[1],
                 C_0[1],
                 activations[1],
+                input_forget,
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -163,7 +169,7 @@ class CommonLSTM(OpRun):
         clip=None,  # noqa: ARG002
         direction=None,  # noqa: ARG002
         hidden_size=None,
-        input_forget=None,  # noqa: ARG002
+        input_forget=None,
         layout=None,  # noqa: ARG002
     ):
         # TODO: support overridden attributes.
@@ -215,6 +221,7 @@ class CommonLSTM(OpRun):
             P,
             num_directions=num_directions,
             activations=functions,
+            input_forget=input_forget,
         )
         Y = Y.astype(X.dtype)
 

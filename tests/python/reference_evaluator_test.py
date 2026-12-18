@@ -489,17 +489,44 @@ class TestReferenceEvaluator:
         np.testing.assert_allclose(Y_c, expected_c, rtol=rtol, atol=atol)
         np.testing.assert_allclose(Y_h, expected_h, rtol=rtol, atol=atol)
 
-    @pytest.mark.parametrize("input_forget", [0, 1])
-    def test_lstm_input_forget(self, input_forget: int) -> None:
-        # input_forget=1 couples the input and forget gates: f = 1 - i.
+    @staticmethod
+    def _lstm_input_forget_inputs() -> dict[str, np.ndarray]:
         hidden_size, input_size, batch_size, seq_length = 3, 2, 2, 4
         rng = np.random.default_rng(0)
         X = rng.uniform(-2, 2, (seq_length, batch_size, input_size))
         W = rng.uniform(-1, 1, (1, 4 * hidden_size, input_size))
         R = rng.uniform(-1, 1, (1, 4 * hidden_size, hidden_size))
         B = rng.uniform(-1, 1, (1, 8 * hidden_size))
-        X, W, R, B = (a.astype(np.float32) for a in (X, W, R, B))
+        return {
+            name: value.astype(np.float32)
+            for name, value in zip("XWRB", (X, W, R, B), strict=True)
+        }
 
+    @staticmethod
+    def _lstm_input_forget_expected(
+        X: np.ndarray, W: np.ndarray, R: np.ndarray, B: np.ndarray, input_forget: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        def sigmoid(x):
+            return 1 / (1 + np.exp(-x))
+
+        hidden_size = R.shape[-1]
+        h = np.zeros((X.shape[1], hidden_size), dtype=np.float32)
+        c = np.zeros_like(h)
+        for x in X:
+            gates = x @ W[0].T + h @ R[0].T + B[0, : 4 * hidden_size]
+            gates += B[0, 4 * hidden_size :]
+            i, o, f, g = np.split(gates, 4, axis=-1)
+            i = sigmoid(i)
+            f = 1 - i if input_forget else sigmoid(f)
+            c = f * c + i * np.tanh(g)
+            h = sigmoid(o) * np.tanh(c)
+        return h, c
+
+    @pytest.mark.parametrize("input_forget", [0, 1])
+    def test_lstm_input_forget(self, input_forget: int) -> None:
+        # input_forget=1 couples the input and forget gates: f = 1 - i.
+        feeds = self._lstm_input_forget_inputs()
+        hidden_size = feeds["R"].shape[-1]
         graph = make_graph(
             [
                 make_node(
@@ -513,7 +540,7 @@ class TestReferenceEvaluator:
             "lstm_input_forget",
             [
                 make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape))
-                for name, value in zip("XWRB", (X, W, R, B), strict=True)
+                for name, value in feeds.items()
             ],
             [
                 make_tensor_value_info("Y", TensorProto.FLOAT, None),
@@ -522,24 +549,63 @@ class TestReferenceEvaluator:
             ],
         )
         model = make_model(graph, opset_imports=[make_opsetid("", 14)])
-        _, Y_h, Y_c = ReferenceEvaluator(model).run(
-            None, {"X": X, "W": W, "R": R, "B": B}
+        _, Y_h, Y_c = ReferenceEvaluator(model).run(None, feeds)
+
+        h, c = self._lstm_input_forget_expected(**feeds, input_forget=input_forget)
+        np.testing.assert_allclose(Y_c[0], c, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(Y_h[0], h, rtol=1e-5, atol=1e-6)
+
+    @pytest.mark.parametrize("input_forget", [0, 1])
+    def test_lstm_input_forget_function_attribute_ref(self, input_forget: int) -> None:
+        # input_forget is a reference to an attribute of the calling function.
+        domain = "local"
+        feeds = self._lstm_input_forget_inputs()
+        hidden_size = feeds["R"].shape[-1]
+        lstm_node = make_node(
+            "LSTM", ["X", "W", "R", "B"], ["Y", "Y_h", "Y_c"], hidden_size=hidden_size
         )
+        lstm_node.attribute.append(
+            onnx.helper.make_attribute_ref(
+                "input_forget", AttributeProto.INT, ref_attr_name="coupled"
+            )
+        )
+        function = make_function(
+            domain,
+            "LocalLSTM",
+            ["X", "W", "R", "B"],
+            ["Y_h", "Y_c"],
+            [lstm_node],
+            [make_opsetid("", 14)],
+            attributes=["coupled"],
+        )
+        graph = make_graph(
+            [
+                make_node(
+                    "LocalLSTM",
+                    ["X", "W", "R", "B"],
+                    ["Y_h", "Y_c"],
+                    domain=domain,
+                    coupled=input_forget,
+                )
+            ],
+            "lstm_input_forget_function",
+            [
+                make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape))
+                for name, value in feeds.items()
+            ],
+            [
+                make_tensor_value_info("Y_h", TensorProto.FLOAT, None),
+                make_tensor_value_info("Y_c", TensorProto.FLOAT, None),
+            ],
+        )
+        model = make_model(
+            graph,
+            opset_imports=[make_opsetid("", 14), make_opsetid(domain, 1)],
+            functions=[function],
+        )
+        Y_h, Y_c = ReferenceEvaluator(model).run(None, feeds)
 
-        def sigmoid(x):
-            return 1 / (1 + np.exp(-x))
-
-        h = np.zeros((batch_size, hidden_size), dtype=np.float32)
-        c = np.zeros_like(h)
-        for x in X:
-            gates = x @ W[0].T + h @ R[0].T + B[0, : 4 * hidden_size]
-            gates += B[0, 4 * hidden_size :]
-            i, o, f, g = np.split(gates, 4, axis=-1)
-            i = sigmoid(i)
-            f = 1 - i if input_forget else sigmoid(f)
-            c = f * c + i * np.tanh(g)
-            h = sigmoid(o) * np.tanh(c)
-
+        h, c = self._lstm_input_forget_expected(**feeds, input_forget=input_forget)
         np.testing.assert_allclose(Y_c[0], c, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(Y_h[0], h, rtol=1e-5, atol=1e-6)
 
