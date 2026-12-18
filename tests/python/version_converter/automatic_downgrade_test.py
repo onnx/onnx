@@ -1271,3 +1271,51 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="external data"):
             onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("values", [[2, 0], [0, -1]])
+    @pytest.mark.parametrize("raw", [False, True])
+    @pytest.mark.parametrize("source", ["constant", "initializer"])
+    @pytest.mark.parametrize(
+        "elem_type", [onnx.TensorProto.INT32, onnx.TensorProto.INT64]
+    )
+    def test_gather_11_to_10_constant_indices(
+        self, elem_type, source, raw, values
+    ) -> None:
+        if raw:
+            indices = onnx.numpy_helper.from_array(
+                np.array(values, dtype=helper.tensor_dtype_to_np_dtype(elem_type)),
+                "indices",
+            )
+            assert indices.HasField("raw_data")
+        else:
+            indices = helper.make_tensor("indices", elem_type, [2], values)
+        nodes = [helper.make_node("Gather", ["data", "indices"], ["y"])]
+        initializers = []
+        if source == "constant":
+            nodes.insert(
+                0, helper.make_node("Constant", [], ["indices"], value=indices)
+            )
+        else:
+            initializers.append(indices)
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "gather",
+                [helper.make_tensor_value_info("data", onnx.TensorProto.FLOAT, [3, 4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 4])],
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        if min(values) < 0:
+            with pytest.raises(RuntimeError, match="negative indices"):
+                onnx.version_converter.convert_version(model, 10)
+            return
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        data = np.arange(12, dtype=np.float32).reshape(3, 4)
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, {"data": data})[0], data[values]
+        )
