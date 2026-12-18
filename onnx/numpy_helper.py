@@ -638,12 +638,13 @@ def _value_type(value: onnx.TensorProto | onnx.SequenceProto | onnx.MapProto) ->
         return value.data_type
     if isinstance(value, onnx.MapProto):
         return ("map", value.key_type, _value_type(value.values))
-    element_type = None
-    for element in (
+    elements: list[onnx.TensorProto | onnx.SequenceProto | onnx.MapProto] = [
         *value.tensor_values,
         *value.sequence_values,
         *value.map_values,
-    ):
+    ]
+    element_type = None
+    for element in elements:
         element_type = _merge_types(element_type, _value_type(element))
     return ("seq", value.elem_type, element_type)
 
