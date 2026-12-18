@@ -88,7 +88,9 @@ def update_inputs_outputs_dims(
     def update_dims(tensor: ValueInfoProto, dims: list[Any]) -> None:
         tensor_type = tensor.type.tensor_type
         if not tensor_type.HasField("shape"):
-            # Unknown rank: the provided dims define it.
+            # Unknown rank: the provided dims define it. No dims mean a scalar,
+            # which still needs the shape field to be present.
+            tensor_type.shape.SetInParent()
             for _ in dims:
                 tensor_type.shape.dim.add()
         elif len(tensor_type.shape.dim) != len(dims):

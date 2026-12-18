@@ -77,6 +77,15 @@ class TestToolsFunctions:
         assert [(d.dim_value, d.dim_param) for d in x_dims] == [(2, ""), (0, "n")]
         assert [(d.dim_value, d.dim_param) for d in y_dims] == [(2, ""), (0, "Y_1")]
 
+    def test_update_inputs_outputs_dim_unknown_rank_to_scalar(self) -> None:
+        updated = update_model_dims.update_inputs_outputs_dims(
+            self._identity_model(None), {"X": []}, {"Y": []}
+        )
+        for value_info in (updated.graph.input[0], updated.graph.output[0]):
+            tensor_type = value_info.type.tensor_type
+            assert tensor_type.HasField("shape")
+            assert len(tensor_type.shape.dim) == 0
+
     @pytest.mark.parametrize(
         "dims", [[2, 3, 4], [2]], ids=["more_dims_than_rank", "fewer_dims_than_rank"]
     )
