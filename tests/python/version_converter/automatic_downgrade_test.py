@@ -1354,3 +1354,50 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="external data"):
             onnx.version_converter.convert_version(model, 9)
+
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    def test_slice_10_to_9_initializers(self, shared) -> None:
+        values = {"starts": [1, 1], "ends": [3, 3], "axes": [0, -1], "steps": [1, 1]}
+        initializers = [
+            helper.make_tensor(name, onnx.TensorProto.INT64, [2], value)
+            for name, value in values.items()
+        ]
+        nodes = [helper.make_node("Slice", ["x", *values], ["y"])]
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])]
+        # Another node or a graph output keeps starts and axes alive.
+        kept = {"starts", "axes"} if shared else set()
+        for name in sorted(kept):
+            output = name
+            if shared == "node":
+                output = f"{name}_copy"
+                nodes.append(helper.make_node("Identity", [name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, onnx.TensorProto.INT64, [2])
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        slice_node = next(n for n in converted.graph.node if n.op_type == "Slice")
+        assert list(slice_node.input) == ["x"]
+        assert {
+            a.name: helper.get_attribute_value(a) for a in slice_node.attribute
+        } == {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1]}
+        assert {t.name for t in converted.graph.initializer} == kept
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)
