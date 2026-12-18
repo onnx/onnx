@@ -14,20 +14,47 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 
-def _infer(op_type, version, x_shape, constants, **attrs):
+def _infer(
+    op_type,
+    version,
+    x_shape,
+    constants,
+    *,
+    shapeless_input=None,
+    runtime_input=None,
+    **attrs,
+):
     names = ["x", *constants]
+    inputs = [helper.make_tensor_value_info("x", TensorProto.FLOAT, x_shape)]
+    value_info = []
+    if shapeless_input is not None:
+        value_info.append(
+            helper.make_tensor_value_info(shapeless_input, TensorProto.INT64, None)
+        )
+    if runtime_input is not None:
+        inputs.append(
+            helper.make_tensor_value_info(runtime_input, TensorProto.INT64, None)
+        )
     graph = helper.make_graph(
         [helper.make_node(op_type, names, ["y"], **attrs)],
         "test",
-        [helper.make_tensor_value_info("x", TensorProto.FLOAT, x_shape)],
+        inputs,
         [helper.make_empty_tensor_value_info("y")],
-        [numpy_helper.from_array(value, name) for name, value in constants.items()],
+        [
+            numpy_helper.from_array(value, name)
+            for name, value in constants.items()
+            if value is not None
+        ],
+        value_info=value_info,
     )
     model = helper.make_model(
         graph, opset_imports=[helper.make_opsetid("", version)], ir_version=10
     )
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    return [d.dim_value for d in inferred.graph.output[0].type.tensor_type.shape.dim]
+    return [
+        d.dim_value if d.HasField("dim_value") else None
+        for d in inferred.graph.output[0].type.tensor_type.shape.dim
+    ]
 
 
 def _i64(values, shape=None):
@@ -64,6 +91,44 @@ def test_slice_accepts_1d_inputs(version):
         "steps": _i64([1, 1]),
     }
     assert _infer("Slice", version, [4, 5], constants) == [2, 2]
+
+
+@pytest.mark.parametrize("version", SLICE_VERSIONS)
+@pytest.mark.parametrize("name", ["axes", "steps"])
+@pytest.mark.parametrize("rank", [1, 2])
+def test_slice_optional_initializer_without_declared_shape(version, name, rank):
+    constants = {
+        "starts": _i64([0]),
+        "ends": _i64([4]),
+        "axes": _i64([1]),
+        "steps": _i64([2]),
+    }
+    if rank == 1:
+        assert _infer("Slice", version, [4, 7], constants, shapeless_input=name) == [
+            4,
+            2,
+        ]
+        return
+    constants[name] = constants[name].reshape(1, 1)
+    with pytest.raises(onnx.shape_inference.InferenceError, match=f"'{name}' must"):
+        _infer("Slice", version, [4, 7], constants, shapeless_input=name)
+
+
+@pytest.mark.parametrize("version", SLICE_VERSIONS)
+@pytest.mark.parametrize("name", ["axes", "steps"])
+def test_slice_optional_runtime_input_without_declared_shape(version, name):
+    constants = {"starts": _i64([0]), "ends": _i64([4]), "axes": _i64([1])}
+    constants[name] = None
+    assert _infer("Slice", version, [4, 7], constants, runtime_input=name) == [
+        None,
+        None,
+    ]
+
+
+@pytest.mark.parametrize("version", SLICE_VERSIONS)
+def test_slice_omitted_axes_with_steps(version):
+    constants = {"starts": _i64([0]), "ends": _i64([4]), "": None, "steps": _i64([2])}
+    assert _infer("Slice", version, [4, 7], constants) == [2, 7]
 
 
 @pytest.mark.parametrize("version", SLICE_VERSIONS)

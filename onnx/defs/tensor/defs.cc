@@ -1353,8 +1353,10 @@ ONNX_OPERATOR_SET_SCHEMA(
           // or set and is initializer.
           const TensorProto* startsInitializer = ctx.getInputData(1);
           const TensorProto* endsInitializer = ctx.getInputData(2);
-          const TensorProto* axesInitializer = hasInputShape(ctx, 3) ? ctx.getInputData(3) : nullptr;
-          const TensorProto* stepsInitializer = hasInputShape(ctx, 4) ? ctx.getInputData(4) : nullptr;
+          const bool hasAxes = ctx.hasInput(3);
+          const bool hasSteps = ctx.hasInput(4);
+          const TensorProto* axesInitializer = hasAxes ? ctx.getInputData(3) : nullptr;
+          const TensorProto* stepsInitializer = hasSteps ? ctx.getInputData(4) : nullptr;
           for (const auto& [initializer, input_name] :
                {std::pair<const TensorProto*, const char*>{startsInitializer, "starts"},
                 {endsInitializer, "ends"},
@@ -1365,8 +1367,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
           }
 
-          if (!startsInitializer || !endsInitializer || (hasInputShape(ctx, 3) && !ctx.getInputData(3)) ||
-              (hasInputShape(ctx, 4) && !ctx.getInputData(4))) {
+          if (!startsInitializer || !endsInitializer || (hasAxes && !axesInitializer) ||
+              (hasSteps && !stepsInitializer)) {
             const auto input_rank = ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size();
             // we can infer the output rank - it never changes
             for (int i = 0; i < input_rank; ++i) {
