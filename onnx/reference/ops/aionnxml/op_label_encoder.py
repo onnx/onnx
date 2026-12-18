@@ -79,8 +79,14 @@ class _LabelEncoder(OpRunAiOnnxMl):
                 return nan_keys.get(_float_bits(x), defval)
             return classes.get(x, defval)
 
-        lookup_func = np.vectorize(lookup, otypes=[otype])
-        output = lookup_func(x)
+        if nan_keys and not self.nan_key_matches_any_nan:
+            # Keep NumPy scalars intact: boxing as Python floats quiets signaling NaNs.
+            output = np.array([lookup(value) for value in x.flat], dtype=otype).reshape(
+                x.shape
+            )
+        else:
+            lookup_func = np.vectorize(lookup, otypes=[otype])
+            output = lookup_func(x)
         if output.dtype == object:
             output = output.astype(np.str_)
         return (output,)
