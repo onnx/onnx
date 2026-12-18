@@ -941,17 +941,48 @@ class TestComposeFunctions:
     """
 
     def test_overlapping_names_inside_subgraphs(self) -> None:
-        """Names defined inside subgraphs collide with names in the other graph."""
+        """Names defined in subgraphs of g2 collide with main-scope names of g1."""
         with_subgraph = parser.parse_model(self._SUBGRAPH_MODEL).graph
         flat = parser.parse_model(self._FLAT_MODEL).graph
         assert compose.check_overlapping_names(flat, with_subgraph, [("Z", "X")]) == [
             ("edge", ["t"])
         ]
-        assert compose.check_overlapping_names(with_subgraph, flat, [("A", "B")]) == [
-            ("edge", ["t"])
-        ]
         with pytest.raises(ValueError, match="Found repeated edge names: t"):
             compose.merge_graphs(flat, with_subgraph, io_map=[("Z", "X")])
+
+    def test_later_node_output_is_not_visible_in_earlier_subgraph(self) -> None:
+        """Subgraphs of g1 may define a name that a later node of g2 outputs."""
+        with_subgraph = parser.parse_model(self._SUBGRAPH_MODEL)
+        flat = parser.parse_model(self._FLAT_MODEL)
+        assert (
+            compose.check_overlapping_names(
+                with_subgraph.graph, flat.graph, [("A", "B")]
+            )
+            == []
+        )
+        merged = compose.merge_models(with_subgraph, flat, io_map=[("A", "B")])
+        checker.check_model(merged, full_check=True)
+
+    @pytest.mark.parametrize("sparse", [False, True])
+    @pytest.mark.parametrize("initializer_in_first", [False, True])
+    def test_initializer_overlaps_name_inside_subgraph(
+        self, sparse: bool, initializer_in_first: bool
+    ) -> None:
+        """Initializers collide even if no main-scope node reads them."""
+        with_subgraph = parser.parse_model(self._SUBGRAPH_MODEL).graph
+        other = parser.parse_graph(
+            "other (float[2] B) => (float[2] Z) { Z = Identity (B) }"
+        )
+        if sparse:
+            other.sparse_initializer.add().values.name = "t"
+        else:
+            other.initializer.add().name = "t"
+        g1, g2, io_map = (
+            (other, with_subgraph, [("Z", "X")])
+            if initializer_in_first
+            else (with_subgraph, other, [("A", "B")])
+        )
+        assert compose.check_overlapping_names(g1, g2, io_map) == [("edge", ["t"])]
 
     def test_same_local_names_in_both_subgraphs_are_not_overlap(self) -> None:
         """Subgraphs of different graphs have separate scopes and may share names."""

@@ -39,11 +39,7 @@ def check_overlapping_names(
     def _overlapping(c1: list[str], c2: list[str]) -> list[str]:
         return list(set(c1) & set(c2))
 
-    def _edge_names(
-        graph: GraphProto,
-        exclude: set[str] | None = None,
-        include_subgraphs: bool = False,
-    ) -> list[str]:
+    def _edge_names(graph: GraphProto, exclude: set[str] | None = None) -> list[str]:
         if exclude is None:
             exclude = set()
         edges = [
@@ -58,13 +54,26 @@ def check_overlapping_names(
             for o in n.output:
                 if o != "" and o not in exclude:
                     edges.append(o)  # noqa: PERF401
-            if include_subgraphs:
-                for attr in n.attribute:
-                    if attr.HasField("g"):
-                        edges.extend(_edge_names(attr.g, exclude, True))
-                    for subgraph in attr.graphs:
-                        edges.extend(_edge_names(subgraph, exclude, True))
         return edges
+
+    def _input_and_initializer_names(graph: GraphProto) -> set[str]:
+        names = {entry.name for entry in graph.input}
+        names.update(entry.name for entry in graph.initializer)
+        names.update(entry.values.name for entry in graph.sparse_initializer)
+        return names
+
+    def _names_defined_in_subgraphs(graph: GraphProto) -> set[str]:
+        names: set[str] = set()
+        for node in graph.node:
+            for attr in node.attribute:
+                subgraphs = [attr.g] if attr.HasField("g") else []
+                for subgraph in (*subgraphs, *attr.graphs):
+                    names |= _input_and_initializer_names(subgraph)
+                    for inner_node in subgraph.node:
+                        names.update(inner_node.output)
+                    names |= _names_defined_in_subgraphs(subgraph)
+        names.discard("")
+        return names
 
     result = []
 
@@ -72,19 +81,18 @@ def check_overlapping_names(
         io_map = []
     io_map_inputs = {elem[1] for elem in io_map}
 
-    # Names defined in a subgraph (If, Loop or Scan body) must not reuse a name
-    # of the other graph's main scope. Subgraphs of the two graphs have separate
-    # scopes, so they may share names with each other.
     g1_edges = _edge_names(g1)
-    g2_edges = _edge_names(g2, exclude=io_map_inputs)
-    overlap = _overlapping(g1_edges, g2_edges)
-    subgraph_overlap = set(
-        _overlapping(
-            g1_edges, _edge_names(g2, exclude=io_map_inputs, include_subgraphs=True)
-        )
-        + _overlapping(_edge_names(g1, include_subgraphs=True), g2_edges)
-    ).difference(overlap)
-    overlap += sorted(subgraph_overlap)
+    overlap = _overlapping(g1_edges, _edge_names(g2, exclude=io_map_inputs))
+    # A name defined in a subgraph (If, Loop or Scan body) must differ from the
+    # outer names visible there. The nodes of g2 follow those of g1, so subgraphs
+    # of g2 see every main-scope name of g1, while subgraphs of g1 only see the
+    # inputs and initializers of g2. Inputs of g2 in io_map are not kept.
+    visible_in_g2 = _input_and_initializer_names(g1).union(g1_edges)
+    visible_in_g1 = _input_and_initializer_names(g2) - io_map_inputs
+    subgraph_overlap = (visible_in_g2 & _names_defined_in_subgraphs(g2)) | (
+        visible_in_g1 & _names_defined_in_subgraphs(g1)
+    )
+    overlap += sorted(subgraph_overlap.difference(overlap))
     if overlap:
         result.append(("edge", overlap))
 
