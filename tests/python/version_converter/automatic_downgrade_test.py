@@ -1308,3 +1308,64 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="cannot be represented exactly"):
             onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    @pytest.mark.parametrize("source", ["constant", "initializer"])
+    def test_pad_11_to_10_inputs_removed_only_when_unused(self, source, shared) -> None:
+        tensors = [
+            helper.make_tensor("pads", onnx.TensorProto.INT64, [4], [1, 1, 1, 1]),
+            helper.make_tensor("value", onnx.TensorProto.FLOAT, [], [1.5]),
+        ]
+        nodes = []
+        initializers = []
+        if source == "constant":
+            nodes = [
+                helper.make_node("Constant", [], [t.name], value=t) for t in tensors
+            ]
+        else:
+            initializers = tensors
+        nodes.append(helper.make_node("Pad", ["x", "pads", "value"], ["y"]))
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [4, 5])]
+        # Another node or a graph output keeps pads and value alive.
+        for tensor in tensors if shared else []:
+            output = tensor.name
+            if shared == "node":
+                output = f"{tensor.name}_copy"
+                nodes.append(helper.make_node("Identity", [tensor.name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, tensor.data_type, tensor.dims)
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "pad",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        pad = next(node for node in converted.graph.node if node.op_type == "Pad")
+        assert list(pad.input) == ["x"]
+        assert {a.name: helper.get_attribute_value(a) for a in pad.attribute} == {
+            "pads": [1, 1, 1, 1],
+            "value": 1.5,
+        }
+        constants = {
+            node.output[0]
+            for node in converted.graph.node
+            if node.op_type == "Constant"
+        }
+        remaining = constants | {t.name for t in converted.graph.initializer}
+        assert remaining == (set() if shared is None else {"pads", "value"})
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)
