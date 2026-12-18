@@ -74,6 +74,7 @@ Checks: >-
   -readability-implicit-bool-conversion,
   -readability-isolate-declaration,
   -readability-magic-numbers,
+  -readability-redundant-typename,
   -readability-uppercase-literal-suffix,
   -readability-use-anyofallof,
   -readability-use-concise-preprocessor-directives,
@@ -81,8 +82,8 @@ Checks: >-
 # Checks that only fire on C++20 or later (modernize-use-constraints,
 # modernize-use-designated-initializers, modernize-use-integer-sign-comparison,
 # modernize-use-ranges, modernize-use-starts-ends-with,
-# readability-container-contains) stay disabled for now and are enabled in
-# follow-up changes, one check per change.
+# readability-container-contains, readability-redundant-typename) stay disabled
+# for now and are enabled in follow-up changes, one check per change.
 
 # Lint ONNX headers; exclude generated *.pb.h, third_party, deps, and hidden build/env dirs.
 HeaderFilterRegex: 'onnx/'
