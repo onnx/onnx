@@ -94,8 +94,9 @@ class BatchNormalization_7(OpRun):
     def _run(
         self, x, scale, bias, mean, var, epsilon=None, momentum=None, spatial=None
     ):
-        # Opset 7 removed is_test: one output is test mode, five outputs training mode.
-        if len(self.onnx_node.output) == 1:
+        # Opset 7 removed is_test: the node runs in training mode when any of the
+        # optional outputs is present. An empty name marks an omitted output.
+        if not any(self.onnx_node.output[1:]):
             res = _batchnorm_test_mode(
                 x, scale, bias, mean, var, epsilon=epsilon, spatial=spatial
             )

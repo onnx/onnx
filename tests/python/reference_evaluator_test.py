@@ -6423,9 +6423,12 @@ class TestReferenceEvaluator:
     @pytest.mark.parametrize("opset", [6, 7, 8])
     @pytest.mark.parametrize("spatial", [0, 1])
     @pytest.mark.parametrize("training", [False, True])
-    def test_batch_normalization_opset6_to_8(self, opset, spatial, training):
-        # Opset 6 selects the mode with is_test; opsets 7 and 8 with the number
-        # of outputs. spatial=0 uses per-activation parameters of shape (C, D1).
+    @pytest.mark.parametrize("padded", [False, True])
+    def test_batch_normalization_opset6_to_8(self, opset, spatial, training, padded):
+        # Opset 6 selects the mode with is_test; opsets 7 and 8 with the
+        # presence of the training outputs, where an empty name marks an
+        # omitted optional output. spatial=0 uses per-activation parameters of
+        # shape (C, D1).
         rng = np.random.default_rng(0)
         x = rng.standard_normal((4, 2, 3)).astype(np.float32)
         param_shape = (2,) if spatial else (2, 3)
@@ -6434,11 +6437,13 @@ class TestReferenceEvaluator:
         )
         var = rng.uniform(0.5, 2.0, param_shape).astype(np.float32)
         feeds = {"X": x, "scale": scale, "B": bias, "mean": mean, "var": var}
-        output_names = ["Y"]
-        if training:
-            output_names.extend(
-                ["output_mean", "output_var", "saved_mean", "saved_var"]
-            )
+        output_names = ["Y", "output_mean", "output_var", "saved_mean", "saved_var"]
+        if not training:
+            output_names[1:] = [""] * 4
+        elif padded:
+            output_names[3:] = ["", ""]
+        if not padded:
+            output_names = [name for name in output_names if name]
         attributes = {"epsilon": 1e-5, "momentum": 0.8, "spatial": spatial}
         if opset == 6:
             attributes["is_test"] = int(not training)
@@ -6454,6 +6459,7 @@ class TestReferenceEvaluator:
                 [
                     make_tensor_value_info(name, TensorProto.FLOAT, None)
                     for name in output_names
+                    if name
                 ],
             ),
             opset_imports=[make_opsetid("", opset)],
@@ -6480,6 +6486,9 @@ class TestReferenceEvaluator:
                     stat_var,
                 ]
             )
+        expected = [
+            want for name, want in zip(output_names, expected, strict=False) if name
+        ]
         assert len(actual) == len(expected)
         for got, want in zip(actual, expected, strict=True):
             np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-6)
