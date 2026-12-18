@@ -7575,6 +7575,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -7658,6 +7659,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
