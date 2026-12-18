@@ -4,6 +4,7 @@
 
 #include "onnx/inliner/inliner.h"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <string>
@@ -554,6 +555,10 @@ struct InlinerImpl {
   const ISchemaRegistry* schema_registry = nullptr;
   NameGenerator name_generator;
   int inline_count = 0;
+  // The kept function whose body is being processed, or nullptr for the main graph.
+  const FunctionProto* current_function = nullptr;
+  // Ids of model-local functions with a call site that was not inlined. They are kept.
+  std::unordered_set<std::string> still_called;
 
   // Construct inliner for inlining call-sites inside main graph of a model.
   InlinerImpl(
@@ -569,6 +574,32 @@ struct InlinerImpl {
 
   ~InlinerImpl() = default;
 
+  // A call node in a kept function can pass on an attribute of that function, as in
+  // `B <alpha = @a>`. If a call of the kept function omits `a`, the call node omits alpha,
+  // and B uses its default for alpha. Inlining B turns its references to @alpha into
+  // references to @a, which are dropped when `a` is omitted, so the default would be lost.
+  // Returns true if the node passes on such an attribute: one for which the callee has a
+  // default and the kept function has none.
+  bool LosesCalleeDefault(const NodeProto& node, const std::function<bool(const std::string&)>& callee_has_default)
+      const {
+    if (current_function == nullptr) {
+      return false;
+    }
+    const auto& enclosing_defaults = current_function->attribute_proto();
+    for (const auto& attr : node.attribute()) {
+      const std::string& ref = attr.ref_attr_name();
+      if (ref.empty() || !callee_has_default(attr.name())) {
+        continue;
+      }
+      if (std::none_of(enclosing_defaults.begin(), enclosing_defaults.end(), [&](const AttributeProto& value) {
+            return value.name() == ref && internal::AttributeBinder::DefaultHasValue(value);
+          })) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool GetCallee(NodeProto& node, FunctionProto& callee, int64_t& target_version) {
     const std::string& domain = node.domain();
     const std::string& function_name = node.op_type();
@@ -579,6 +610,15 @@ struct InlinerImpl {
     if (function_map != nullptr) {
       if (auto iter = this->function_map->find(GetCalleeId(node)); iter != this->function_map->end()) {
         const auto& [func_ptr, version] = iter->second;
+        const auto& defaults = func_ptr->attribute_proto();
+        if (LosesCalleeDefault(node, [&](const std::string& name) {
+              return std::any_of(defaults.begin(), defaults.end(), [&](const AttributeProto& value) {
+                return value.name() == name && internal::AttributeBinder::DefaultHasValue(value);
+              });
+            })) {
+          still_called.insert(iter->first);
+          return false;
+        }
         callee = *func_ptr;
         target_version = version;
         return true;
@@ -590,6 +630,13 @@ struct InlinerImpl {
 
       if (op_schema == nullptr) {
         // If the schema is not found, we cannot inline the function.
+        return false;
+      }
+      if (LosesCalleeDefault(node, [&](const std::string& name) {
+            const auto& attributes = op_schema->attributes();
+            auto it = attributes.find(name);
+            return it != attributes.end() && it->second.default_value.type() != AttributeProto::UNDEFINED;
+          })) {
         return false;
       }
 
@@ -693,9 +740,12 @@ struct InlinerImpl {
    * @param function Mutable function
    */
   void ProcessFunction(FunctionProto& function) {
+    const FunctionProto* enclosing = current_function;
+    current_function = &function;
     auto* nodes = function.mutable_node();
     auto* value_infos = function.mutable_value_info();
     Process(*nodes, *value_infos);
+    current_function = enclosing;
   }
 
   // Erase every model-local function whose id appears in `inlined`.
@@ -769,6 +819,24 @@ struct InlinerImpl {
 
     for (auto* function_ptr : non_inlined_functions) {
       inliner.ProcessFunction(*function_ptr);
+    }
+
+    // A selected function with a call site that was not inlined is kept. Process its body
+    // as well, since it can call other selected functions, which are removed below.
+    std::unordered_set<std::string> processed;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (auto& function : *model.mutable_functions()) {
+        const auto id = GetFunctionImplId(function);
+        if (inliner.still_called.count(id) > 0 && processed.insert(id).second) {
+          inliner.ProcessFunction(function);
+          changed = true;
+        }
+      }
+    }
+    for (const auto& id : inliner.still_called) {
+      map.erase(id);
     }
 
     // Remove all inlined model-local functions.
