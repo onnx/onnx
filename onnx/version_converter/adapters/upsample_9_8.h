@@ -22,52 +22,26 @@ struct Upsample_9_8 final : public Adapter {
 
   void adapt_upsample_9_8(const std::shared_ptr<Graph>& graph, Node* node) const {
     const ArrayRef<Value*>& inputs = node->inputs();
-    const std::vector<Tensor>& initializers = graph->initializers();
 
     ONNX_ASSERTM(inputs.size() == 2, "Upsample in opset 9 needs to have 2 inputs.")
     // Safe to access inputs[1] after assertion above
-    std::string scale_input_name = inputs[1]->uniqueName();
     Value* scales = inputs[1];
+    const Tensor* tensor = FindConstantTensor(*graph, scales);
+    ONNX_ASSERTM(
+        tensor != nullptr || graph->getInitializer(scales->uniqueName()) == graph->initializers().end(),
+        "Upsample scales must be constant; overridable initializers cannot be converted to attributes.")
+    ONNX_ASSERTM(tensor != nullptr, "Unsupported conversion due to unavailable input: scale")
+    AssertTensorDataLoaded(*tensor);
 
-    for (const auto& initializer : initializers) {
-      if (initializer.name() == inputs[1]->uniqueName()) {
-        ONNX_ASSERTM(
-            graph->is_constant_initializer(scales),
-            "Upsample scales must be constant; overridable initializers cannot be converted to attributes.")
-        std::vector<float> value = ParseData<float>(&initializer);
-        std::vector<double> d_values;
-        d_values.reserve(value.size());
-        for (float j : value) {
-          d_values.push_back(static_cast<double>(j));
-        }
-        node->fs_(kscales, std::move(d_values));
-
-        node->removeInput(1);
-        if (scales->uses().empty()) {
-          graph->eraseInitializer(scale_input_name);
-        }
-        return;
-      }
+    std::vector<float> value = ParseData<float>(tensor);
+    std::vector<double> d_values;
+    d_values.reserve(value.size());
+    for (float j : value) {
+      d_values.push_back(static_cast<double>(j));
     }
-
-    for (Node* op : graph->nodes()) {
-      if (op->kind() == kConstant && !op->outputs().empty() && op->outputs()[0]->uniqueName() == scale_input_name) {
-        std::vector<float> value = ParseData<float>(&op->t(kvalue));
-        std::vector<double> d_values;
-        d_values.reserve(value.size());
-        for (float j : value) {
-          d_values.push_back(static_cast<double>(j));
-        }
-        node->fs_(kscales, std::move(d_values));
-        node->removeInput(1);
-        if (scales->uses().empty()) {
-          op->destroy();
-        }
-        return;
-      }
-    }
-
-    ONNX_ASSERTM(false, "Unsupported conversion due to unavailable input: scale")
+    node->fs_(kscales, std::move(d_values));
+    node->removeInput(1);
+    RemoveUnusedConstant(*graph, scales);
   }
 
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
