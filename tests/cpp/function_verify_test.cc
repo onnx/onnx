@@ -458,28 +458,28 @@ TEST(FunctionVerification, VerifyFunctionExpansionWithNestedCaptures) {
 TEST(FunctionVerification, VerifyFunctionExpandHelper) {
   GraphProto graph;
   NodeProto* new_node = graph.add_node();
-  new_node->set_op_type("MeanVarianceNormalization");
+  new_node->set_op_type("LeakyRelu");
 
-  const auto* const schema = OpSchemaRegistry::Schema("MeanVarianceNormalization", 9, "");
+  const auto* const schema = OpSchemaRegistry::Schema("LeakyRelu", 16, "");
+  ASSERT_NE(schema, nullptr);
   const FunctionProto* func = schema->GetFunction();
-  const auto default_axes_attribute = schema->attributes().at("axes").default_value;
+  ASSERT_NE(func, nullptr);
+  const auto default_alpha_attribute = schema->attributes().at("alpha").default_value;
 
   FunctionExpandHelper(*new_node, *func, graph);
 
   for (const auto& node : graph.node()) {
-    if (node.op_type() == "ReduceMean") {
+    if (node.op_type() == "Constant" && node.output(0).find("Alpha") != std::string::npos) {
+      ASSERT_EQ(node.attribute_size(), 1);
       const auto& attr = node.attribute(0);
-      EXPECT_EQ(attr.name(), "axes");
-      EXPECT_EQ(attr.ints().size(), default_axes_attribute.ints().size());
-
-      for (int i = 0; i < default_axes_attribute.ints().size(); ++i) {
-        EXPECT_EQ(attr.ints(i), default_axes_attribute.ints(i));
-      }
+      EXPECT_EQ(attr.name(), "value_float");
+      EXPECT_FALSE(attr.has_ref_attr_name());
+      EXPECT_EQ(attr.f(), default_alpha_attribute.f());
       return;
     }
   }
-  FAIL() << "During expanding MeanVarianceNormalization function, "
-         << "the default attribute `axes` has not been assigned to ReduceMean op.";
+  FAIL() << "During expanding LeakyRelu function, "
+         << "the default attribute `alpha` has not been assigned to the Alpha Constant.";
 }
 
 TEST(FunctionVerification, VerifyContextDependentFunctionExpansionWithOptionalInput) {

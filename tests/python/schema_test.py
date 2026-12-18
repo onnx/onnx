@@ -17,10 +17,76 @@ from onnx.reference import ReferenceEvaluator
 
 MOD_OPSET_13 = 13
 MOD_OPSET_28 = 28
+MVN_OPSET_9 = 9
 MVN_LEGACY_OPSET = 13
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+# Static function bodies of MeanVarianceNormalization-9 and -13 before #8920.
+_MVN_OLD_BODY_REDUCE_MEAN_ATTRIBUTE = """{
+    Exponent = Constant <value = float {2.0}>()
+    Epsilon = Constant <value = float {1e-9}>()
+    X_RM = ReduceMean <axes : ints = @axes> (X)
+    EX_squared = Pow (X_RM, Exponent)
+    X_squared = Pow (X, Exponent)
+    E_Xsquared = ReduceMean <axes : ints = @axes> (X_squared)
+    Variance = Sub (E_Xsquared, EX_squared)
+    STD = Sqrt (Variance)
+    X_variance = Sub (X, X_RM)
+    Processed_STD = Add (STD, Epsilon)
+    Y = Div (X_variance, Processed_STD)
+}"""
+_MVN_OLD_BODY_REDUCE_MEAN_INPUT = """{
+    Exponent = Constant <value = float {2.0}>()
+    Epsilon = Constant <value = float {1e-9}>()
+    axes = Constant <value_ints: ints = @axes>()
+    X_RM = ReduceMean (X, axes)
+    EX_squared = Pow (X_RM, Exponent)
+    X_squared = Pow (X, Exponent)
+    E_Xsquared = ReduceMean (X_squared, axes)
+    Variance = Sub (E_Xsquared, EX_squared)
+    STD = Sqrt (Variance)
+    X_variance = Sub (X, X_RM)
+    Processed_STD = Add (STD, Epsilon)
+    Y = Div (X_variance, Processed_STD)
+}"""
+
+# (rtol, atol) for comparing the function body with NumPy.
+_MVN_TOLERANCE = {
+    TensorProto.FLOAT: (1e-5, 1e-5),
+    TensorProto.DOUBLE: (1e-12, 1e-12),
+    TensorProto.FLOAT16: (1e-3, 4e-3),
+    TensorProto.BFLOAT16: (1e-2, 4e-2),
+}
+
+
+def _mvn_model(opset: int, elem_type: int, axes: list[int] | None) -> onnx.ModelProto:
+    attributes = {} if axes is None else {"axes": axes}
+    node = helper.make_node("MeanVarianceNormalization", ["X"], ["Y"], **attributes)
+    graph = helper.make_graph(
+        [node],
+        "mvn",
+        [helper.make_tensor_value_info("X", elem_type, [2, 3, 4, 5])],
+        [helper.make_tensor_value_info("Y", elem_type, [2, 3, 4, 5])],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+
+
+def _mvn_older_opset_versions(x: np.ndarray, axes: list[int] | None) -> np.ndarray:
+    """MeanVarianceNormalization-9 and -13; float16 and bfloat16 computed in float."""
+    compute_x = (
+        x.astype(np.float32)
+        if x.dtype in (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+        else x
+    )
+    reduce_axes = tuple(axes) if axes is not None else (0, 2, 3)
+    mean = np.mean(compute_x, axis=reduce_axes, keepdims=True)
+    variance = np.mean(
+        np.square(compute_x), axis=reduce_axes, keepdims=True
+    ) - np.square(mean)
+    epsilon = np.asarray(np.float32(1e-9), dtype=compute_x.dtype)
+    return ((compute_x - mean) / (np.sqrt(variance) + epsilon)).astype(x.dtype)
 
 
 class TestSchema:
@@ -107,13 +173,149 @@ class TestSchema:
         )
         assert linked_constant.attribute[0].ref_attr_name == "epsilon"
 
-    def test_mean_variance_normalization_legacy_static_function(self) -> None:
-        schema = defs.get_schema("MeanVarianceNormalization", 28)
-        assert schema.since_version == MVN_LEGACY_OPSET
-        assert schema.has_function
-        assert not schema.has_context_dependent_function
-        assert schema.function_body.name == "MeanVarianceNormalization"
-        assert all(node.op_type != "Cast" for node in schema.function_body.node)
+    @pytest.mark.parametrize("opset", [9, 13, 17, 18, 28])
+    def test_mean_variance_normalization_older_opset_versions_schema(
+        self, opset: int
+    ) -> None:
+        schema = defs.get_schema("MeanVarianceNormalization", opset)
+        assert schema.since_version == (
+            MVN_OPSET_9 if opset < MVN_LEGACY_OPSET else MVN_LEGACY_OPSET
+        )
+        # The function bodies are built for the input type (see #8920).
+        assert not schema.has_function
+        assert schema.has_context_dependent_function
+        assert schema.node_determinism == defs.OpSchema.NodeDeterminism.Deterministic
+
+    @pytest.mark.parametrize(
+        ("schema_opset", "opset", "old_body"),
+        [
+            (9, 9, _MVN_OLD_BODY_REDUCE_MEAN_ATTRIBUTE),
+            (13, 13, _MVN_OLD_BODY_REDUCE_MEAN_ATTRIBUTE),
+            (28, 18, _MVN_OLD_BODY_REDUCE_MEAN_INPUT),
+        ],
+    )
+    @pytest.mark.parametrize("set_axes", [True, False])
+    def test_mean_variance_normalization_older_opset_versions_float_body(
+        self, schema_opset: int, opset: int, old_body: str, set_axes: bool
+    ) -> None:
+        # For float inputs, the body is the static body of earlier releases. If the
+        # node omits `axes`, the body uses the schema default instead of `@axes`.
+        schema = defs.get_schema("MeanVarianceNormalization", schema_opset)
+        node = helper.make_node("MeanVarianceNormalization", ["X"], ["Y"])
+        if set_axes:
+            node.attribute.append(helper.make_attribute("axes", [0, 2, 3]))
+        else:
+            old_body = old_body.replace("ints = @axes", "ints = [0, 2, 3]")
+        function = onnx.FunctionProto.FromString(
+            schema.get_context_dependent_function_with_opset_version(
+                opset,
+                node.SerializeToString(),
+                [self._tensor_type_proto(TensorProto.FLOAT).SerializeToString()],
+            )
+        )
+        expected = onnx.parser.parse_function(
+            f'<domain: "", opset_import: ["" : {opset}]>\n'
+            f"MeanVarianceNormalization <axes> (X) => (Y)\n{old_body}"
+        )
+        assert [onnx.printer.to_text(n) for n in function.node] == [
+            onnx.printer.to_text(n) for n in expected.node
+        ]
+        assert function.opset_import[0].version == opset
+
+    @pytest.mark.parametrize("opset", [9, 13, 17, 18, 28])
+    @pytest.mark.parametrize(
+        "elem_type",
+        [
+            TensorProto.FLOAT,
+            TensorProto.FLOAT16,
+            TensorProto.BFLOAT16,
+            TensorProto.DOUBLE,
+        ],
+    )
+    @pytest.mark.parametrize("axes", [None, [0, 2, 3], [1, -1]])
+    def test_mean_variance_normalization_older_opset_versions(
+        self, opset: int, elem_type: int, axes: list[int] | None
+    ) -> None:
+        if opset < MVN_LEGACY_OPSET and elem_type == TensorProto.BFLOAT16:
+            pytest.skip("MeanVarianceNormalization-9 does not support bfloat16")
+        if opset < MVN_LEGACY_OPSET and axes is not None and min(axes) < 0:
+            pytest.skip("ReduceMean-1 does not support negative axes")
+        model = _mvn_model(opset, elem_type, axes)
+        onnx.checker.check_model(model, full_check=True)
+        inferred = onnx.shape_inference.infer_shapes(
+            model, check_type=True, strict_mode=True
+        )
+        assert inferred.graph.output[0].type == model.graph.output[0].type
+
+        # Inline the function body, then check and run the result.
+        inlined = inliner.inline_selected_functions(
+            model, [("", "MeanVarianceNormalization")], inline_schema_functions=True
+        )
+        assert all(n.op_type != "MeanVarianceNormalization" for n in inlined.graph.node)
+        onnx.checker.check_model(inlined, full_check=True)
+
+        dtype = helper.tensor_dtype_to_np_dtype(elem_type)
+        x = (
+            np.random.default_rng(8920).standard_normal((2, 3, 4, 5)).astype(np.float32)
+            + 3
+        ).astype(dtype)
+        got = ReferenceEvaluator(inlined).run(None, {"X": x})[0]
+        kernel = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert got.dtype == x.dtype
+        assert got.shape == x.shape
+        rtol, atol = _MVN_TOLERANCE[elem_type]
+        np.testing.assert_allclose(
+            got.astype(np.float64),
+            _mvn_older_opset_versions(x, axes).astype(np.float64),
+            rtol=rtol,
+            atol=atol,
+        )
+        # The kernel computes float16/bfloat16 in the input type, the body in float.
+        kernel_atol = {TensorProto.FLOAT16: 0.05, TensorProto.BFLOAT16: 0.25}
+        np.testing.assert_allclose(
+            got.astype(np.float64),
+            kernel.astype(np.float64),
+            rtol=rtol,
+            atol=kernel_atol.get(elem_type, atol),
+        )
+
+    @pytest.mark.parametrize("opset", [9, 13, 18])
+    @pytest.mark.parametrize("elem_type", [TensorProto.FLOAT16, TensorProto.BFLOAT16])
+    def test_mean_variance_normalization_older_opset_versions_constant_input(
+        self, opset: int, elem_type: int
+    ) -> None:
+        # float16 and bfloat16 are computed in float, where epsilon (1e-9) is not 0.
+        # In float16, it would be 0, and a constant input would give 0 / 0.
+        if opset < MVN_LEGACY_OPSET and elem_type == TensorProto.BFLOAT16:
+            pytest.skip("MeanVarianceNormalization-9 does not support bfloat16")
+        model = _mvn_model(opset, elem_type, [0, 2, 3])
+        inlined = inliner.inline_selected_functions(
+            model, [("", "MeanVarianceNormalization")], inline_schema_functions=True
+        )
+        x = np.full((2, 3, 4, 5), 1.5, dtype=helper.tensor_dtype_to_np_dtype(elem_type))
+        got = ReferenceEvaluator(inlined).run(None, {"X": x})[0]
+        assert got.dtype == x.dtype
+        np.testing.assert_array_equal(got.astype(np.float32), 0)
+
+    @pytest.mark.parametrize("elem_type", [TensorProto.FLOAT, TensorProto.FLOAT16])
+    def test_mean_variance_normalization_opset29_inline_default_axes(
+        self, elem_type: int
+    ) -> None:
+        # The inliner binds only the attributes set on the node, so the body must not
+        # reference an omitted `axes`.
+        model = _mvn_model(29, elem_type, None)
+        inlined = inliner.inline_selected_functions(
+            model, [("", "MeanVarianceNormalization")], inline_schema_functions=True
+        )
+        onnx.checker.check_model(inlined, full_check=True)
+        x = (
+            np.random.default_rng(29).standard_normal((2, 3, 4, 5)).astype(np.float32)
+        ).astype(helper.tensor_dtype_to_np_dtype(elem_type))
+        got = ReferenceEvaluator(inlined).run(None, {"X": x})[0]
+        expected = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        np.testing.assert_allclose(
+            got.astype(np.float64), expected.astype(np.float64), rtol=1e-3, atol=1e-3
+        )
 
     @pytest.mark.parametrize(
         ("requested_opset", "body_opset"), [(13, 13), (18, 18), (29, 18)]
