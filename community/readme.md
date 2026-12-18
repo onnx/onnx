@@ -182,7 +182,7 @@ Working Groups are disbanded when there is no activity for more than *3 months* 
 
 ## Repository Guidelines
 
-The current guidelines for all repos under ONNX github.org can be found [here](repo_guidelines.md).
+The current guidelines for all repositories in the ONNX GitHub organization are in the [repository guidelines](repo_guidelines.md).
 
 ## CLA / DCO
 
