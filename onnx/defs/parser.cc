@@ -76,7 +76,11 @@ bool TryParseFloat(std::string_view s, float& value) {
   char* end = nullptr;
   errno = 0;
 #if defined(__MINGW32__) && !defined(_UCRT)
-  parsed = _strtod_l(text.c_str(), &end, cloc.loc);
+  const double parsed_double = _strtod_l(text.c_str(), &end, cloc.loc);
+  if (std::isfinite(parsed_double) &&
+      std::abs(parsed_double) > std::numeric_limits<float>::max())
+    return false;
+  parsed = static_cast<float>(parsed_double);
 #elif defined(_WIN32)
   parsed = _strtof_l(text.c_str(), &end, cloc.loc);
 #else
