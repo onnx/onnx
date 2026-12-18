@@ -20,6 +20,13 @@ repos:
 
   - repo: local
     hooks:
+      - id: python-test-filenames
+        name: Check Python test filenames
+        language: fail
+        entry: Name Python test modules <name>_test.py under tests/python/.
+        files: '^tests/python/(.*/)?test_[^/]*\.py$'
+        exclude: '_test\.py$'
+
       - id: pixi-install
         name: pixi-install
         entry: pixi install -e default -e reuse

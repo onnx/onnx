@@ -381,6 +381,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
+    // NonMaxSuppression-11 only clarified that boxes with IoU strictly greater than iou_threshold are suppressed.
+    registerAdapter(std::make_unique<CompatibleAdapter>("NonMaxSuppression", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL2", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSum", OpSetID(11), OpSetID(10)));
@@ -762,7 +764,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(20), OpSetID(21)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(20), OpSetID(21)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(20), OpSetID(21)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("GroupNormalization", OpSetID(20), OpSetID(21)));
 
     /******** 21 -> 20 ********/
     const std::vector<TensorProto_DataType> q_dqmm_20_unallowed_types = {
@@ -1197,6 +1198,46 @@ class DefaultVersionConverter : public BaseVersionConverter {
           "Keep opset 29 or decompose the mean into scatter sums and counts.")
       return node;
     });
+
+    /******** 29 -> 30 ********/
+    registerAdapter(std::make_unique<CompatibleAdapter>("BitCast", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("CastLike", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("ConstantOfShape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Identity", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("If", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Loop", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Pad", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Reshape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Scan", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Size", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(29), OpSetID(30)));
+
+    /******** 30 -> 29 ********/
+    // These ops gained FLOAT6E2M3/FLOAT6E3M2 in opset 30; opset 29 does not accept them.
+    const std::vector<TensorProto_DataType> fp6_types = {
+        TensorProto_DataType_FLOAT6E2M3, TensorProto_DataType_FLOAT6E3M2};
+    registerAdapter(std::make_unique<TypeRestriction>("BitCast", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("CastLike", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Constant", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("ConstantOfShape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Flatten", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Identity", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("If", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Loop", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Reshape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Scan", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Shape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Size", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Squeeze", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Transpose", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Unsqueeze", OpSetID(30), OpSetID(29), fp6_types));
+
     registerLinearAttentionAdapters();
   }
 
