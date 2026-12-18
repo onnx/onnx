@@ -9731,8 +9731,15 @@ class TestShapeInference(TestShapeInferenceHelper):
             assert tensor_type.elem_type == TensorProto.INT64
             assert len(tensor_type.shape.dim) == 1
 
-    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["Loop"][1]))
-    @pytest.mark.parametrize("num_slots", [0, 1, 2])
+    @pytest.mark.parametrize(
+        ("version", "num_slots"),
+        [
+            (version, num_slots)
+            for version in sorted(ALL_OP_VERSIONS["Loop"][1])
+            # Loop-1 requires at least one loop-carried input.
+            for num_slots in ((0, 1) if version == 1 else (0, 1, 2))
+        ],
+    )
     def test_loop_input_slots(self, version: int, num_slots: int) -> None:
         iteration = make_tensor_value_info("iteration", TensorProto.INT64, ())
         condition = make_tensor_value_info("condition", TensorProto.BOOL, ())
@@ -9807,10 +9814,9 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError, match="loop-carried"):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
-        # Non-strict mode records the error instead of raising it. A second
-        # pass over the result must behave exactly like the first.
+        # A second non-strict pass must leave the inferred model unchanged.
         inferred = onnx.shape_inference.infer_shapes(model)
-        onnx.shape_inference.infer_shapes(inferred)
+        assert onnx.shape_inference.infer_shapes(inferred) == inferred
 
     @pytest.mark.parametrize("version", [1, 11, 13, 16, 21])
     def test_loop_partial_inference_with_unknown_state_type(self, version: int) -> None:
