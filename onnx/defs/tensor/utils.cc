@@ -791,6 +791,26 @@ static bool BuildDepthToSpaceFunctionBody(
     return false;
   }
 
+  if (functionOpsetVersion < 14) {
+    // Reshape before opset 14 has no 'allowzero' attribute and instead treats
+    // zeros in the target shape as a copy of the input dimension at the same
+    // index. This body is only correct when C, H, and W are statically known
+    // to be non-zero: a zero C_block, H, or W would copy an unrelated (or
+    // out-of-range) input dimension. A zero batch size is safe because N sits
+    // at index 0 of every reshape target, where the copy reads the batch dim.
+    const auto* input_type = ctx.getInputType(0);
+    if (input_type == nullptr || !input_type->has_tensor_type() || !input_type->tensor_type().has_shape() ||
+        input_type->tensor_type().shape().dim_size() != 4) {
+      return false;
+    }
+    for (int i = 1; i < 4; ++i) {
+      const auto& dim = input_type->tensor_type().shape().dim(i);
+      if (!dim.has_dim_value() || dim.dim_value() <= 0) {
+        return false;
+      }
+    }
+  }
+
   FunctionBuilder builder(functionProto);
   builder.Const1D("blocksize", blocksize)
       .Const1D("block_area", block_area)

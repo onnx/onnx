@@ -61,9 +61,9 @@ void KeepAspectRatioHelper(
 // Builds the function body of the DepthToSpace operator. The _opset10 variant
 // avoids the 'allowzero' attribute of Reshape (added in opset 14) so the body
 // can be expanded at opset 10-13; there Reshape treats zero values in the
-// target shape as dimension copies, so inputs with zero-sized dimensions are
-// not supported by that variant. The _opset14 variant uses 'allowzero = 1'
-// and reproduces the operator semantics exactly.
+// target shape as dimension copies, so the variant returns false unless the
+// input type proves C, H, and W are non-zero. The _opset14 variant uses
+// 'allowzero = 1' and reproduces the operator semantics exactly.
 bool BuildDepthToSpaceFunctionBody_opset10(
     const FunctionBodyBuildContext& ctx,
     const OpSchema& schema,

@@ -605,6 +605,14 @@ struct InlinerImpl {
 
       // Check if this node has a schema defined function proto.
       if (op_schema->HasContextDependentFunction()) {
+        // A schema may register builders only from some opset version onward
+        // (e.g. when the decomposition is not expressible at older opsets).
+        // The earliest registered version is the smallest key; requests below
+        // it have no body to expand, so retain the node.
+        const auto versions = op_schema->context_dependent_function_opset_versions();
+        if (versions.empty() || domain_version < versions.front()) {
+          return false;
+        }
         shape_inference::InferShapes(model); // TODO(ONNX): do shape inference incrementally
         std::vector<TypeProto> input_types;
         for (const auto& input : node.input()) {
