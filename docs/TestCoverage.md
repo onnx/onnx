@@ -9971,7 +9971,7 @@ expect(
 
 
 ### CumSum
-There are 9 test cases, listed as following:
+There are 10 test cases, listed as following:
 <details>
 <summary>cumsum_1d</summary>
 
@@ -10105,6 +10105,26 @@ x = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).astype(np.float64).reshape((2, 3))
 axis = np.int32(-1)
 y = np.array([1.0, 3.0, 6.0, 4.0, 9.0, 15.0]).astype(np.float64).reshape((2, 3))
 expect(node, inputs=[x, axis], outputs=[y], name="test_cumsum_2d_negative_axis")
+```
+
+</details>
+<details>
+<summary>float16_large_values</summary>
+
+```python
+# Sequential float16 accumulation saturates below still-representable
+# partial sums: 2048 + 1 rounds back to 2048, so every later partial
+# sum is stuck at 2048. Expected outputs are computed in float32.
+x = np.array([2047, 1, 1, 1, 1]).astype(np.float16)
+axis = np.int32(0)
+y = np.cumsum(x.astype(np.float32), axis=0).astype(np.float16)
+node = onnx.helper.make_node("CumSum", inputs=["x", "axis"], outputs=["y"])
+expect(
+    node,
+    inputs=[x, axis],
+    outputs=[y],
+    name="test_cumsum_float16_large_values",
+)
 ```
 
 </details>
@@ -32619,7 +32639,36 @@ expect(node, inputs=[x, y], outputs=[z], name="test_sub_bcast")
 
 
 ### Sum
-There are 1 test cases, listed as following:
+There are 2 test cases, listed as following:
+<details>
+<summary>float16_large_values</summary>
+
+```python
+# Sequential float16 addition saturates early and ends in inf even
+# when the true result is representable: 60000 + 60000 overflows and
+# inf - 60000 stays inf. Expected outputs are computed in float32.
+data_0 = np.full((2, 2), 60000).astype(np.float16)
+data_1 = np.full((2, 2), 60000).astype(np.float16)
+data_2 = np.full((2, 2), -60000).astype(np.float16)
+result = (
+    data_0.astype(np.float32)
+    + data_1.astype(np.float32)
+    + data_2.astype(np.float32)
+).astype(np.float16)
+node = onnx.helper.make_node(
+    "Sum",
+    inputs=["data_0", "data_1", "data_2"],
+    outputs=["result"],
+)
+expect(
+    node,
+    inputs=[data_0, data_1, data_2],
+    outputs=[result],
+    name="test_sum_float16_large_values",
+)
+```
+
+</details>
 <details>
 <summary>sum</summary>
 
