@@ -1296,6 +1296,44 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             "max": 0.5,
         }
 
+    @pytest.mark.parametrize("bounds", [(), ("lo",), ("", "hi")])
+    def test_clip_11_to_10_float16_omitted_bound(self, bounds) -> None:
+        nodes = [
+            helper.make_node(
+                "Constant",
+                [],
+                [name],
+                value=helper.make_tensor(name, onnx.TensorProto.FLOAT16, [], [value]),
+            )
+            for name, value in (("lo", -0.5), ("hi", 0.5))
+            if name in bounds
+        ]
+        model = helper.make_model(
+            helper.make_graph(
+                [*nodes, helper.make_node("Clip", ["x", *bounds], ["y"])],
+                "clip",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT16, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT16, [4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        # Omitted Clip-11 bounds are the float16 limits, not infinities.
+        lo = -0.5 if "lo" in bounds else -65504
+        hi = 0.5 if "hi" in bounds else 65504
+        assert {a.name: a.f for a in converted.graph.node[0].attribute} == {
+            "min": lo,
+            "max": hi,
+        }
+        x = np.array([-np.inf, -0.25, 0.25, np.inf], dtype=np.float16)
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            np.array([lo, -0.25, 0.25, hi], dtype=np.float16),
+        )
+
     def test_clip_11_to_10_double_omitted_bound_fails(self) -> None:
         model = onnx.parser.parse_model("""
             <ir_version: 6, opset_import: ["" : 11]>
