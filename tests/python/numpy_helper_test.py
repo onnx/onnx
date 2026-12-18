@@ -157,6 +157,11 @@ class TestNumpyHelper:
         assert map_proto.values.elem_type == onnx.SequenceProto.SEQUENCE
         np.testing.assert_equal(numpy_helper.to_dict(map_proto), value)
 
+    def test_from_dict_empty_sequence_matches_any_tensor_type(self):
+        value = {1: [], 2: [np.array([1], dtype=np.int64)]}
+        map_proto = numpy_helper.from_dict(value)
+        np.testing.assert_equal(numpy_helper.to_dict(map_proto), value)
+
     def test_from_dict_map_values(self):
         value = {1: {b"a": np.array([0.1])}, 2: {b"b": np.array([0.2])}}
         map_proto = numpy_helper.from_dict(value)
@@ -178,8 +183,22 @@ class TestNumpyHelper:
             ([np.array([0.1])], np.array([0.9])),
             (np.array([0.1]), [np.array([0.9])]),
             ({1: np.array([0.1])}, [np.array([0.9])]),
+            ([], [[]]),
+            ([np.array([1], np.float32)], [np.array([1], np.float64)]),
+            ([np.array([1], np.float32), np.array([1], np.int64)], []),
+            ({1: np.array([0.1])}, {"a": np.array([0.1])}),
+            ({1: np.array([0.1])}, {1: np.array([1])}),
         ],
-        ids=["sequence_then_tensor", "tensor_then_sequence", "map_then_sequence"],
+        ids=[
+            "sequence_then_tensor",
+            "tensor_then_sequence",
+            "map_then_sequence",
+            "nesting_depth",
+            "sequence_element_types",
+            "types_within_one_sequence",
+            "nested_key_types",
+            "nested_value_types",
+        ],
     )
     def test_from_dict_mixed_value_kinds(self, values):
         with pytest.raises(TypeError):

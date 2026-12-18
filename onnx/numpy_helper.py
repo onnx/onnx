@@ -607,6 +607,47 @@ def _map_key_type(key: Any) -> int:
     return int(helper.np_dtype_to_tensor_dtype(np.result_type(key)))
 
 
+def _merge_types(lhs: Any, rhs: Any) -> Any:
+    """Merges two results of _value_type, where None matches any type.
+
+    Raises:
+        TypeError: if the types differ.
+    """
+    if lhs is None:
+        return rhs
+    if rhs is None:
+        return lhs
+    if isinstance(lhs, tuple) and isinstance(rhs, tuple):
+        return tuple(_merge_types(a, b) for a, b in zip(lhs, rhs, strict=True))
+    if lhs != rhs:
+        raise TypeError("The nested values do not share one type.")
+    return lhs
+
+
+def _value_type(value: onnx.TensorProto | onnx.SequenceProto | onnx.MapProto) -> Any:
+    """Returns the type of a value, ignoring tensor shapes.
+
+    Tensors give their data type, sequences ``("seq", elem_type, type of the
+    elements)`` and maps ``("map", key_type, type of the values)``. The type of
+    the elements of an empty sequence is None.
+
+    Raises:
+        TypeError: if the elements of a sequence do not share one type.
+    """
+    if isinstance(value, onnx.TensorProto):
+        return value.data_type
+    if isinstance(value, onnx.MapProto):
+        return ("map", value.key_type, _value_type(value.values))
+    element_type = None
+    for element in (
+        *value.tensor_values,
+        *value.sequence_values,
+        *value.map_values,
+    ):
+        element_type = _merge_types(element_type, _value_type(element))
+    return ("seq", value.elem_type, element_type)
+
+
 def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     """Converts a Python dictionary into a map def.
 
@@ -615,7 +656,8 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     dictionary can be passed back to this function unchanged.
 
     Values may be arrays, lists (stored as sequences) or dictionaries (stored
-    as maps), and must all be of the same kind.
+    as maps). They must all share one type, including the types nested in lists
+    and dictionaries; only array shapes may differ.
 
     Args:
         dict_: Python dictionary
@@ -670,6 +712,14 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
         )
 
     value_seq = from_list(values)
+    if isinstance(values[0], (list, dict)):
+        try:
+            _value_type(value_seq)
+        except TypeError as exc:
+            raise TypeError(
+                "The nested value types in the input dictionary are not the same "
+                "for all values and therefore are not valid as a map."
+            ) from exc
 
     map_proto.key_type = key_type  # type: ignore[assignment]
     if key_type == onnx.TensorProto.STRING:
