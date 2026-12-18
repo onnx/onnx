@@ -377,6 +377,24 @@ class TestNumpyHelper:
         assert len(result) == 1
         np.testing.assert_array_equal(result[0], self._SPARSE_EXPECTED, strict=True)
 
+    def test_sparse_tensor_without_values_or_indices(self) -> None:
+        sparse = onnx.SparseTensorProto(dims=[2, 3])
+        sparse.values.CopyFrom(
+            helper.make_tensor("values", onnx.TensorProto.FLOAT, [0], [])
+        )
+        onnx.checker.check_sparse_tensor(sparse)
+        sequence = onnx.SequenceProto(elem_type=onnx.SequenceProto.SPARSE_TENSOR)
+        sequence.sparse_tensor_values.append(sparse)
+        optional = onnx.OptionalProto(elem_type=onnx.OptionalProto.SPARSE_TENSOR)
+        optional.sparse_tensor_value.CopyFrom(sparse)
+        expected = np.zeros((2, 3), dtype=np.float32)
+        np.testing.assert_array_equal(
+            numpy_helper.to_list(sequence)[0], expected, strict=True
+        )
+        np.testing.assert_array_equal(
+            numpy_helper.to_optional(optional), expected, strict=True
+        )
+
     def test_to_optional_sparse_tensor(self) -> None:
         optional = onnx.OptionalProto(elem_type=onnx.OptionalProto.SPARSE_TENSOR)
         optional.sparse_tensor_value.CopyFrom(self._sparse_tensor([1, 5], [2]))

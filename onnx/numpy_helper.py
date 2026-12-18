@@ -487,12 +487,15 @@ def _sparse_tensor_to_array(
     or one coordinate per value (shape ``[NNZ, rank]``).
     """
     values = to_array(sparse.values, base_dir)
-    indices = to_array(sparse.indices, base_dir)
     shape = tuple(sparse.dims)
     if values.dtype == object:
         dense = np.full(shape, "", dtype=object)
     else:
         dense = np.zeros(shape, dtype=values.dtype)
+    if values.size == 0:
+        # indices may be omitted when there are no values.
+        return dense
+    indices = to_array(sparse.indices, base_dir)
     if indices.ndim == 1:
         dense.reshape(-1)[indices] = values
     else:
