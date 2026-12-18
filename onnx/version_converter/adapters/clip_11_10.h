@@ -35,6 +35,10 @@ class Clip_11_10 final : public Adapter {
             "opset 10 defaults are float limits")
       }
     }
+    if (node->inputs()[0]->elemType() == TensorProto_DataType_FLOAT16) {
+      node->f_(kmin, -65504.0f);
+      node->f_(kmax, 65504.0f);
+    }
     // Remove max before min so that the input index of min stays valid.
     if (node->inputs().size() > 2) {
       inputToAttribute(graph, node, 2, kmax);
