@@ -411,6 +411,7 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._make_matmul_test_all_dims_known(version, (3, 4, 2), (3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (5, 1, 4, 2), (1, 3, 2, 3))
         self._make_matmul_test_all_dims_known(version, (4, 2), (3, 2, 3))
+        self._make_matmul_test_all_dims_known(version, (2, 0), (0, 3))
 
     def _make_matmul_test_allow_unknown(
         self, version, shape1: Any, shape2: Any, expected_out_shape: Any
@@ -5527,6 +5528,38 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
 
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["SpaceToDepth"][1]))
+    @pytest.mark.parametrize("shape", [(1, 1, 7, 8), (1, 1, 8, 7)])
+    def test_space_to_depth_spatial_dim_not_divisible_all_opsets(
+        self, shape, version
+    ) -> None:
+        graph = helper.make_graph(
+            [make_node("SpaceToDepth", ["X"], ["Y"], blocksize=2)],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, shape)],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["DepthToSpace"][1]))
+    @pytest.mark.parametrize("channels", [5, 6, 7])
+    def test_depth_to_space_channels_not_divisible_all_opsets(
+        self, channels, version
+    ) -> None:
+        graph = helper.make_graph(
+            [make_node("DepthToSpace", ["X"], ["Y"], blocksize=2)],
+            "test",
+            [make_tensor_value_info("X", TensorProto.FLOAT, (1, channels, 2, 2))],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
     def test_space_to_depth_symbolic_spatial_dims_are_not_rejected(self) -> None:
         # Only a known dimension can be checked; a symbolic one must still infer.
         model = onnx.parser.parse_model(
@@ -6488,6 +6521,8 @@ class TestShapeInference(TestShapeInferenceHelper):
 
     def test_split_num_outputs_far_above_output_count(self) -> None:
         # The attribute must not size an allocation, only the declared outputs do.
+        # Splitting 5 elements into 2**40 chunks leaves a negative last chunk,
+        # so no valid chunking exists and the split dimension stays unknown.
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (5,))],
             [make_node("Split", ["x"], ["y", "z"], num_outputs=2**40)],
@@ -6496,8 +6531,38 @@ class TestShapeInference(TestShapeInferenceHelper):
         self._assert_inferred(
             graph,
             [
-                make_tensor_value_info("y", TensorProto.FLOAT, (1,)),
-                make_tensor_value_info("z", TensorProto.FLOAT, (1,)),
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_last_chunk_product_overflows(self) -> None:
+        # Chunks of 2 elements: 2 * 2**62 overflows int64. The last chunk would
+        # be -1, so no valid chunking exists; inference must not overflow.
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2**63 - 1,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2**62 + 1)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (None,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (None,)),
+            ],
+        )
+
+    def test_split_num_outputs_empty_dimension(self) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (0,))],
+            [make_node("Split", ["x"], ["y", "z"], num_outputs=2)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (0,)),
+                make_tensor_value_info("z", TensorProto.FLOAT, (0,)),
             ],
         )
 
@@ -12907,7 +12972,11 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph, [make_tensor_value_info("out", TensorProto.INT64, (0, None))]
         )
 
-    def test_optional_construct_empty_tensor(self) -> None:
+    @pytest.mark.parametrize("inputs", [[], [""]])
+    @pytest.mark.parametrize("version", all_versions_for("Optional"))
+    def test_optional_construct_empty_tensor(
+        self, inputs: list[str], version: int
+    ) -> None:
         tensor_type_proto = helper.make_tensor_type_proto(
             elem_type=TensorProto.FLOAT, shape=[1, 2, 3]
         )
@@ -12916,9 +12985,24 @@ class TestShapeInference(TestShapeInferenceHelper):
             name="output", type_proto=optional_type_proto
         )
         graph = self._make_graph(
-            [], [make_node("Optional", [], ["output"], type=tensor_type_proto)], []
+            [], [make_node("Optional", inputs, ["output"], type=tensor_type_proto)], []
         )
-        self._assert_inferred(graph, [optional_val_info])
+        self._assert_inferred(
+            graph,
+            [optional_val_info],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("inputs", [[], [""]])
+    def test_optional_construct_without_input_or_type_raises(
+        self, inputs: list[str]
+    ) -> None:
+        graph = self._make_graph([], [make_node("Optional", inputs, ["output"])], [])
+        with pytest.raises(
+            onnx.shape_inference.InferenceError,
+            match="either an input or the type attribute",
+        ):
+            self._inferred(graph)
 
     def test_optional_construct_empty_sequence(self) -> None:
         tensor_type_proto = helper.make_tensor_type_proto(
@@ -15740,6 +15824,28 @@ class TestShapeInference(TestShapeInferenceHelper):
         assert inferred.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
         assert len(inferred.graph.output[0].type.tensor_type.shape.dim) == 0
 
+    def test_function_optional_of_missing_input(self) -> None:
+        model = onnx.parser.parse_model(
+            """
+            <ir_version: 8, opset_import: ["": 18, "local": 1]>
+            g () => (bool has_element) {
+                wrapped = local.F()
+                has_element = OptionalHasElement(wrapped)
+            }
+            <opset_import: ["": 18], domain: "local">
+            F (missing) => (wrapped) {
+                wrapped = Optional <type = float[2]> (missing)
+            }
+            """
+        )
+
+        onnx.checker.check_model(model)
+        inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+        (wrapped,) = (x for x in inferred.graph.value_info if x.name == "wrapped")
+        tensor_type = wrapped.type.optional_type.elem_type.tensor_type
+        assert tensor_type.elem_type == TensorProto.FLOAT
+        assert [d.dim_value for d in tensor_type.shape.dim] == [2]
+
     @pytest.mark.parametrize("version", [10, *all_versions_for("ConvTranspose")])
     def test_conv_transpose_undersized_weight_raises(self, version: int) -> None:
         # Weight rank < 3 violates ConvTranspose spec (C x M/group x k1...kn).
@@ -16268,6 +16374,32 @@ class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
                 make_tensor("output_shape", TensorProto.INT64, (2,), (1, 1)),
                 make_tensor("kernel_shape", TensorProto.INT64, (2,), (int64_max, 2)),
             ],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match="overflow"):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize("version", all_versions_for("TfIdfVectorizer"))
+    def test_tfidf_vectorizer_ngram_index_overflow(self, version: int) -> None:
+        int64_max = (1 << 63) - 1
+        graph = self._make_graph(
+            [("x", TensorProto.INT64, (4,))],
+            [
+                make_node(
+                    "TfIdfVectorizer",
+                    ["x"],
+                    ["y"],
+                    max_gram_length=1,
+                    min_gram_length=1,
+                    max_skip_count=0,
+                    mode="TF",
+                    ngram_counts=[0],
+                    ngram_indexes=[int64_max],
+                    pool_int64s=[1],
+                )
+            ],
+            [],
         )
         with pytest.raises(onnx.shape_inference.InferenceError, match="overflow"):
             self._inferred(

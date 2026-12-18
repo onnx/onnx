@@ -154,9 +154,6 @@ backend_test.exclude(
 # The following tests cannot pass because they consists in generating random number.
 backend_test.exclude("(test_bernoulli)")
 
-# The following tests fail due to discrepancies (small but still higher than 1e-7).
-backend_test.exclude("test_adam_multiple")  # 1e-2
-
 # Currently Pillow is not supported on Win32 and is required for the reference implementation of RegexFullMatch.
 if sys.platform == "win32":
     backend_test.exclude(

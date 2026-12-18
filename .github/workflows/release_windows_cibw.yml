@@ -136,5 +136,7 @@ jobs:
           Get-ChildItem -Path dist/*.whl | ForEach-Object {
             echo "Checking $($_.Name)"
             check-wheel-contents $_.FullName
+            python tools/check_wheel_sbom.py $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             python -m abi3audit -v $_.FullName
           }
