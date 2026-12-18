@@ -27,15 +27,8 @@ class Slice_11_10 final : public Adapter {
       return node;
     }
     Value* axes = node->inputs()[3];
-    const Tensor* tensor = nullptr;
-    if (isDefaultConstant(axes->node()) && axes->node()->hasAttribute(kvalue)) {
-      tensor = &axes->node()->t(kvalue);
-    } else if (graph->is_constant_initializer(axes)) {
-      const auto it = graph->getInitializer(axes->uniqueName());
-      if (it != graph->initializers().end()) {
-        tensor = &*it;
-      }
-    }
+    // Axes may also be captured by a subgraph from an enclosing graph.
+    const Tensor* tensor = FindConstantTensor(*graph, axes);
     if (tensor == nullptr) {
       return node;
     }

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace ONNX_NAMESPACE::version_conversion {
@@ -97,5 +98,61 @@ int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_a
         axis)
   }
   return axis;
+}
+
+EnclosingGraphScope::EnclosingGraphScope(const Graph* graph) {
+  stack().push_back(graph);
+}
+
+EnclosingGraphScope::~EnclosingGraphScope() {
+  stack().pop_back();
+}
+
+const std::vector<const Graph*>& EnclosingGraphScope::graphs() {
+  return stack();
+}
+
+std::vector<const Graph*>& EnclosingGraphScope::stack() {
+  thread_local std::vector<const Graph*> graphs;
+  return graphs;
+}
+
+const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
+  const Node* producer = value->node();
+  if (producer->kind() == kConstant && (producer->domain().empty() || producer->domain() == "ai.onnx")) {
+    return producer->hasAttribute(kvalue) ? &producer->t(kvalue) : nullptr;
+  }
+  if (graph.is_constant_initializer(value)) {
+    const auto it = graph.getInitializer(value->uniqueName());
+    return it != graph.initializers().end() ? &*it : nullptr;
+  }
+  if (producer->kind() != kCaptured) {
+    return nullptr;
+  }
+  // Look the captured name up in the enclosing graphs, innermost first. A
+  // graph that captures the name itself defers to the graphs around it.
+  const std::string& name = value->uniqueName();
+  const auto& enclosing = EnclosingGraphScope::graphs();
+  for (auto scope = enclosing.rbegin(); scope != enclosing.rend(); ++scope) {
+    const Graph& outer = **scope;
+    for (const Value* input : outer.inputs()) {
+      if (input->uniqueName() == name) {
+        // A graph input, including an initializer that an input may override.
+        return nullptr;
+      }
+    }
+    const auto initializer = outer.getInitializer(name);
+    if (initializer != outer.initializers().end()) {
+      return &*initializer;
+    }
+    for (const Node* node : outer.nodes()) {
+      for (const Value* output : node->outputs()) {
+        if (output->uniqueName() == name && node->kind() != kCaptured) {
+          return FindConstantTensor(outer, output);
+        }
+      }
+    }
+  }
+  return nullptr;
 }
 } // namespace ONNX_NAMESPACE::version_conversion
