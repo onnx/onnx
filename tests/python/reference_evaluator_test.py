@@ -6596,7 +6596,9 @@ class TestReferenceEvaluator:
         node = make_node("GatherND", ["X", "I"], ["Y"])
         evaluator = ReferenceEvaluator(node)
         x = np.arange(6, dtype=np.int32).reshape(2, 3)
-        (scalar,) = evaluator.run(None, {"X": x, "I": np.array([1, -1], dtype=np.int64)})
+        (scalar,) = evaluator.run(
+            None, {"X": x, "I": np.array([1, -1], dtype=np.int64)}
+        )
         assert isinstance(scalar, np.ndarray)
         assert scalar.shape == ()
         assert scalar.item() == 5
