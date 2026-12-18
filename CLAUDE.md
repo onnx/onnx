@@ -4,11 +4,11 @@ Copyright (c) ONNX Project Contributors
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# CLAUDE.md — ONNX Project Guide
+# ONNX Project Guide for Coding Agents
 
 ONNX (Open Neural Network Exchange) — open-source standard format for AI models. Python + C++ codebase using protobuf for serialization. Builds and runs on **Linux, macOS, and Windows** — keep all three platforms in mind when making changes.
 
-Also follow the shared AI assistant guidelines in `.github/copilot-instructions.md`.
+This file is the single guide for all coding agents (Claude, Codex, GitHub Copilot, and others). `AGENTS.md` links to it, and `.github/copilot-instructions.md` points here.
 
 Before committing, pushing, filing an issue, or opening a pull request, review [CONTRIBUTING.md](CONTRIBUTING.md) — it defines the PR process, branch/CI expectations, and coding style. When writing up a bug report or evaluating its severity, check [SECURITY.md](SECURITY.md)'s disclosure policy first: easily-discovered bugs (found with widely available tooling) are fine as a normal public issue or PR, but a non-trivial security vulnerability must be reported privately via GitHub Security Advisories, not a public issue.
 
@@ -54,6 +54,8 @@ DYLD_LIBRARY_PATH="./.setuptools-cmake-build${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_
 Tests live in `tests/` with `*_test.py` naming.
 
 ## Linting
+
+PRs will not be merged if they do not pass this project's linting and formatting rules.
 
 With Pixi, run the same pre-commit hooks used by CI:
 
@@ -102,6 +104,33 @@ Core validation (`checker`), shape inference, and version conversion are C++ exp
 
 Build artifacts go to `.setuptools-cmake-build/`.
 
+## PR titles
+
+PRs are squash-merged, so the **PR title becomes the commit message on `main`**. As a starting point, agent-authored PRs should use [Conventional Commits](https://www.conventionalcommits.org/) for their title — this isn't yet a project-wide requirement for human contributors:
+
+```
+<type>(<scope>): <description>
+```
+
+- `type`: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`
+- `scope`: optional, e.g. the affected area (`defs`, `shape_inference`, `ci`, `docs`)
+- `description`: imperative mood, lower case, no trailing period
+
+Example: `fix(shape_inference): handle negative axis in Squeeze`
+
+When a change could fit more than one type, prefer `ci` for anything under `.github/workflows`, `build` for build-system/toolchain/dependency-version changes, and `chore` for everything else non-user-facing (dead code removal, repo maintenance).
+
+Individual commits within the PR do not need to follow this format, but each must still carry a DCO sign-off.
+
+## PR labels
+
+Before considering an agent-authored PR complete, add the existing labels that
+accurately describe its scope. Every agent-authored PR must have at least one
+applicable `topic:` or `module:` label, as enforced by
+[`check_pr_label.yml`](.github/workflows/check_pr_label.yml). Do not invent new label
+names. For example, use `topic: documentation` for a documentation-only PR and
+add any other existing labels that materially apply to the change.
+
 ## PR descriptions
 
 Follow the structure of [`.github/pull_request_template.md`](.github/pull_request_template.md).
@@ -111,3 +140,11 @@ Mention testing only if it is not covered by CI (e.g., manual verification on a 
 runtime).
 Include the checklist from the template verbatim and leave the box unchecked;
 only the human author may check it.
+
+Fill the "Use case" section only with facts the human author gave you or that
+a linked issue or downstream PR states: the project or product that uses ONNX
+and hit the problem, and who benefits from the fix. Never infer or invent a
+downstream user. If you do not know, ask the human author before opening the
+PR. If nobody can be asked, for example in an unattended run, write "Not
+provided" and leave the section for the author. If the author has no such use
+case, write that plainly.
