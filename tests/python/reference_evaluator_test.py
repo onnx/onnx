@@ -4043,6 +4043,45 @@ class TestReferenceEvaluator:
     def test_roi_align_torch(self):
         self.common_test_roi_align_torch("avg")
 
+    @pytest.mark.parametrize("mode", ["avg", "max"])
+    def test_roi_align_opset10_no_half_pixel_shift(self, mode):
+        # RoiAlign-10 has no coordinate_transformation_mode attribute: it does
+        # not shift the input coordinates, which RoiAlign-16 calls
+        # "output_half_pixel" (the version converter sets it when upgrading).
+        X, batch_indices, rois = get_roi_align_input_values()
+        feeds = {"X": X, "rois": rois, "I": batch_indices}
+
+        def run(opset, **kwargs):
+            node = make_node(
+                "RoiAlign",
+                ["X", "rois", "I"],
+                ["Y"],
+                output_height=5,
+                output_width=5,
+                sampling_ratio=2,
+                spatial_scale=1.0,
+                mode=mode,
+                **kwargs,
+            )
+            graph = make_graph(
+                [node],
+                "g",
+                [
+                    make_tensor_value_info("X", TensorProto.FLOAT, None),
+                    make_tensor_value_info("rois", TensorProto.FLOAT, None),
+                    make_tensor_value_info("I", TensorProto.INT64, None),
+                ],
+                [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+            )
+            model = make_model(graph, opset_imports=[make_opsetid("", opset)])
+            return ReferenceEvaluator(model).run(None, feeds)[0]
+
+        got = run(10)
+        expected = run(16, coordinate_transformation_mode="output_half_pixel")
+        assert_allclose(got, expected)
+        shifted = run(16, coordinate_transformation_mode="half_pixel")
+        assert np.abs(got - shifted).max() > 1e-3
+
     def test_split(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None])
         Y1 = make_tensor_value_info("Y1", TensorProto.FLOAT, [None])
