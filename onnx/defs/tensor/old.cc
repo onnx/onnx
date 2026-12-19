@@ -2271,11 +2271,13 @@ ONNX_OPERATOR_SET_SCHEMA(
           std::vector<int64_t> split;
           size_t num_inputs = ctx.getNumInputs();
           if ((num_inputs == 2) && ctx.getInputType(1)) { //'split' is input
+            checkInputRank(ctx, 1, 1);
             auto split_proto = ctx.getInputData(1);
             if (split_proto == nullptr) {
               // skip if split is not an initializer
               return;
             }
+            checkInitializerRank(*split_proto, "split", 1, 1);
             split = ParseData<int64_t>(split_proto);
             if (split.size() != ctx.getNumOutputs()) {
               fail_shape_inference(
@@ -2351,11 +2353,22 @@ ONNX_OPERATOR_SET_SCHEMA(
           // or set and is initializer.
           const TensorProto* startsInitializer = ctx.getInputData(1);
           const TensorProto* endsInitializer = ctx.getInputData(2);
-          const TensorProto* axesInitializer = hasInputShape(ctx, 3) ? ctx.getInputData(3) : nullptr;
-          const TensorProto* stepsInitializer = hasInputShape(ctx, 4) ? ctx.getInputData(4) : nullptr;
+          const bool hasAxes = ctx.hasInput(3);
+          const bool hasSteps = ctx.hasInput(4);
+          const TensorProto* axesInitializer = hasAxes ? ctx.getInputData(3) : nullptr;
+          const TensorProto* stepsInitializer = hasSteps ? ctx.getInputData(4) : nullptr;
+          for (const auto& [initializer, input_name] :
+               {std::pair<const TensorProto*, const char*>{startsInitializer, "starts"},
+                {endsInitializer, "ends"},
+                {axesInitializer, "axes"},
+                {stepsInitializer, "steps"}}) {
+            if (initializer != nullptr) {
+              checkInitializerRank(*initializer, input_name, 0, 1);
+            }
+          }
 
-          if (!startsInitializer || !endsInitializer || (hasInputShape(ctx, 3) && !ctx.getInputData(3)) ||
-              (hasInputShape(ctx, 4) && !ctx.getInputData(4))) {
+          if (!startsInitializer || !endsInitializer || (hasAxes && !axesInitializer) ||
+              (hasSteps && !stepsInitializer)) {
             const auto input_rank = ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size();
             // we can infer the output rank - it never changes
             for (int i = 0; i < input_rank; ++i) {
@@ -3243,6 +3256,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -3339,6 +3353,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -3435,6 +3450,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -3528,6 +3544,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -3666,6 +3683,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
@@ -3737,6 +3755,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
@@ -3808,6 +3827,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
@@ -3876,6 +3896,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
@@ -5495,11 +5516,22 @@ ONNX_OPERATOR_SET_SCHEMA(
           // or set and is initializer.
           const TensorProto* startsInitializer = ctx.getInputData(1);
           const TensorProto* endsInitializer = ctx.getInputData(2);
-          const TensorProto* axesInitializer = hasInputShape(ctx, 3) ? ctx.getInputData(3) : nullptr;
-          const TensorProto* stepsInitializer = hasInputShape(ctx, 4) ? ctx.getInputData(4) : nullptr;
+          const bool hasAxes = ctx.hasInput(3);
+          const bool hasSteps = ctx.hasInput(4);
+          const TensorProto* axesInitializer = hasAxes ? ctx.getInputData(3) : nullptr;
+          const TensorProto* stepsInitializer = hasSteps ? ctx.getInputData(4) : nullptr;
+          for (const auto& [initializer, input_name] :
+               {std::pair<const TensorProto*, const char*>{startsInitializer, "starts"},
+                {endsInitializer, "ends"},
+                {axesInitializer, "axes"},
+                {stepsInitializer, "steps"}}) {
+            if (initializer != nullptr) {
+              checkInitializerRank(*initializer, input_name, 0, 1);
+            }
+          }
 
-          if (!startsInitializer || !endsInitializer || (hasInputShape(ctx, 3) && !ctx.getInputData(3)) ||
-              (hasInputShape(ctx, 4) && !ctx.getInputData(4))) {
+          if (!startsInitializer || !endsInitializer || (hasAxes && !axesInitializer) ||
+              (hasSteps && !stepsInitializer)) {
             const auto input_rank = ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size();
             // we can infer the output rank - it never changes
             for (int i = 0; i < input_rank; ++i) {
@@ -7543,6 +7575,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // skip if axes is not an initializer
               return;
             }
+            checkInitializerRank(*axes_proto, "axes", 1, 1);
             axes = ParseData<int64_t>(axes_proto);
           } else {
             // axes not specified
@@ -7626,6 +7659,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // skip if axes is not an initializer
             return;
           }
+          checkInitializerRank(*axes_proto, "axes", 0, 1);
           axes = ParseData<int64_t>(axes_proto);
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
           const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
