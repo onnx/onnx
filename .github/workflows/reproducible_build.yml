@@ -6,8 +6,7 @@
 # identical wheels (reproducible builds). Each platform cibw workflow is called
 # twice, one call after the other, so the two builds run on separate runners at
 # different times, and a compare job checks the wheels. A mismatch on any platform
-# fails the workflow. Pull requests build one wheel per platform; the weekly and
-# manual runs build the full release matrix.
+# fails the workflow. Every run builds the full release matrix of each platform.
 
 name: ReproducibleBuild
 
@@ -46,7 +45,6 @@ jobs:
     uses: $/.github/workflows/release_linux_cibw.yml
     with:
       build_mode: release
-      builds: ${{ github.event_name == 'pull_request' && '["cp312-manylinux_x86_64"]' || '' }}
       artifact_name_prefix: ${{ matrix.prefix }}
       skip_tests: true
       retention_days: 1
@@ -59,7 +57,6 @@ jobs:
     uses: $/.github/workflows/release_macos_cibw.yml
     with:
       build_mode: release
-      builds: ${{ github.event_name == 'pull_request' && '["cp312-macosx_universal2"]' || '' }}
       artifact_name_prefix: ${{ matrix.prefix }}
       skip_tests: true
       retention_days: 1
@@ -72,7 +69,6 @@ jobs:
     uses: $/.github/workflows/release_windows_cibw.yml
     with:
       build_mode: release
-      builds: ${{ github.event_name == 'pull_request' && '["cp312-win_amd64"]' || '' }}
       artifact_name_prefix: ${{ matrix.prefix }}
       skip_tests: true
       retention_days: 1

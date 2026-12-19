@@ -15,11 +15,6 @@ on:
         required: false
         type: string
         default: "wheels"
-      builds:
-        description: 'JSON array of cibuildwheel build identifiers; empty builds the full release matrix'
-        required: false
-        type: string
-        default: ''
       skip_tests:
         description: 'Skip the cibuildwheel test-command and the wheel validation'
         required: false
@@ -41,10 +36,6 @@ on:
       artifact_name_prefix:
         required: false
         default: "wheels"
-      builds:
-        description: 'JSON array of cibuildwheel build identifiers; empty builds the full release matrix'
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -59,7 +50,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJSON(inputs.builds || '["cp311-macosx_universal2","cp312-macosx_universal2","cp314t-macosx_universal2","cp315t-macosx_universal2"]') }}
+        build:
+          - "cp311-macosx_universal2"
+          - "cp312-macosx_universal2"
+          - "cp314t-macosx_universal2"
+          - "cp315t-macosx_universal2"
 
     runs-on: macos-15
 
