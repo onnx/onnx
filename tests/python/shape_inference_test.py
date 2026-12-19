@@ -992,6 +992,72 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize("op", ["ReduceMax", "ReduceMin"])
+    @pytest.mark.parametrize("axis", [3, -4])
+    def test_reduce_axes_attribute_out_of_range_opset11(self, op, axis) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 4, 3))],
+            [make_node(op, ["x"], ["y"], axes=[axis])],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="axis must be in"
+        ):
+            self._inferred(graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 11)])
+
+    @pytest.mark.parametrize(
+        "op",
+        [
+            "ReduceMax",
+            "ReduceMin",
+            "ReduceSum",
+            "ReduceSumSquare",
+            "ReduceMean",
+            "ReduceProd",
+            "ReduceLogSum",
+            "ReduceLogSumExp",
+            "ReduceL1",
+            "ReduceL2",
+        ],
+    )
+    @pytest.mark.parametrize("axis", [3, -4])
+    def test_reduce_axes_attribute_out_of_range_opset1(self, op, axis) -> None:
+        # Built directly: self._make_graph cannot target opsets <= 5 (#5289).
+        graph = helper.make_graph(
+            [make_node(op, ["x"], ["y"], axes=[axis])],
+            "g",
+            [make_tensor_value_info("x", TensorProto.FLOAT, (2, 4, 3))],
+            [make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        )
+        model = helper.make_model(
+            graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 1)], ir_version=8
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="axis must be in"
+        ):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @pytest.mark.parametrize("axis", [-1, 3])
+    def test_squeeze_axes_attribute_out_of_range_opset1(self, axis) -> None:
+        graph = helper.make_graph(
+            [make_node("Squeeze", ["x"], ["y"], axes=[axis])],
+            "g",
+            [make_tensor_value_info("x", TensorProto.FLOAT, (1, 4, 1))],
+            [make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match="axis must be"):
+            self._inferred(graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 1)])
+
+    @pytest.mark.parametrize("axis", [3, -4])
+    def test_squeeze_axes_attribute_out_of_range_opset11(self, axis) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (1, 4, 1))],
+            [make_node("Squeeze", ["x"], ["y"], axes=[axis])],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError):
+            self._inferred(graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 11)])
+
     @pytest.mark.parametrize("version", all_versions_for("Reshape"))
     def test_reshape_static_shape_inferred(self, version) -> None:
         graph = self._make_graph(
