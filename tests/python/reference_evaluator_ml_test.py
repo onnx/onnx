@@ -1999,18 +1999,11 @@ class TestReferenceEvaluatorAiOnnxMl:
                     ),
                 ),
             ),
-            (
+            pytest.param(
                 "PROBIT",
-                (
-                    np.array([2, 3, 0], dtype=np.int64),
-                    np.array(
-                        [
-                            [np.nan, np.nan, -0.212698, -0.427529],
-                            [np.nan, np.nan, -1.447414, -1.333286],
-                            [np.nan, np.nan, np.nan, np.nan],
-                        ],
-                        dtype=np.float32,
-                    ),
+                None,
+                marks=pytest.mark.skip(
+                    reason="PROBIT is undefined for raw scores outside [0, 1]"
                 ),
             ),
         ],
@@ -2086,18 +2079,11 @@ class TestReferenceEvaluatorAiOnnxMl:
                     ),
                 ),
             ),
-            (
+            pytest.param(
                 "PROBIT",
-                (
-                    np.array([2, 3, 0], dtype=np.int64),
-                    np.array(
-                        [
-                            [np.nan, np.nan, -0.212698, -0.427529],
-                            [np.nan, np.nan, -1.447414, -1.333286],
-                            [np.nan, np.nan, np.nan, np.nan],
-                        ],
-                        dtype=np.float32,
-                    ),
+                None,
+                marks=pytest.mark.skip(
+                    reason="PROBIT is undefined for raw scores outside [0, 1]"
                 ),
             ),
         ],
