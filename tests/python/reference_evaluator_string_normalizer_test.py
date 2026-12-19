@@ -17,6 +17,8 @@ from onnx.reference import ReferenceEvaluator
         (["a", "", "Stop"], ["stop"], ["a", ""]),
         (["Stop", "stop"], ["stop"], [""]),
         ([["Ab", "", "STOP"]], ["stop"], [["ab", ""]]),
+        (["a", "", ""], [""], ["a"]),
+        ([["a", "", ""]], [""], [["a"]]),
     ],
 )
 def test_string_normalizer_keeps_empty_strings(values, stopwords, expected):
