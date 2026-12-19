@@ -10196,6 +10196,34 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.shape_inference.InferenceError, match=message):
             self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
 
+    @pytest.mark.parametrize("version", all_versions_for("Range"))
+    @pytest.mark.parametrize(
+        "start,limit,delta",
+        [
+            (0, 1e308, 1e-308),
+            (0, -1e308, 1e-308),
+        ],
+    )
+    def test_range_double_non_finite_length(
+        self, version, start, limit, delta
+    ) -> None:
+        # The inputs are finite but the quotient overflows to an infinity, which has to be
+        # rejected instead of being clamped to an empty dimension.
+        inputs = {"start": start, "limit": limit, "delta": delta}
+        graph = self._make_graph(
+            [(name, TensorProto.DOUBLE, ()) for name in inputs],
+            [make_node("Range", list(inputs), ["output"])],
+            [],
+            initializer=[
+                make_tensor(name, TensorProto.DOUBLE, (), [value])
+                for name, value in inputs.items()
+            ],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="output dimension.*not finite"
+        ):
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
     def test_range_initializer_invalid(self) -> None:
         # Create a TensorProto with incorrect data type for `delta`.
         # This should lead to an error when ParseData is called during shape inferencing
