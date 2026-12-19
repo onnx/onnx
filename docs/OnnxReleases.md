@@ -120,6 +120,10 @@ Validation steps must be completed before this point. This is the point of no re
 
 Confirm that `VERSION_NUMBER` on the release branch is the final version `X.Y.Z`. Run **Create Releases** on that branch with the [same PyPI settings as the release candidate](#upload-release-candidate-to-pypi).
 
+* Two safety-gate inputs must both be set explicitly for this run, or the publish-to-PyPI job is silently skipped (the workflow still shows "success", it just never uploads anything):
+    * `release_type`: set to `release` (the default, `release-candidate`, skips the publish job)
+    * `confirm_publish_release`: set to `yes` (the default, `no`, skips the publish job)
+
 ### NOTES:
 
 * Once the packages are uploaded to PyPI, **you cannot overwrite it on the same PyPI instance**.
