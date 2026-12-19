@@ -9796,6 +9796,93 @@ class TestShapeInference(TestShapeInferenceHelper):
             assert tensor_type.elem_type == TensorProto.INT64
             assert len(tensor_type.shape.dim) == 1
 
+    @pytest.mark.parametrize(
+        ("version", "num_slots"),
+        [
+            (version, num_slots)
+            for version in sorted(ALL_OP_VERSIONS["Loop"][1])
+            # Loop-1 requires at least one loop-carried input.
+            for num_slots in ((0, 1) if version == 1 else (0, 1, 2))
+        ],
+    )
+    def test_loop_input_slots(self, version: int, num_slots: int) -> None:
+        iteration = make_tensor_value_info("iteration", TensorProto.INT64, ())
+        condition = make_tensor_value_info("condition", TensorProto.BOOL, ())
+        body = make_graph([], "body", [iteration, condition], [condition, iteration])
+        loop = make_node("Loop", ["M", "cond"][:num_slots], ["scan"], body=body)
+        graph = make_graph(
+            [loop],
+            "loop_input_slots",
+            [
+                make_tensor_value_info("M", TensorProto.INT64, ()),
+                make_tensor_value_info("cond", TensorProto.BOOL, ()),
+            ],
+            [make_empty_tensor_value_info("scan")],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+        if num_slots < 2:
+            with pytest.raises(
+                onnx.shape_inference.InferenceError,
+                match=rf"at least 2 input slots for M and cond, got {num_slots}\.",
+            ):
+                onnx.shape_inference.infer_shapes(model, strict_mode=True)
+        else:
+            inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+            scan = inferred.graph.output[0].type.tensor_type
+            assert scan.elem_type == TensorProto.INT64
+            assert len(scan.shape.dim) == 1
+
+    @pytest.mark.parametrize("version", [1, 11, 13, 16, 21])
+    @pytest.mark.parametrize("loop_first", [False, True])
+    def test_loop_rejects_fewer_outputs_than_loop_carried_inputs(
+        self, version: int, loop_first: bool
+    ) -> None:
+        # Loop outputs are the N loop-carried dependencies followed by K scan
+        # outputs, so a Loop with two loop-carried inputs and one output is
+        # invalid. The rejection must not depend on whether the second input's
+        # type is already known when the Loop node is visited (node order), and
+        # inference must be idempotent.
+        body = make_graph(
+            [
+                make_node("Identity", ["cond_in"], ["cond_out"]),
+                make_node("Identity", ["a_in"], ["a_out"]),
+                make_node("Identity", ["b_in"], ["b_out"]),
+            ],
+            "loop_body",
+            [
+                make_tensor_value_info("iter", TensorProto.INT64, ()),
+                make_tensor_value_info("cond_in", TensorProto.BOOL, ()),
+                make_tensor_value_info("a_in", TensorProto.FLOAT, (2,)),
+                make_tensor_value_info("b_in", TensorProto.FLOAT, (2,)),
+            ],
+            [
+                make_tensor_value_info("cond_out", TensorProto.BOOL, ()),
+                make_tensor_value_info("a_out", TensorProto.FLOAT, (2,)),
+                make_tensor_value_info("b_out", TensorProto.FLOAT, (2,)),
+            ],
+        )
+        loop = make_node("Loop", ["M", "cond", "a", "b"], ["out"], body=body)
+        producer = make_node("Relu", ["a"], ["b"])
+        graph = make_graph(
+            [loop, producer] if loop_first else [producer, loop],
+            "loop_arity",
+            [
+                make_tensor_value_info("M", TensorProto.INT64, ()),
+                make_tensor_value_info("cond", TensorProto.BOOL, ()),
+                make_tensor_value_info("a", TensorProto.FLOAT, (2,)),
+            ],
+            [make_empty_tensor_value_info("out")],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+        with pytest.raises(onnx.shape_inference.InferenceError, match="loop-carried"):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+        # A second non-strict pass must leave the inferred model unchanged.
+        inferred = onnx.shape_inference.infer_shapes(model)
+        assert onnx.shape_inference.infer_shapes(inferred) == inferred
+
     @pytest.mark.parametrize("version", [1, 11, 13, 16, 21])
     def test_loop_partial_inference_with_unknown_state_type(self, version: int) -> None:
         body = make_graph(
