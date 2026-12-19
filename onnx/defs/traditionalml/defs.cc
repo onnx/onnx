@@ -167,14 +167,12 @@ ONNX_ML_OPERATOR_SET_SCHEMA(
             OPTIONAL_VALUE)
         .Attr(
             "default_string",
-            "A string to use when an input integer value is not found in the map.<br>One and only one of the "
-            "'default_*' attributes must be defined.",
+            "A string to use when an input integer value is not found in the map.",
             AttributeProto::STRING,
             std::string("_Unused"))
         .Attr(
             "default_int64",
-            "An integer to use when an input string value is not found in the map.<br>One and only one of the "
-            "'default_*' attributes must be defined.",
+            "An integer to use when an input string value is not found in the map.",
             AttributeProto::INT,
             static_cast<int64_t>(-1))
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {

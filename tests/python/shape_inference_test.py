@@ -15114,7 +15114,9 @@ class TestShapeInference(TestShapeInferenceHelper):
     @pytest.mark.skipif(
         not ONNX_ML, reason="ONNX_ML required to test ai.onnx.ml operators"
     )
-    def test_category_mapper(self) -> None:
+    @pytest.mark.parametrize("default_int64", [None, 0])
+    @pytest.mark.parametrize("default_string", [None, "unknown"])
+    def test_category_mapper(self, default_int64, default_string) -> None:
         cat = make_node(
             "CategoryMapper",
             ["x"],
@@ -15122,6 +15124,8 @@ class TestShapeInference(TestShapeInferenceHelper):
             domain=ONNX_ML_DOMAIN,
             cats_int64s=[1, 2, 3],
             cats_strings=["1", "2", "3"],
+            default_int64=default_int64,
+            default_string=default_string,
         )
         graph_int = self._make_graph(
             [("x", TensorProto.INT64, (30, 4, 5))],
