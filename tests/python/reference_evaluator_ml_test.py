@@ -764,6 +764,54 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert_allclose(got[0], expected[0])
 
     @staticmethod
+    def _linear_classifier_single_label(post_transform, **labels):
+        node = make_node(
+            "LinearClassifier",
+            ["X"],
+            ["I", "Y"],
+            domain="ai.onnx.ml",
+            coefficients=[1.0, -1.0],
+            intercepts=[0.0],
+            post_transform=post_transform,
+            **labels,
+        )
+        label_type = (
+            TensorProto.STRING if "classlabels_strings" in labels else TensorProto.INT64
+        )
+        graph = make_graph(
+            [node],
+            "ml",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [None, None])],
+            [
+                make_tensor_value_info("I", label_type, [None]),
+                make_tensor_value_info("Y", TensorProto.FLOAT, [None, None]),
+            ],
+        )
+        return make_model_gen_version(graph, opset_imports=OPSETS)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize("post", ["NONE", "LOGISTIC"])
+    def test_linear_classifier_unary_string_label(self, post):
+        x = np.array([[3, 1], [1, 3], [2, 2]], dtype=np.float32)
+        int_model = self._linear_classifier_single_label(post, classlabels_ints=[1])
+        str_model = self._linear_classifier_single_label(
+            post, classlabels_strings=["pos"]
+        )
+        onnx.checker.check_model(str_model)
+        int_labels, int_scores = ReferenceEvaluator(int_model).run(None, {"X": x})
+        str_labels, str_scores = ReferenceEvaluator(str_model).run(None, {"X": x})
+        np.testing.assert_array_equal(int_labels, [1, 0, 1])
+        np.testing.assert_array_equal(str_labels, ["pos", "", "pos"])
+        assert_allclose(str_scores, int_scores)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_linear_classifier_unknown_post_transform(self):
+        model = self._linear_classifier_single_label("UNKNOWN", classlabels_ints=[1])
+        x = np.array([[3, 1]], dtype=np.float32)
+        with pytest.raises(NotImplementedError, match="post_transform: 'UNKNOWN'"):
+            ReferenceEvaluator(model).run(None, {"X": x})
+
+    @staticmethod
     def _get_test_tree_ensemble_opset_latest(
         aggregate_function,
         rule=Mode.LEQ,
