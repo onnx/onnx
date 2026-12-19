@@ -426,7 +426,7 @@ class TestReferenceEvaluatorAiOnnxMl:
         model = make_model_gen_version(graph, opset_imports=OPSETS)
         onnx.checker.check_model(model)
         x = {"a": np.array(4, dtype=np.int64), "c": np.array(8, dtype=np.int64)}
-        expected = np.array([4, 8, 0, 0], dtype=np.int64)
+        expected = np.array([[4, 8, 0, 0]], dtype=np.int64)
         # Unexpected input data type. Actual: ((map(string,tensor(float)))) , expected: ((map(string,tensor(int64))))
         # self._check_ort(model, {"X": x}, equal=True)
         sess = ReferenceEvaluator(model)
