@@ -231,7 +231,30 @@ def pool(
 
         kernel_axes = tuple(range(-spatial_size, 0))
         if count_include_pad == 1:
-            return np.mean(sliding_windows(padded), axis=kernel_axes).astype(
+            # count_include_pad counts the *declared* padding, but not the extra
+            # zeros added solely to make the last ceil-mode window fit. Mark those
+            # pure ceil padding positions as NaN so the mean below excludes them,
+            # while real values and declared padding (already 0) are kept.
+            padded_for_mean = padded
+            if pads_required is not None:
+                extra_pads_arr = np.asarray(pads_required)
+                pads_arr = np.asarray(pads) if pads is not None else np.zeros_like(extra_pads_arr)
+                ceil_only = extra_pads_arr - pads_arr  # per-side extra beyond declared
+                if np.any(ceil_only > 0):
+                    padded_for_mean = padded.copy()
+                    nan = np.nan if padded.dtype.kind == "f" else 0
+                    for i in range(spatial_size):
+                        axis = 2 + i
+                        lo = int(ceil_only[i]); hi = int(ceil_only[i + spatial_size])
+                        if lo > 0:
+                            idx = [slice(None)] * padded.ndim
+                            idx[axis] = slice(0, lo)
+                            padded_for_mean[tuple(idx)] = nan
+                        if hi > 0:
+                            idx = [slice(None)] * padded.ndim
+                            idx[axis] = slice(padded.shape[axis] - hi, None)
+                            padded_for_mean[tuple(idx)] = nan
+            return np.nanmean(sliding_windows(padded_for_mean), axis=kernel_axes).astype(
                 padded.dtype
             )
 
