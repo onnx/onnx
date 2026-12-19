@@ -2106,6 +2106,77 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize(
+        ("op", "version"), [("CumSum", 11), ("CumSum", 14), ("CumProd", 26)]
+    )
+    @pytest.mark.parametrize("axis", [2, -3, 7])
+    @pytest.mark.parametrize("axis_type", [TensorProto.INT64, TensorProto.INT32])
+    def test_cumulative_constant_axis_out_of_range(
+        self, op, version, axis, axis_type
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 3)), ("axis", axis_type, ())],
+            [make_node(op, ["x", "axis"], "z")],
+            [],
+            initializer=[make_tensor("axis", axis_type, (), (axis,))],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match="is outside"):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize(
+        ("op", "version"), [("CumSum", 11), ("CumSum", 14), ("CumProd", 26)]
+    )
+    @pytest.mark.parametrize("axis", [0, 1, -1, -2])
+    def test_cumulative_constant_axis_in_range(self, op, version, axis) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 3)), ("axis", TensorProto.INT64, ())],
+            [make_node(op, ["x", "axis"], "z")],
+            [],
+            initializer=[make_tensor("axis", TensorProto.INT64, (), (axis,))],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("z", TensorProto.FLOAT, (2, 3))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize(
+        ("op", "version"), [("CumSum", 11), ("CumSum", 14), ("CumProd", 26)]
+    )
+    def test_cumulative_axis_not_constant_is_not_checked(self, op, version) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 3)), ("axis", TensorProto.INT64, ())],
+            [make_node(op, ["x", "axis"], "z")],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("z", TensorProto.FLOAT, (2, 3))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize(
+        ("op", "version"), [("CumSum", 11), ("CumSum", 14), ("CumProd", 26)]
+    )
+    def test_cumulative_external_axis_preserves_shape(self, op, version) -> None:
+        axis = TensorProto(
+            data_type=TensorProto.INT64, data_location=TensorProto.EXTERNAL
+        )
+        axis.external_data.add(key="location", value="axis.bin")
+        input_type = helper.make_tensor_type_proto(TensorProto.FLOAT, (2, 3))
+        outputs = onnx.shape_inference.infer_node_outputs(
+            defs.get_schema(op, version),
+            make_node(op, ["x", "axis"], ["z"]),
+            {
+                "x": input_type,
+                "axis": helper.make_tensor_type_proto(TensorProto.INT64, ()),
+            },
+            input_data={"axis": axis},
+        )
+        assert outputs["z"] == input_type
+
     @pytest.mark.parametrize("version", all_versions_for("ScatterND"))
     def test_scatternd_noshape(self, version) -> None:
         # The shape of 'x_reshaped' cannot be inferred, since it is the output of a dynamic reshape.
