@@ -126,6 +126,26 @@ class TestSaveAndLoadFileExtensions:
             loaded_proto = onnx.load_model(model_path)
             assert proto == loaded_proto
 
+    @pytest.mark.parametrize(
+        ("file_name", "format"),
+        [
+            ("model.TEXTPROTO", "textproto"),
+            ("model.Json", "json"),
+            ("model.TxtPb", "textproto"),
+        ],
+    )
+    def test_format_from_extension_is_case_insensitive(
+        self,
+        file_name: str,
+        format: str,  # noqa: A002
+    ) -> None:
+        proto = _simple_model()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = os.path.join(temp_dir, file_name)
+            onnx.save_model(proto, model_path)
+            assert onnx.load_model(model_path, format=format) == proto
+            assert onnx.load_model(model_path) == proto
+
     def test_save_model_uses_format_when_it_is_specified(self) -> None:
         proto = _simple_model()
         with tempfile.TemporaryDirectory() as temp_dir:
