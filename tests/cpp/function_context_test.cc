@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include "onnx/defs/function.h"
 #include "onnx/defs/parser.h"
 #include "onnx/defs/schema.h"
+#include "onnx/inliner/inliner.h"
 #include "onnx/shape_inference/implementation.h"
 
 namespace ONNX_NAMESPACE::Test {
@@ -32,6 +34,25 @@ static TensorProto ToTensor(double value, TensorProto_DataType elem_type) {
   }
 
   return t;
+}
+
+// A float tensor type with the given static dims.
+static TypeProto MakeInputType(const std::vector<int64_t>& dims) {
+  TypeProto type;
+  auto* tensor = type.mutable_tensor_type();
+  tensor->set_elem_type(TensorProto_DataType_FLOAT);
+  auto* shape = tensor->mutable_shape();
+  for (const int64_t d : dims) {
+    shape->add_dim()->set_dim_value(d);
+  }
+  return type;
+}
+
+// A float tensor type like MakeInputType({2, 8, 4, 6}) with one symbolic dim.
+static TypeProto MakeInputTypeWithParamDim(int param_index) {
+  TypeProto type = MakeInputType({2, 8, 4, 6});
+  type.mutable_tensor_type()->mutable_shape()->mutable_dim(param_index)->set_dim_param("d");
+  return type;
 }
 
 // A monomorphic context-dependent function test-case.
@@ -673,6 +694,136 @@ TEST(FunctionAPITest, TypeContextTest) {
   checkerCtx.set_opset_imports(opset_imports);
   checkerCtx.set_ir_version(7);
   checker::check_function(fnProto, checkerCtx, lexicalScope);
+}
+
+// Verify the context-dependent function bodies registered on the released
+// DepthToSpace schemas. The Reshape 'allowzero' attribute only exists since
+// opset 14, so bodies built for older opsets must omit it.
+TEST(FunctionAPITest, DepthToSpaceFunctionBodies) {
+  const std::vector<std::tuple<int, int, bool>> cases = {
+      {1, 10, false}, {11, 11, false}, {13, 13, false}, {13, 14, true}, {28, 28, true}};
+  for (const auto& [since_version, requested_opset, expect_allowzero] : cases) {
+    SCOPED_TRACE(since_version);
+    SCOPED_TRACE(requested_opset);
+    const auto* schema = OpSchemaRegistry::Schema("DepthToSpace", since_version, ONNX_DOMAIN);
+    ASSERT_NE(schema, nullptr);
+    EXPECT_TRUE(schema->HasContextDependentFunction());
+    for (const auto* mode : {"DCR", "CRD"}) {
+      SCOPED_TRACE(mode);
+      // Opset 1 predates the 'mode' attribute.
+      if (since_version == 1 && std::string(mode) == "CRD") {
+        continue;
+      }
+      NodeProto node;
+      node.set_op_type("DepthToSpace");
+      node.add_input("input");
+      node.add_output("output");
+      auto* blocksize = node.add_attribute();
+      blocksize->set_name("blocksize");
+      blocksize->set_i(2);
+      auto* mode_attr = node.add_attribute();
+      mode_attr->set_name("mode");
+      mode_attr->set_s(mode);
+
+      // The opset < 14 builder requires statically known non-zero C/H/W dims.
+      FunctionBodyBuildContextImpl ctx(node, {MakeInputType({2, 8, 4, 6})});
+      FunctionProto function;
+      ASSERT_TRUE(schema->BuildContextDependentFunction(ctx, function, requested_opset));
+
+      int transpose_count = 0;
+      int reshape_count = 0;
+      for (const auto& body_node : function.node()) {
+        if (body_node.op_type() == "Transpose") {
+          ++transpose_count;
+          const std::vector<int64_t> expected = std::string(mode) == "DCR"
+              ? std::vector<int64_t>{0, 3, 4, 1, 5, 2}
+              : std::vector<int64_t>{0, 1, 4, 2, 5, 3};
+          const auto& perm = body_node.attribute(0);
+          ASSERT_EQ(perm.ints_size(), 6);
+          for (int i = 0; i < 6; ++i) {
+            EXPECT_EQ(perm.ints(i), expected[i]);
+          }
+        }
+        if (body_node.op_type() == "Reshape") {
+          ++reshape_count;
+          ASSERT_EQ(body_node.attribute_size(), expect_allowzero ? 1 : 0);
+          if (expect_allowzero) {
+            EXPECT_EQ(body_node.attribute(0).name(), "allowzero");
+            EXPECT_EQ(body_node.attribute(0).i(), 1);
+          }
+        }
+      }
+      EXPECT_EQ(transpose_count, 1);
+      EXPECT_EQ(reshape_count, 2);
+    }
+  }
+
+  // The opset < 14 builder (no Reshape 'allowzero') cannot express a zero or
+  // symbolically unknown C/H/W dimension, and must decline such inputs rather
+  // than emit a body that copies a wrong or out-of-range dimension.
+  const auto* schema13 = OpSchemaRegistry::Schema("DepthToSpace", 13, ONNX_DOMAIN);
+  ASSERT_NE(schema13, nullptr);
+  NodeProto node;
+  node.set_op_type("DepthToSpace");
+  node.add_input("input");
+  node.add_output("output");
+  auto* blocksize = node.add_attribute();
+  blocksize->set_name("blocksize");
+  blocksize->set_i(2);
+
+  for (const auto& dims : std::vector<std::vector<int64_t>>{{2, 8, 0, 6}, {2, 0, 4, 6}}) {
+    FunctionBodyBuildContextImpl ctx(node, {MakeInputType(dims)});
+    FunctionProto function;
+    EXPECT_FALSE(schema13->BuildContextDependentFunction(ctx, function, 13));
+  }
+  {
+    // Unknown spatial dims cannot be proven safe either.
+    FunctionBodyBuildContextImpl ctx(node, {MakeInputTypeWithParamDim(2)});
+    FunctionProto function;
+    EXPECT_FALSE(schema13->BuildContextDependentFunction(ctx, function, 13));
+  }
+  {
+    // A symbolic batch dim is safe: index 0 of a reshape target copies the
+    // input's batch dim, which is always correct.
+    FunctionBodyBuildContextImpl ctx(node, {MakeInputTypeWithParamDim(0)});
+    FunctionProto function;
+    EXPECT_TRUE(schema13->BuildContextDependentFunction(ctx, function, 13));
+  }
+  {
+    // Without input-type information safety cannot be established.
+    FunctionBodyBuildContextImpl ctx(node);
+    FunctionProto function;
+    EXPECT_FALSE(schema13->BuildContextDependentFunction(ctx, function, 13));
+  }
+  {
+    // Opset >= 14 bodies use 'allowzero' and accept zero dims without
+    // input-type information.
+    FunctionBodyBuildContextImpl ctx(node);
+    FunctionProto function;
+    EXPECT_TRUE(schema13->BuildContextDependentFunction(ctx, function, 14));
+  }
+}
+
+TEST(FunctionAPITest, DepthToSpaceFunctionBelowEarliestBuilderOpset) {
+  // DepthToSpace-1 registers its first function builder at opset 10. A model
+  // at opset 9 must retain the node instead of crashing in schema-function
+  // inlining, which looks up a builder at or below the model's opset.
+  const char* code = R"ONNX(
+<ir_version: 8, opset_import: [ "" : 9 ]>
+agraph (float[1, 4, 2, 2] X) => (float[1, 1, 4, 4] Y)
+{
+  Y = DepthToSpace <blocksize = 2> (X)
+}
+)ONNX";
+  ModelProto model;
+  OnnxParser parser(code);
+  const auto status = parser.Parse(model);
+  ASSERT_TRUE(status.IsOK()) << status.ErrorMessage();
+  ASSERT_TRUE(parser.EndOfInput());
+  auto to_inline = inliner::FunctionIdSet::Create({{"", "DepthToSpace"}});
+  inliner::InlineSelectedFunctions(model, *to_inline, nullptr);
+  ASSERT_EQ(model.graph().node_size(), 1);
+  EXPECT_EQ(model.graph().node(0).op_type(), "DepthToSpace");
 }
 
 } // namespace ONNX_NAMESPACE::Test

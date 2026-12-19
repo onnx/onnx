@@ -4149,7 +4149,8 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input tensor must be 4-dimensional");
             }
           }
-        }));
+        })
+        .SetContextDependentFunctionBodyBuilder(BuildDepthToSpaceFunctionBody_opset10, 11));
 
 ONNX_OPERATOR_SET_SCHEMA(
     DepthToSpace,
@@ -4216,7 +4217,9 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input tensor must be 4-dimensional");
             }
           }
-        }));
+        })
+        .SetContextDependentFunctionBodyBuilder(BuildDepthToSpaceFunctionBody_opset10, 13)
+        .SetContextDependentFunctionBodyBuilder(BuildDepthToSpaceFunctionBody_opset14, 14));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Tile,
@@ -5711,7 +5714,8 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input tensor must be 4-dimensional");
             }
           }
-        }));
+        })
+        .SetContextDependentFunctionBodyBuilder(BuildDepthToSpaceFunctionBody_opset10, 10));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Gather,
