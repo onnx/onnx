@@ -4320,6 +4320,29 @@ class TestReferenceEvaluator:
             expected = expected[:, None]
         np.testing.assert_array_equal(got, expected)
 
+    @pytest.mark.parametrize(
+        ("op_type", "opset", "expected_fn"),
+        [
+            ("Erf", 13, math.erf),
+            ("Gelu", 20, lambda v: 0.5 * v * (1.0 + math.erf(v / math.sqrt(2.0)))),
+        ],
+    )
+    def test_erf_float64_precision(self, op_type, opset, expected_fn):
+        x = np.array([-3.0, -1.0, -0.1, 0.0, 0.1, 0.5, 1.0, 2.0], dtype=np.float64)
+        model = make_model(
+            make_graph(
+                [make_node(op_type, ["X"], ["Y"])],
+                "g",
+                [make_tensor_value_info("X", TensorProto.DOUBLE, [None])],
+                [make_tensor_value_info("Y", TensorProto.DOUBLE, [None])],
+            ),
+            opset_imports=[make_opsetid("", opset)],
+        )
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        expected = np.array([expected_fn(v) for v in x], dtype=np.float64)
+        assert got.dtype == np.float64
+        assert_allclose(got, expected, rtol=1e-14, atol=1e-300)
+
     def test_reduce_mean_repairs_only_overflowed_finite_slices(self):
         for opset in (17, 18):
             for dtype, tensor_type, magnitude in (
