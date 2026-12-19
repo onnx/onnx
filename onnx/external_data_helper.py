@@ -254,7 +254,7 @@ def convert_model_to_external_data(
                        If false, convert only non-attribute tensors to external data
 
     Raise:
-        ValueError: If location is not a relative path.
+        ValueError: If location is not a relative path or contains ':'.
         FileExistsError: If a file already exists in location.
     """
     tensors = _get_initializer_tensors(model)
@@ -268,6 +268,10 @@ def convert_model_to_external_data(
                 raise ValueError(
                     "location must be a relative path that is relative to the model path."
                 )
+            if ":" in location:
+                # Same rule as the native location check: on Windows, ':' names a
+                # drive or an NTFS alternate data stream.
+                raise ValueError(f"location must not contain ':', got {location!r}.")
             if os.path.exists(location):
                 raise FileExistsError(f"External data file exists in {location}.")
             file_name = location
