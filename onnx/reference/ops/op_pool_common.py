@@ -7,6 +7,7 @@ import itertools
 import math
 from typing import TYPE_CHECKING
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
@@ -230,20 +231,21 @@ def pool(
             return windows[slices]
 
         kernel_axes = tuple(range(-spatial_size, 0))
+        # Average float16 and bfloat16 windows in float32: a low-precision
+        # window sum overflows or loses precision even when the average is
+        # exact.
+        values = (
+            padded.astype(np.float32)
+            if padded.dtype in (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+            else padded
+        )
         if count_include_pad == 1:
-            return np.mean(sliding_windows(padded), axis=kernel_axes).astype(
+            return np.mean(sliding_windows(values), axis=kernel_axes).astype(
                 padded.dtype
             )
 
-        valid = ~np.isnan(padded)
-        # Like np.mean above, accumulate float16 in float32: a float16 window
-        # sum overflows or loses precision even when the average is exact.
-        sum_dtype = np.float32 if padded.dtype == np.float16 else None
-        sums = np.sum(
-            sliding_windows(np.where(valid, padded, 0)),
-            axis=kernel_axes,
-            dtype=sum_dtype,
-        )
+        valid = ~np.isnan(values)
+        sums = np.sum(sliding_windows(np.where(valid, values, 0)), axis=kernel_axes)
         counts = np.sum(sliding_windows(valid), axis=kernel_axes)
         averages = np.full_like(sums, np.nan)
         np.divide(sums, counts, out=averages, where=counts != 0)
