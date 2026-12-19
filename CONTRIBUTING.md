@@ -51,6 +51,8 @@ Bugs are tracked as [GitHub issues](https://github.com/onnx/onnx/issues). Most b
 
 You can submit a pull request (PR) with your code. The [SIG](community/sigs.md) or [Working Group](community/working-groups.md) that is responsible for the area of the project your PR touches will review it and merge once any comments are addressed. See [Code review](#code-review) for what reviewers check and what a PR needs before it can be merged.
 
+If you are new to ONNX, issues labeled [good first issue](https://github.com/onnx/onnx/labels/good%20first%20issue) are small, well-scoped tasks that are a good place to start. Comment on the issue to let others know you are working on it.
+
 ### Pixi-based development
 
 The easiest and most reproducible developer experience for this project is provided through [Pixi](https://pixi.prefix.dev/latest/) - a cross-platform package manager based on conda-forge.
