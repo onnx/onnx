@@ -54,7 +54,6 @@ Checks: >-
   -modernize-use-designated-initializers,
   -modernize-use-integer-sign-comparison,
   -modernize-use-ranges,
-  -modernize-use-starts-ends-with,
   -modernize-use-std-format,
   -modernize-use-std-numbers,
   -modernize-use-std-print,
