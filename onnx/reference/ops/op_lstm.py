@@ -6,7 +6,10 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops._op_common_rnn import get_rnn_activations
+from onnx.reference.ops._op_common_rnn import (
+    get_rnn_activations,
+    promote_low_precision_arrays,
+)
 
 
 class CommonLSTM(OpRun):
@@ -201,6 +204,10 @@ class CommonLSTM(OpRun):
             ("Sigmoid", "Tanh", "Tanh"),
             num_directions,
         )
+        out_dtype = X.dtype
+        X, W, R, B, initial_h, initial_c, P = promote_low_precision_arrays(
+            out_dtype, X, W, R, B, initial_h, initial_c, P
+        )
         Y, Y_h, Y_c = self._step(
             X,
             R,
@@ -212,14 +219,14 @@ class CommonLSTM(OpRun):
             num_directions=num_directions,
             activations=functions,
         )
-        Y = Y.astype(X.dtype)
+        Y = Y.astype(out_dtype)
 
         if self.n_outputs == 1:
             return (Y,)
         if self.n_outputs == 2:
-            return (Y, Y_h.astype(X.dtype))
+            return (Y, Y_h.astype(out_dtype))
         assert self.n_outputs == 3, f"Invalid # outputs: {self.n_outputs}"
-        return (Y, Y_h.astype(X.dtype), Y_c.astype(X.dtype))
+        return (Y, Y_h.astype(out_dtype), Y_c.astype(out_dtype))
 
 
 class LSTM(CommonLSTM):
