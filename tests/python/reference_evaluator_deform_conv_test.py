@@ -154,6 +154,43 @@ class TestDeformConvLowPrecision(unittest.TestCase):
 
     @parameterized.parameterized.expand(
         [
+            ("float16", np.float16),
+            ("bfloat16", ml_dtypes.bfloat16),
+        ]
+    )
+    def test_low_precision_sampling_interpolation_rounding(
+        self, _name: str, dtype
+    ) -> None:
+        # Interpolating [256, 258] at horizontal offset 0.0625 yields 256.125, which
+        # rounds down to 256.0 in both float16 and bfloat16 if GridSample returns a
+        # low-precision sample before mask scaling and bias cancellation.
+        x = np.array([[256.0, 258.0], [0.0, 0.0]], dtype=dtype).reshape((1, 1, 2, 2))
+        w = np.ones((1, 1, 1, 2), dtype=dtype)
+        offset = np.zeros((1, 4, 2, 1), dtype=dtype)
+        offset[0, 1, 0, 0] = dtype(0.0625)
+        mask = np.ones((1, 2, 2, 1), dtype=dtype)
+        mask[0, 0, 0, 0] = dtype(0.5)
+        b = np.array([-386.0], dtype=dtype)
+
+        y = _run_deform_conv(
+            x,
+            w,
+            offset,
+            b=b,
+            mask=mask,
+            kernel_shape=[1, 2],
+            pads=[0, 0, 0, 0],
+        )
+
+        self.assertEqual(y.dtype, np.dtype(dtype))
+        np.testing.assert_allclose(
+            y[0, 0, 0, 0].astype(np.float32),
+            np.float32(0.0625),
+            atol=1e-4,
+        )
+
+    @parameterized.parameterized.expand(
+        [
             ("float32", np.float32),
             ("float64", np.float64),
         ]
