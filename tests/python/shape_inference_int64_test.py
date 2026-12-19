@@ -386,3 +386,36 @@ def test_depth_to_space_large_blocksize(version: int, channels: int) -> None:
         assert [
             dim.dim_value for dim in inferred.graph.output[0].type.tensor_type.shape.dim
         ] == [1, channels // 32768**2, 65536, 65536]
+
+
+@pytest.mark.parametrize("version", [9, 11, 22])
+@pytest.mark.parametrize("output_shape_len", [2**32 + 4, -(2**32) + 4, 2**63 - 1])
+def test_maxunpool_output_shape_dim_does_not_wrap(
+    version: int, output_shape_len: int
+) -> None:
+    model = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(
+                    "MaxUnpool",
+                    ["x", "indices", "output_shape"],
+                    ["y"],
+                    kernel_shape=[2, 2],
+                )
+            ],
+            "maxunpool_int64_output_shape",
+            [
+                helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, 2, 2]),
+                helper.make_tensor_value_info(
+                    "indices", TensorProto.INT64, [1, 1, 2, 2]
+                ),
+                helper.make_tensor_value_info(
+                    "output_shape", TensorProto.INT64, [output_shape_len]
+                ),
+            ],
+            [helper.make_empty_tensor_value_info("y")],
+        ),
+        opset_imports=[helper.make_opsetid("", version)],
+    )
+    with pytest.raises(shape_inference.InferenceError, match="output_shape"):
+        shape_inference.infer_shapes(model, strict_mode=True)
