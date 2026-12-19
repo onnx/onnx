@@ -165,5 +165,6 @@ jobs:
           for whl in dist/*.whl; do
             echo "Checking $whl"
             check-wheel-contents "$whl"
+            python tools/check_wheel_sbom.py "$whl"
             python -m abi3audit -v "$whl"
           done
