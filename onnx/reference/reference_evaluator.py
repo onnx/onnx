@@ -25,6 +25,11 @@ from onnx.reference.shape_annotation_checker import (
 )
 
 
+def _function_key(domain: str, name: str, overload: str) -> tuple[str, ...]:
+    # IR 10 added overloads. Preserve the existing keys for functions without one.
+    return (domain, name, overload) if overload else (domain, name)
+
+
 class ReferenceEvaluator:
     r"""Computes the outputs of an ONNX proto (`ModelProto`, `FunctionProto`, `GraphProto`, `NodeProto`).
 
@@ -222,7 +227,7 @@ class ReferenceEvaluator:
         elif isinstance(proto, bytes):
             proto = onnx.load(BytesIO(proto))
         self.proto_ = proto
-        self.functions_: dict[tuple[str, str], ReferenceEvaluator] = {}
+        self.functions_: dict[tuple[str, ...], ReferenceEvaluator] = {}
         self.attributes_: list[str] = []
         if isinstance(proto, ModelProto):
             self.onnx_graph_ = proto.graph
@@ -275,16 +280,20 @@ class ReferenceEvaluator:
             else:
                 self.nodes_ = proto.node
         if functions is not None:
-            for f in functions:
-                if isinstance(f, FunctionProto):
-                    self.functions_[f.domain, f.name] = self.__class__(
-                        f, verbose=verbose, functions=list(self.functions_.values())
+            for func in functions:
+                if isinstance(func, FunctionProto):
+                    evaluator = self.__class__(
+                        func, verbose=verbose, functions=list(self.functions_.values())
                     )
-                elif isinstance(f, ReferenceEvaluator):
-                    onx = f.proto_
-                    self.functions_[onx.domain, onx.name] = f
+                elif isinstance(func, ReferenceEvaluator):
+                    evaluator = func
                 else:
-                    raise TypeError(f"Unexpected type {type(f)!r} for a function.")
+                    raise TypeError(f"Unexpected type {type(func)!r} for a function.")
+                function = evaluator.proto_
+                function_key = _function_key(
+                    function.domain, function.name, function.overload
+                )
+                self.functions_[function_key] = evaluator
         self.verbose = verbose
         self.new_ops_: dict[tuple[str, str], type[op_run.OpRun]] = {}
         if new_ops is not None:
@@ -548,10 +557,11 @@ class ReferenceEvaluator:
             return load_op_ml(node.domain, node.op_type, version)
 
         # It has to be a function.
-        if key in self.functions_:
+        function_key = _function_key(node.domain, node.op_type, node.overload)
+        if function_key in self.functions_:
             from onnx.reference.ops import load_op  # noqa: PLC0415
 
-            impl = self.functions_[key]
+            impl = self.functions_[function_key]
             return load_op(
                 node.domain,
                 node.op_type,
