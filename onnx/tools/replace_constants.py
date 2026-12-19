@@ -28,8 +28,39 @@ from onnx.helper import (
 from onnx.numpy_helper import from_array
 
 
+def _used_names(onx: GraphProto | FunctionProto) -> set[str]:
+    """Returns every value name used in a graph or a function, subgraphs included."""
+    if isinstance(onx, GraphProto):
+        names = {v.name for v in [*onx.input, *onx.output, *onx.value_info]}
+        names |= {init.name for init in onx.initializer}
+        for sp_init in onx.sparse_initializer:
+            names |= {sp_init.values.name, sp_init.indices.name}
+    else:
+        names = set(onx.input) | set(onx.output)
+    for node in onx.node:
+        names |= set(node.input) | set(node.output)
+        for att in node.attribute:
+            if att.type == AttributeProto.GRAPH and att.HasField("g"):
+                names |= _used_names(att.g)
+            elif att.type == AttributeProto.GRAPHS:
+                for g in att.graphs:
+                    names |= _used_names(g)
+    return names
+
+
+def _unique_name(prefix: str, names: set[str]) -> str:
+    """Returns the first of *prefix*, *prefix_2*, *prefix_3*... not in *names* and reserves it."""
+    name = prefix
+    i = 2
+    while name in names:
+        name = f"{prefix}_{i}"
+        i += 1
+    names.add(name)
+    return name
+
+
 def _replace_constant(
-    node: NodeProto, threshold: int, value_constant_of_shape: float
+    node: NodeProto, threshold: int, value_constant_of_shape: float, names: set[str]
 ) -> list[NodeProto]:
     """Replaces a Constant node with a large tensor (with more than threshold elements) by a sequence of nodes that produces a dummy constant of same shape as original tensor."""
     if node.op_type != "Constant":
@@ -42,11 +73,11 @@ def _replace_constant(
             )
         if att.name == "value":
             value = att.t
-            new_name = f"{node.output[0]}__SHAPE"
             dims = value.dims
             size = np.prod(dims, dtype=np.int64)
             if size <= threshold:
                 return [node]
+            new_name = _unique_name(f"{node.output[0]}__SHAPE", names)
             init = from_array(np.array(list(dims), dtype=np.int64), name=new_name)
             dtype = tensor_dtype_to_np_dtype(value.data_type)
             node_shape = make_node(
@@ -230,9 +261,12 @@ def replace_initializer_by_constant_of_shape(  # noqa: PLR0911
     if isinstance(onx, FunctionProto):
         modified = False
         new_nodes: list[NodeProto] = []
+        names = _used_names(onx)
         for node in onx.node:
             if node.op_type == "Constant":
-                cst_nodes = _replace_constant(node, threshold, value_constant_of_shape)
+                cst_nodes = _replace_constant(
+                    node, threshold, value_constant_of_shape, names
+                )
                 if len(cst_nodes) == 2:  # noqa: PLR2004
                     modified = True
                 new_nodes.extend(cst_nodes)
@@ -315,6 +349,7 @@ def replace_initializer_by_constant_of_shape(  # noqa: PLR0911
     new_nodes = []
     removed = set()
     additional_inputs = []
+    names = _used_names(onx)
 
     new_inits: list[TensorProto] = []
     for init in onx.initializer:
@@ -324,7 +359,7 @@ def replace_initializer_by_constant_of_shape(  # noqa: PLR0911
             new_inits.append(init)
             continue
         n_modifications += 1
-        new_name = f"{init.name}__SHAPE"
+        new_name = _unique_name(f"{init.name}__SHAPE", names)
         new_inits.append(
             from_array(np.array(list(dims), dtype=np.int64), name=new_name)
         )
@@ -357,7 +392,9 @@ def replace_initializer_by_constant_of_shape(  # noqa: PLR0911
 
     for node in onx.node:
         if node.op_type == "Constant":
-            shape_nodes = _replace_constant(node, threshold, value_constant_of_shape)
+            shape_nodes = _replace_constant(
+                node, threshold, value_constant_of_shape, names
+            )
             if len(shape_nodes) == 2:  # noqa: PLR2004
                 n_modifications += 1
             new_nodes.extend(shape_nodes)
