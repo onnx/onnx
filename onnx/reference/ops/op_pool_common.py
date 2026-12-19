@@ -231,9 +231,38 @@ def pool(
 
         kernel_axes = tuple(range(-spatial_size, 0))
         if count_include_pad == 1:
-            return np.mean(sliding_windows(padded), axis=kernel_axes).astype(
-                padded.dtype
+            # count_include_pad counts the *declared* padding, but not the extra
+            # zeros added solely to make the last ceil-mode window fit. Use a
+            # POSITIONAL mask for that ceil-only region. Do NOT use NaN as a
+            # sentinel: real NaN values in the input must propagate to the output.
+            valid = np.ones(padded.shape, dtype=bool)
+            if pads_required is not None:
+                extra_pads_arr = np.asarray(pads_required)
+                pads_arr = np.asarray(pads) if pads is not None else np.zeros_like(extra_pads_arr)
+                ceil_only = extra_pads_arr - pads_arr  # per-side extra beyond declared
+                if np.any(ceil_only > 0):
+                    for i in range(spatial_size):
+                        axis = 2 + i
+                        lo = int(ceil_only[i]); hi = int(ceil_only[i + spatial_size])
+                        if lo > 0:
+                            idx = [slice(None)] * padded.ndim
+                            idx[axis] = slice(0, lo)
+                            valid[tuple(idx)] = False
+                        if hi > 0:
+                            idx = [slice(None)] * padded.ndim
+                            idx[axis] = slice(padded.shape[axis] - hi, None)
+                            valid[tuple(idx)] = False
+            # Accumulate float16 in float32, matching np.mean's behaviour.
+            sum_dtype = np.float32 if padded.dtype == np.float16 else None
+            sums = np.sum(
+                sliding_windows(np.where(valid, padded, 0)),
+                axis=kernel_axes,
+                dtype=sum_dtype,
             )
+            counts = np.sum(sliding_windows(valid), axis=kernel_axes)
+            averages = np.full_like(sums, np.nan)
+            np.divide(sums, counts, out=averages, where=counts != 0)
+            return averages.astype(padded.dtype)
 
         valid = ~np.isnan(padded)
         # Like np.mean above, accumulate float16 in float32: a float16 window
