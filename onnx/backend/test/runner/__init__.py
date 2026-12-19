@@ -200,14 +200,9 @@ class Runner:
                         f"Unexpected type {type(outputs[i])} for outputs[{i}]. Expected "
                         f"type is {type(ref_outputs[i])} (known test={model_dir or '?'!r})."
                     )
-                for j in range(len(outputs[i])):
-                    cls.assert_similar_outputs(
-                        ref_outputs[i][j],
-                        outputs[i][j],
-                        rtol,
-                        atol,
-                        model_dir=model_dir,
-                    )
+                cls.assert_similar_outputs(
+                    ref_outputs[i], outputs[i], rtol, atol, model_dir=model_dir
+                )
             else:
                 np.testing.assert_array_equal(
                     outputs[i].shape,
