@@ -3028,6 +3028,30 @@ class TestReferenceEvaluator:
         (y,) = ref.run(None, {"X": x})
         assert_array_equal(y.ravel(), np.array(expected, dtype=np.float32))
 
+    @pytest.mark.parametrize(
+        "ceil_mode,expected",
+        [
+            (0, [np.nan]),
+            (1, [np.nan, 8.0]),
+        ],
+    )
+    def test_average_pool_ceil_mode_preserves_input_nan(
+        self, ceil_mode: int, expected: list[float]
+    ) -> None:
+        # Genuine NaN values in the input must propagate to the output; only
+        # the synthetic ceil-mode padding may be excluded from the average.
+        x = np.array([[[2, np.nan, 8]]], dtype=np.float32)
+        ref = make_average_pool_reference_evaluator(
+            [1, 1, 3],
+            kernel_shape=[2],
+            strides=[2],
+            ceil_mode=ceil_mode,
+            count_include_pad=1,
+            pads=[0, 0],
+        )
+        (y,) = ref.run(None, {"X": x})
+        assert_array_equal(y.ravel(), np.array(expected, dtype=np.float32))
+
     def test_max_unpool_arbitrary_spatial_rank(
         self, spatial_rank: int, dtype: np.dtype, tensor_type: int
     ) -> None:
