@@ -79,12 +79,58 @@ class TestShapeInferenceHelper:
             value_info=value_info,
         )
 
+    @staticmethod
+    def _graph_for_opset(graph: GraphProto, model_kwargs: dict[str, Any]) -> GraphProto:
+        """Return a graph that is valid for the opset the test asks for.
+
+        `_make_graph` introduces each seed value as the output of a two-input
+        Reshape. That form of Reshape starts at opset 5. For an older default-domain
+        opset the seed values are declared as graph inputs instead: they are not
+        initializers either way, so nothing about them is known to shape inference
+        beyond the declared type and shape.
+        """
+        versions = [
+            opset.version
+            for opset in model_kwargs.get("opset_imports") or []
+            if opset.domain == ""
+        ]
+        if not versions or versions[0] >= 5:
+            return graph
+        seeds = {
+            node.output[0]
+            for node in graph.node
+            if node.op_type == "Reshape"
+            and len(node.input) == 2
+            and node.input[0] == "SEED_" + node.output[0]
+            and node.input[1] == "UNKNOWN_SHAPE_" + node.output[0]
+        }
+        if not seeds:
+            return graph
+        dropped_inputs = {
+            prefix + name for name in seeds for prefix in ("SEED_", "UNKNOWN_SHAPE_")
+        }
+        declared = {vi.name: vi for vi in graph.value_info if vi.name in seeds}
+        return helper.make_graph(
+            [
+                node
+                for node in graph.node
+                if not (node.op_type == "Reshape" and node.output[0] in seeds)
+            ],
+            graph.name,
+            [vi for vi in graph.input if vi.name not in dropped_inputs]
+            + [declared[name] for name in sorted(declared)],
+            list(graph.output),
+            initializer=list(graph.initializer),
+            value_info=list(graph.value_info),
+        )
+
     def _inferred(
         self, graph_or_model: GraphProto | ModelProto, **kwargs: Any
     ) -> ModelProto:
         data_prop = kwargs.pop("data_prop", False)
         if isinstance(graph_or_model, GraphProto):
             kwargs["producer_name"] = "onnx-test"
+            graph_or_model = self._graph_for_opset(graph_or_model, kwargs)
             orig_model = helper.make_model(graph_or_model, **kwargs)
         else:
             orig_model = graph_or_model
