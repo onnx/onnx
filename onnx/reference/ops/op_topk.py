@@ -22,8 +22,11 @@ def topk_sorted_implementation(X, k, axis, largest):
     if k <= 0:
         raise ValueError(f"k must be a single positive value, not {k!r}.")
     width = X.shape[axis]
-    if k == 1 and width and X.dtype.kind in "iuf" and (
-        largest or X.dtype.kind != "f" or not np.isnan(X).any()
+    if (
+        k == 1
+        and width
+        and X.dtype.kind in "iuf"
+        and (largest or X.dtype.kind != "f" or not np.isnan(X).any())
     ):
         # Both reductions choose the first equal element. For smallest,
         # argmin would select a NaN before finite values, unlike sorting.

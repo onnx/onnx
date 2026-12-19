@@ -10106,7 +10106,66 @@ class TestReferenceEvaluator:
         )
         expected = [[1, 0], [2, 3]] if largest else [[0, 1], [3, 2]]
         assert_array_equal(indices, np.array(expected[:k], dtype=np.int64))
-        assert_array_equal(values, np.full((k, 2), 255 if largest else 0, dtype=x.dtype))
+        assert_array_equal(
+            values, np.full((k, 2), 255 if largest else 0, dtype=x.dtype)
+        )
+
+    @pytest.mark.parametrize("largest", [0, 1])
+    @pytest.mark.parametrize(
+        ("x", "axis", "expected_values", "expected_indices"),
+        [
+            # (x, axis, (values, indices) for largest=0, (values, indices) for largest=1)
+            # NaN sorts above every number when largest=1 and is skipped when
+            # largest=0 unless the whole slice is NaN.
+            (
+                [np.nan, 1.0, 3.0, np.nan, 2.0],
+                0,
+                ([1.0], [1]),
+                ([np.nan], [0]),
+            ),
+            ([np.nan, np.nan, np.nan], 0, ([np.nan], [0]), ([np.nan], [0])),
+            (
+                [[np.nan, 2.0, 1.0], [3.0, np.nan, np.nan]],
+                1,
+                ([[1.0], [3.0]], [[2], [0]]),
+                ([[np.nan], [np.nan]], [[0], [1]]),
+            ),
+            (
+                [[np.nan, 2.0, 1.0], [3.0, np.nan, np.nan]],
+                0,
+                ([[3.0, 2.0, 1.0]], [[1, 0, 0]]),
+                ([[np.nan, np.nan, np.nan]], [[0, 1, 1]]),
+            ),
+            # Signed zeros compare equal, so the first occurrence wins and
+            # keeps its sign.
+            ([0.0, -0.0, 0.0, -0.0], 0, ([0.0], [0]), ([0.0], [0])),
+            ([-0.0, 0.0, -0.0, 0.0], 0, ([-0.0], [0]), ([-0.0], [0])),
+            (
+                [[0.0, -0.0], [-0.0, 0.0], [0.0, 0.0]],
+                0,
+                ([[0.0, -0.0]], [[0, 0]]),
+                ([[0.0, -0.0]], [[0, 0]]),
+            ),
+        ],
+    )
+    def test_topk_k1_float_nan_and_signed_zero(
+        self, largest, x, axis, expected_values, expected_indices
+    ) -> None:
+        node = make_node(
+            "TopK", ["X", "K"], ["Values", "Indices"], axis=axis, largest=largest
+        )
+        values, indices = ReferenceEvaluator(node).run(
+            None,
+            {
+                "X": np.array(x, dtype=np.float32),
+                "K": np.array([1], dtype=np.int64),
+            },
+        )
+        exp_values, exp_indices = expected_values if largest == 0 else expected_indices
+        exp_values = np.array(exp_values, dtype=np.float32)
+        assert_array_equal(values, exp_values)
+        assert_array_equal(np.signbit(values), np.signbit(exp_values))
+        assert_array_equal(indices, np.array(exp_indices, dtype=np.int64))
 
     @pytest.mark.parametrize("k_value", [0, -1])
     def test_topk_rejects_non_positive_k(self, k_value) -> None:
