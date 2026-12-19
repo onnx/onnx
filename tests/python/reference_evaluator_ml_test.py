@@ -129,6 +129,55 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert_allclose(got, expected)
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        ("x", "default", "expected"),
+        [
+            (
+                np.array([["東京", "unknown"], ["a", "東京"]], dtype=object),
+                {"default_int64": -7},
+                np.array([[2**40, -7], [3, 2**40]], dtype=np.int64),
+            ),
+            (
+                np.array([b"a", "東京".encode(), "a", b"unknown"], dtype=object),
+                {"default_int64": -7},
+                np.array([3, 2**40, 3, -7], dtype=np.int64),
+            ),
+            (
+                np.array([3, -1, 2**40], dtype=np.int64),
+                {"default_string": "other"},
+                np.array(["a", "other", "東京"], dtype=object),
+            ),
+            (
+                np.empty((0, 2), dtype=np.str_),
+                {"default_int64": -7},
+                np.empty((0, 2), dtype=np.int64),
+            ),
+        ],
+    )
+    def test_category_mapper(self, x, default, expected):
+        node = make_node(
+            "CategoryMapper",
+            ["X"],
+            ["Y"],
+            domain="ai.onnx.ml",
+            cats_int64s=[3, 2**40],
+            cats_strings=["a", "東京"],
+            **default,
+        )
+        input_type = onnx.helper.np_dtype_to_tensor_dtype(x.dtype)
+        output_type = onnx.helper.np_dtype_to_tensor_dtype(expected.dtype)
+        graph = make_graph(
+            [node],
+            "category_mapper",
+            [make_tensor_value_info("X", input_type, x.shape)],
+            [make_tensor_value_info("Y", output_type, expected.shape)],
+        )
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+        (actual,) = ReferenceEvaluator(model).run(None, {"X": x})
+        np.testing.assert_array_equal(actual, expected, strict=True)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_scaler(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
