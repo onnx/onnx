@@ -265,7 +265,7 @@ void OpSchema::Verify(const NodeProto& node) const {
     AttributeProto::AttributeType expected_type{};
     if (search != attributes_.end()) {
       expected_type = search->second.type;
-    } else if (allows_unchecked_attributes_ || name.rfind("__", 0) == 0) {
+    } else if (allows_unchecked_attributes_ || name.starts_with("__")) {
       // Attributes starting with two underscores are internal implementation
       // details and are ignored for the purpose of schema checking.
       continue;
