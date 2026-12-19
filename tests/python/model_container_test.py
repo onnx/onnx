@@ -238,6 +238,59 @@ class TestLargeOnnx:
             )
             assert os.path.getsize(weight) == expected_size
 
+    @pytest.mark.parametrize("all_tensors_to_one_file", [True, False])
+    @pytest.mark.parametrize(
+        "tensor_type",
+        [
+            onnx.TensorProto.INT4,
+            onnx.TensorProto.UINT4,
+            onnx.TensorProto.FLOAT4E2M1,
+            onnx.TensorProto.INT2,
+            onnx.TensorProto.UINT2,
+            onnx.TensorProto.FLOAT6E2M3,
+            onnx.TensorProto.FLOAT6E3M2,
+        ],
+    )
+    def test_large_model_packed_types_roundtrip(
+        self, tensor_type: int, all_tensors_to_one_file: bool
+    ):
+        # An odd element count exercises the padding of the last packed byte.
+        np_dtype = onnx.helper.tensor_dtype_to_np_dtype(tensor_type)
+        value = np.array([0, 1, 0, 1, 1], dtype=np.uint8).view(np_dtype)
+        graph = onnx.helper.make_graph(
+            [onnx.helper.make_node("Identity", ["W"], ["Y"])],
+            "packed",
+            [],
+            [onnx.helper.make_tensor_value_info("Y", tensor_type, [5])],
+            [
+                onnx.model_container.make_large_tensor_proto(
+                    "#w", "W", tensor_type, value.shape
+                )
+            ],
+        )
+        large_model = onnx.model_container.make_large_model(graph, {"#w": value})
+        expected = onnx.numpy_helper.from_array(value)
+        with tempfile.TemporaryDirectory() as temp:
+            filename = os.path.join(temp, "model.onnx")
+            large_model.save(filename, all_tensors_to_one_file)
+
+            # The weight file holds the same packed bytes as TensorProto.raw_data,
+            # so the standard loader reads the values back.
+            loaded = onnx.load_model(filename, load_external_data=True)
+            assert loaded.graph.initializer[0].raw_data == expected.raw_data
+            np.testing.assert_array_equal(
+                onnx.numpy_helper.to_array(loaded.graph.initializer[0]).view(np.uint8),
+                value.view(np.uint8),
+            )
+
+            copy = onnx.model_container.ModelContainer()
+            copy.load(filename)
+            (loaded_value,) = copy.large_initializers.values()
+            assert loaded_value.dtype == np_dtype
+            np.testing.assert_array_equal(
+                loaded_value.view(np.uint8), value.view(np.uint8)
+            )
+
     def test_large_multi_files(self):
         large_model = _large_linear_regression()
         assert isinstance(large_model, onnx.model_container.ModelContainer)

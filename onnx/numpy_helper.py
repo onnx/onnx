@@ -231,6 +231,46 @@ def _reshape_or_raise(
         ) from e
 
 
+def _raw_data_to_array(
+    raw_data: bytes, tensor_dtype: int, dims: Sequence[int], tensor: onnx.TensorProto
+) -> np.ndarray:
+    """Decode the little-endian ``raw_data`` encoding of a tensor into an array.
+
+    Sub-byte types (4-bit, 2-bit and 6-bit) are unpacked. ``tensor`` is only
+    used in error messages.
+    """
+    np_dtype = helper.tensor_dtype_to_np_dtype(tensor_dtype)
+    if sys.byteorder == "big":
+        # Convert endian from little to big
+        raw_data = np.frombuffer(raw_data, dtype=np_dtype).byteswap().tobytes()
+
+    if tensor_dtype in {
+        onnx.TensorProto.INT4,
+        onnx.TensorProto.UINT4,
+        onnx.TensorProto.FLOAT4E2M1,
+    }:
+        data = np.frombuffer(raw_data, dtype=np.uint8)
+        return _unpack_4bit(data, dims).view(np_dtype)
+
+    if tensor_dtype in {
+        onnx.TensorProto.UINT2,
+        onnx.TensorProto.INT2,
+    }:
+        data = np.frombuffer(raw_data, dtype=np.uint8)
+        return _unpack_2bit(data, dims).view(np_dtype)
+
+    if tensor_dtype in {onnx.TensorProto.FLOAT6E2M3, onnx.TensorProto.FLOAT6E3M2}:
+        # raw_data is always the packed 6-bit stream (matching UINT4/UINT2's
+        # single-format convention below). A byte-length-based sniff between
+        # "packed" and "one byte per element" would be ambiguous for small
+        # tensors -- e.g. 3 elements pack to ceil(3*6/8) = 3 bytes too.
+        data = np.frombuffer(raw_data, dtype=np.uint8)
+        unpacked = _unpack_6bit(data, dims)
+        return unpacked.view(np_dtype)
+
+    return _reshape_or_raise(np.frombuffer(raw_data, dtype=np_dtype), dims, tensor)
+
+
 def to_array(tensor: onnx.TensorProto, base_dir: str | None = None) -> np.ndarray:  # noqa: PLR0911
     """Converts a tensor def object to a numpy array.
 
@@ -283,35 +323,7 @@ def to_array(tensor: onnx.TensorProto, base_dir: str | None = None) -> np.ndarra
         raw_data = (
             external_raw_data if external_raw_data is not None else tensor.raw_data
         )
-        if sys.byteorder == "big":
-            # Convert endian from little to big
-            raw_data = np.frombuffer(raw_data, dtype=np_dtype).byteswap().tobytes()
-
-        if tensor_dtype in {
-            onnx.TensorProto.INT4,
-            onnx.TensorProto.UINT4,
-            onnx.TensorProto.FLOAT4E2M1,
-        }:
-            data = np.frombuffer(raw_data, dtype=np.uint8)
-            return _unpack_4bit(data, dims).view(np_dtype)
-
-        if tensor_dtype in {
-            onnx.TensorProto.UINT2,
-            onnx.TensorProto.INT2,
-        }:
-            data = np.frombuffer(raw_data, dtype=np.uint8)
-            return _unpack_2bit(data, dims).view(np_dtype)
-
-        if tensor_dtype in {onnx.TensorProto.FLOAT6E2M3, onnx.TensorProto.FLOAT6E3M2}:
-            # raw_data is always the packed 6-bit stream (matching UINT4/UINT2's
-            # single-format convention below). A byte-length-based sniff between
-            # "packed" and "one byte per element" would be ambiguous for small
-            # tensors -- e.g. 3 elements pack to ceil(3*6/8) = 3 bytes too.
-            data = np.frombuffer(raw_data, dtype=np.uint8)
-            unpacked = _unpack_6bit(data, dims)
-            return unpacked.view(np_dtype)
-
-        return _reshape_or_raise(np.frombuffer(raw_data, dtype=np_dtype), dims, tensor)
+        return _raw_data_to_array(raw_data, tensor_dtype, dims, tensor)
 
     if tensor_dtype in {
         onnx.TensorProto.BFLOAT16,
@@ -450,7 +462,17 @@ def from_array(array: np.ndarray, /, name: str | None = None) -> onnx.TensorProt
         return tensor
 
     dtype = helper.np_dtype_to_tensor_dtype(array.dtype)
-    if dtype in {
+    tensor.raw_data = _array_to_raw_data(array, dtype)
+    tensor.data_type = dtype  # type: ignore[assignment]
+    return tensor
+
+
+def _array_to_raw_data(array: np.ndarray, tensor_dtype: int) -> bytes:
+    """Encode ``array`` as the little-endian ``raw_data`` of a tensor.
+
+    Sub-byte types (4-bit, 2-bit and 6-bit) are packed.
+    """
+    if tensor_dtype in {
         onnx.TensorProto.INT4,
         onnx.TensorProto.UINT4,
         onnx.TensorProto.FLOAT4E2M1,
@@ -458,23 +480,21 @@ def from_array(array: np.ndarray, /, name: str | None = None) -> onnx.TensorProt
         # Pack the array into int4
         array = _pack_4bitx2(array)
 
-    if dtype in {
+    if tensor_dtype in {
         onnx.TensorProto.UINT2,
         onnx.TensorProto.INT2,
     }:
         # Pack the array into int2
         array = _pack_2bitx4(array)
 
-    if dtype in {
+    if tensor_dtype in {
         onnx.TensorProto.FLOAT6E2M3,
         onnx.TensorProto.FLOAT6E3M2,
     }:
         # Pack the array into 6-bit codes
         array = _pack_6bit(array.view(np.uint8))
 
-    tensor.raw_data = tobytes_little_endian(array)
-    tensor.data_type = dtype  # type: ignore[assignment]
-    return tensor
+    return tobytes_little_endian(array)
 
 
 def to_list(sequence: onnx.SequenceProto, base_dir: str | None = None) -> list[Any]:
