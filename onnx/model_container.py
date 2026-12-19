@@ -168,20 +168,35 @@ class ModelContainer:
             modified main model proto
         """
 
-        def _clean_name(prefix: str, name: str, unique_names: dict[str, int]) -> str:
+        def _clean_name(
+            prefix: str,
+            name: str,
+            unique_names: set[str],
+            next_suffix: dict[str, int],
+        ) -> str:
             if prefix:
                 name = f"{prefix}-{name}"
             for c in ":/\\;,!":
                 name = name.replace(c, "")
-            base_name = name
-            if name in unique_names:
-                i = unique_names[name] + 1
-                unique_names[name] = i
-                return f"{base_name}_{i}"
-            unique_names[name] = 1
-            return name
+            # A returned name must differ from every earlier one, suffixed ones
+            # included, or a later tensor overwrites the file of an earlier one.
+            # Compare case-insensitively: file names are not case-sensitive on
+            # every platform. next_suffix keeps, per base name, the next suffix
+            # to try, so a search resumes after the last suffix it allocated.
+            key = name.casefold()
+            candidate = name
+            i = next_suffix.get(key, 1)
+            if i > 1:
+                candidate = f"{name}_{i}"
+            while candidate.casefold() in unique_names:
+                i += 1
+                candidate = f"{name}_{i}"
+            unique_names.add(candidate.casefold())
+            next_suffix[key] = i + 1
+            return candidate
 
-        unique_names: dict[str, int] = {}
+        unique_names: set[str] = set()
+        next_suffix: dict[str, int] = {}
         folder = os.path.dirname(file_path)
         if not os.path.exists(folder):
             raise FileNotFoundError(f"Folder {folder!r} does not exist.")
@@ -225,7 +240,7 @@ class ModelContainer:
                     if data_file is None:
                         raise RuntimeError("Shared external-data file is not open.")
                 else:
-                    location = f"{_clean_name(prefix, prop.value, unique_names)}.weight"
+                    location = f"{_clean_name(prefix, prop.value, unique_names, next_suffix)}.weight"
                     prop.value = location
                     data_file = ext_data._open_external_data_file_for_write(
                         folder, location, tensor.name, truncate=True
