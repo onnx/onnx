@@ -22,6 +22,38 @@ using ONNX_NAMESPACE::ScopedFd;
 
 namespace ONNX_NAMESPACE::Test {
 
+TEST(CHECKER, OptionalMapOfTensors) {
+  checker::CheckerContext ctx;
+  OptionalProto optional;
+  optional.set_elem_type(OptionalProto::MAP);
+  checker::check_optional(optional, ctx);
+
+  auto* map = optional.mutable_map_value();
+  map->set_key_type(TensorProto::INT64);
+  map->add_keys(5);
+  auto* values = map->mutable_values();
+  values->set_elem_type(SequenceProto::TENSOR);
+  auto* tensor = values->add_tensor_values();
+  tensor->set_data_type(TensorProto::FLOAT);
+  tensor->add_float_data(1.0F);
+  checker::check_optional(optional, ctx);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  MapProto mixed_keys = *map;
+  mixed_keys.add_string_keys("five");
+  mixed_keys.mutable_values()->add_tensor_values()->CopyFrom(*tensor);
+  EXPECT_THROW(checker::check_map(mixed_keys, ctx), checker::ValidationError);
+
+  MapProto invalid_key_type = *map;
+  invalid_key_type.set_key_type(TensorProto::FLOAT);
+  EXPECT_THROW(checker::check_map(invalid_key_type, ctx), checker::ValidationError);
+
+  // The key and value counts still match. Validation must reach the nested tensor.
+  tensor->clear_data_type();
+  EXPECT_THROW(checker::check_optional(optional, ctx), checker::ValidationError);
+#endif
+}
+
 TEST(CHECKER, ValidDataLocationTest) {
 #ifndef ONNX_NO_EXCEPTIONS
   EXPECT_THROW(
