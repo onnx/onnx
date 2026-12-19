@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from onnx import (
+    IR_VERSION_2024_3_25,
     AttributeProto,
     GraphProto,
     ModelProto,
@@ -435,14 +436,24 @@ def merge_models(
             model_props[meta_entry.key] = meta_entry.value
     helper.set_model_props(model, model_props)
 
-    # Merging functions
-    function_overlap = list(
-        {f.name for f in m1.functions} & {f.name for f in m2.functions}
-    )
+    def _function_ids(model: ModelProto) -> set[tuple[str, str, str]]:
+        # Match the checker's normalization of the standard ONNX domain.
+        # Overloads distinguish local functions only from IR version 10 onward.
+        return {
+            (
+                "" if f.domain == "ai.onnx" else f.domain,
+                f.name,
+                f.overload if ir_version >= IR_VERSION_2024_3_25 else "",
+            )
+            for f in model.functions
+        }
+
+    function_overlap = sorted(_function_ids(m1) & _function_ids(m2))
     if function_overlap:
         raise ValueError(
-            "Can't merge models with overlapping local function names."
-            " Found in both graphs: " + ", ".join(function_overlap)
+            "Can't merge models with overlapping local function identifiers "
+            "(domain, name, overload)."
+            f" Found in both models: {function_overlap}"
         )
     model.functions.MergeFrom(m1.functions)
     model.functions.MergeFrom(m2.functions)
