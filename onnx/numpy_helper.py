@@ -607,6 +607,11 @@ def _map_key_type(key: Any) -> int:
     return int(helper.np_dtype_to_tensor_dtype(np.result_type(key)))
 
 
+def _is_string_dtype(dtype: np.dtype) -> bool:
+    """Returns whether a NumPy dtype is serialized as ONNX STRING by from_array."""
+    return dtype == np.dtype(object) or np.issubdtype(dtype, np.str_)
+
+
 def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     """Converts a Python dictionary into a map def.
 
@@ -642,13 +647,11 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
 
     values = list(dict_.values())
     raw_value_type = np.result_type(values[0])
-    # Unicode storage widths differ in NumPy, but all use ONNX STRING.
+    # Both object arrays (returned by to_dict/to_array for STRING) and Unicode
+    # arrays of differing widths serialize as ONNX STRING tensors.
     if not all(
         np.result_type(val) == raw_value_type
-        or (
-            np.issubdtype(raw_value_type, np.str_)
-            and np.issubdtype(np.result_type(val), np.str_)
-        )
+        or (_is_string_dtype(raw_value_type) and _is_string_dtype(np.result_type(val)))
         for val in values
     ):
         raise TypeError(
