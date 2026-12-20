@@ -2124,8 +2124,8 @@ class TestChecker:
             (TensorProto.STRING, "string_data", 17),
             (TensorProto.FLOAT6E2M3, "int32_data", 17),
             (TensorProto.FLOAT6E3M2, "int32_data", 17),
-            (TensorProto.INT4, "int32_data", 3),
-            (TensorProto.INT2, "int32_data", 2),
+            (TensorProto.INT4, "int32_data", 9),
+            (TensorProto.INT2, "int32_data", 5),
         ],
     )
     def test_check_tensor_segment_typed_data(
@@ -2246,6 +2246,25 @@ class TestChecker:
         with pytest.raises(checker.ValidationError, match="Unrecognized data_type"):
             checker.check_tensor(tensor)
 
+    @pytest.mark.parametrize("elem_type", (-1, 36))
+    def test_check_value_info_rejects_invalid_elem_type(self, elem_type: int) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.graph.output[0].type.tensor_type.elem_type = elem_type
+        with pytest.raises(
+            checker.ValidationError, match="not a valid TensorProto::DataType"
+        ):
+            checker.check_model(model)
+
+    def test_check_value_info_rejects_undefined_map_key_type(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.graph.input[0].type.ClearField("tensor_type")
+        model.graph.input[0].type.map_type.key_type = TensorProto.UNDEFINED
+        model.graph.input[
+            0
+        ].type.map_type.value_type.tensor_type.elem_type = TensorProto.FLOAT
+        with pytest.raises(checker.ValidationError, match="must not be UNDEFINED"):
+            checker.check_model(model)
+
     @pytest.mark.parametrize("dtype", (TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2))
     @pytest.mark.parametrize(
         "raw_data, count, valid",
@@ -2325,14 +2344,14 @@ class TestChecker:
 
     def test_check_tensor_packed_subbyte_int32_data(self) -> None:
         """Reject packed sub-byte tensors whose int32_data payload is too small."""
-        # 4-bit types: 8 elements per int32.
-        # 10 elements need ceil(10/8) = 2 int32 values; 1 is too small.
+        # 4-bit types: each int32_data entry holds one byte = 2 elements.
+        # 10 elements need ceil(10/2) = 5 int32 values; 4 is too small.
         for dtype in (TensorProto.INT4, TensorProto.UINT4, TensorProto.FLOAT4E2M1):
             tensor = TensorProto()
             tensor.data_type = dtype
             tensor.dims.extend([10])
             tensor.name = "t"
-            tensor.int32_data.extend([0])  # 1 int32, need 2
+            tensor.int32_data.extend([0] * 4)  # 4 int32, need 5
             with pytest.raises(checker.ValidationError):
                 checker.check_tensor(tensor)
             # Exactly enough int32 values must pass.
@@ -2340,17 +2359,17 @@ class TestChecker:
             tensor2.data_type = dtype
             tensor2.dims.extend([10])
             tensor2.name = "t"
-            tensor2.int32_data.extend([0, 0])  # ceil(10/8) = 2
+            tensor2.int32_data.extend([0] * 5)  # ceil(10/2) = 5
             checker.check_tensor(tensor2)
 
-        # 2-bit types: 16 elements per int32.
-        # 20 elements need ceil(20/16) = 2 int32 values; 1 is too small.
+        # 2-bit types: each int32_data entry holds one byte = 4 elements.
+        # 20 elements need ceil(20/4) = 5 int32 values; 4 is too small.
         for dtype in (TensorProto.INT2, TensorProto.UINT2):
             tensor = TensorProto()
             tensor.data_type = dtype
             tensor.dims.extend([20])
             tensor.name = "t"
-            tensor.int32_data.extend([0])  # 1 int32, need 2
+            tensor.int32_data.extend([0] * 4)  # 4 int32, need 5
             with pytest.raises(checker.ValidationError):
                 checker.check_tensor(tensor)
             # Exactly enough int32 values must pass.
@@ -2358,7 +2377,7 @@ class TestChecker:
             tensor2.data_type = dtype
             tensor2.dims.extend([20])
             tensor2.name = "t"
-            tensor2.int32_data.extend([0, 0])  # ceil(20/16) = 2
+            tensor2.int32_data.extend([0] * 5)  # ceil(20/4) = 5
             checker.check_tensor(tensor2)
 
     @pytest.mark.parametrize(
@@ -3064,3 +3083,53 @@ class TestValidationErrorCode:
                 {"x": helper.make_tensor_type_proto(TensorProto.FLOAT, [2])},
             )
         assert excinfo.value.code == "node-schema-mismatch"
+
+
+class TestCheckerUtf8Validation:
+    @pytest.mark.parametrize(
+        "corrupt_bytes",
+        [
+            b"os\xf3-fuzz",  # Invalid lead byte / truncated sequence
+            b"os\x80-fuzz",  # Stray continuation byte
+            b"o\xc0\xaf-fuzz",  # Overlong 2-byte encoding
+            b"o\xe0\x80\xaf-fuzz",  # Overlong 3-byte encoding
+            b"o\xed\xa0\x80fuzz",  # UTF-16 surrogate half
+            b"o\xf0\x80\x80\xafz",  # Overlong 4-byte encoding
+            b"o\xf4\x90\x80\x80z",  # Beyond U+10FFFF
+        ],
+    )
+    def test_rejects_invalid_utf8_string_field(self, corrupt_bytes: bytes) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "A" * len(corrupt_bytes)
+        model.producer_name = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), corrupt_bytes, 1)
+        assert corrupted != raw
+        with pytest.raises(checker.ValidationError, match="invalid UTF-8"):
+            checker.check_model(corrupted)
+
+    def test_rejects_invalid_utf8_nested_field(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "BADGRAPH"
+        model.graph.name = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), b"BAD\xffRAPH", 1)
+        with pytest.raises(checker.ValidationError, match=r"model\.graph\.name"):
+            checker.check_model(corrupted)
+
+    def test_rejects_invalid_utf8_repeated_string_field(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        placeholder = "BADINPUT"
+        model.graph.node[0].input[0] = placeholder
+        raw = model.SerializeToString()
+        corrupted = raw.replace(placeholder.encode("ascii"), b"BAD\x80NPUT", 1)
+        with pytest.raises(checker.ValidationError, match=r"model\.graph\.node\.input"):
+            checker.check_model(corrupted)
+
+    def test_accepts_valid_utf8_and_bytes_fields(self) -> None:
+        model = onnx.parser.parse_model(_IDENTITY_MODEL)
+        model.producer_name = "模型-producer"
+        model.graph.initializer.append(
+            helper.make_tensor("raw_str", TensorProto.STRING, [1], [b"\xff\xfe"])
+        )
+        checker.check_model(model)

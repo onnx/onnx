@@ -155,8 +155,8 @@ def test_input_kinds(harness, monkeypatch) -> None:
         # initializer length, values.
         ints=[index, 2, typed, 0, 0, 2, 0, 3, 1, initializer, 0, 2, 2, -1],
         # schema path, no custom producer, arbitrary data type, then INT64
-        # initializer, allowzero.
-        bools=[True, False, False, True, True],
+        # initializer, no further nodes, allowzero.
+        bools=[True, False, False, True, False, True],
     )
     infer = Mock(wraps=onnx.shape_inference.infer_shapes)
     monkeypatch.setattr(onnx.shape_inference, "infer_shapes", infer)
@@ -411,26 +411,34 @@ def test_graph_list_snapshots_have_distinct_paths(harness) -> None:
     assert sum(before[key] != after[key] for key in before) == 1
 
 
-@pytest.mark.parametrize("op", ["Loop", "Scan"])
-def test_generated_control_flow_reaches_body_inference(harness, op) -> None:
+@pytest.mark.parametrize("op", ["If", "Loop", "Scan"])
+@pytest.mark.parametrize("opset", [7, 8, 9, 10, 11, 16, defs.onnx_opset_version()])
+def test_generated_control_flow_reaches_body_inference(harness, op, opset) -> None:
+    if not defs.has(op, opset):
+        pytest.skip("Operator is unavailable at this opset")
+    ops = [name for name in harness["_SUBGRAPH_OPS"] if defs.has(name, opset)]
     graph = harness["_build_branch"](
-        _ScriptedFDP(ints=[harness["_SUBGRAPH_OPS"].index(op), 0], bools=[True, False]),
+        _ScriptedFDP(ints=[ops.index(op), 0], bools=[True, False]),
         depth=0,
         max_depth=1,
+        opset=opset,
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)])
-    inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    options = {"strict_mode": True, "check_type": True}
+    inferred = onnx.shape_inference.infer_shapes(model, **options)
     onnx.checker.check_model(inferred)
     node = next(node for node in inferred.graph.node if node.op_type == op)
-    body = next(attr.g for attr in node.attribute if attr.name == "body")
-    assert len(body.input) == (2 if op == "Loop" else 1)
-    assert len(body.output) == (2 if op == "Loop" else 1)
+    body = node.attribute[0].g
+    assert len(body.input) == (
+        (3 if opset < 11 else 2) if op == "Loop" else (1 if op == "Scan" else 0)
+    )
+    assert len(body.output) == ((3 if opset < 11 else 2) if op == "Loop" else 1)
     # These shapes are absent before inference and can only come from visiting
     # the body's Constant and Identity nodes.
     output = body.output[-1].type.tensor_type
     assert output.elem_type == onnx.TensorProto.FLOAT
     assert [dim.dim_value for dim in output.shape.dim] == [1]
-    harness["_check_inferred"](model, inferred, {"strict_mode": True})
+    harness["_check_inferred"](model, inferred, options)
 
 
 @pytest.mark.parametrize("op", ["Loop", "Scan"])
@@ -455,7 +463,7 @@ def test_schema_body_matches_owner_arity(harness, op) -> None:
         helper.make_tensor_value_info(f"X{i}", dtype, shape)
         for i, (dtype, shape) in enumerate(input_types)
     ]
-    body = harness["_make_graph_attribute"](_ScriptedFDP(bools=[True]), "body")
+    body = harness["_make_graph_attribute"](_ScriptedFDP(bools=[True]), "body", 16)
     outputs = ["state", "scan"]
     attrs = {"body": body}
     if op == "Scan":
@@ -491,6 +499,47 @@ def test_schema_body_matches_owner_arity(harness, op) -> None:
     ][1:] == [1]
 
 
+@pytest.mark.parametrize("opset", [7, 8, 9, 10, 11, defs.onnx_opset_version()])
+@pytest.mark.parametrize("outer", ["If", "Loop", "Scan"])
+@pytest.mark.parametrize("inner", ["If", "Loop", "Scan"])
+def test_nested_control_flow_is_idempotent(harness, opset, outer, inner) -> None:
+    ops = [op for op in harness["_SUBGRAPH_OPS"] if defs.has(op, opset)]
+    if outer not in ops or inner not in ops:
+        pytest.skip("Operator is unavailable at this opset")
+    if outer == "If":
+        # Nest the same inner operator in both branches so their output ranks match.
+        ints = (
+            [ops.index(outer), ops.index(inner), 0, 0, ops.index(inner), 0, 0]
+            if inner == "If"
+            else [ops.index(outer), ops.index(inner), 0, ops.index(inner), 0]
+        )
+        bools = (
+            [True, True, True] if inner == "If" else [True, True, False, True, False]
+        )
+    else:
+        ints = [ops.index(outer), ops.index(inner)]
+        bools = [True, True]
+    graph = harness["_build_branch"](
+        _ScriptedFDP(ints=ints, bools=bools),
+        depth=0,
+        max_depth=2,
+        opset=opset,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    for data_prop in (False, True):
+        options = {"strict_mode": True, "check_type": True, "data_prop": data_prop}
+        inferred = onnx.shape_inference.infer_shapes(model, **options)
+        onnx.checker.check_model(inferred)
+        harness["_check_inferred"](model, inferred, options)
+
+
+@pytest.mark.parametrize("opset", [7, 8, 9, 11, defs.onnx_opset_version()])
+def test_reflected_unary_ops_preserve_shape(harness, opset) -> None:
+    ops = harness["_unary_ops"](opset)
+    assert {"Relu", "Identity"}.issubset(ops)
+    assert all(defs.has(op, opset) for op in ops)
+
+
 @pytest.mark.parametrize("op", ["Loop", "Scan"])
 def test_schema_generator_reaches_body_inference(harness, monkeypatch, op) -> None:
     schema = defs.get_schema(op, 16)
@@ -510,7 +559,7 @@ def test_schema_generator_reaches_body_inference(harness, monkeypatch, op) -> No
     model = harness["_build_schema_model"](
         _ScriptedFDP(
             ints=[0, 2, 0] if op == "Loop" else [0, 1, 0, 0, 1],
-            bools=[False, True, False],
+            bools=[False, False, True, False],
         )
     )
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
@@ -525,7 +574,7 @@ def test_reinference_change_to_unused_body_input_is_a_finding(
     harness, monkeypatch
 ) -> None:
     graph = harness["_build_branch"](
-        _ScriptedFDP(ints=[1, 0], bools=[True, False]), depth=0, max_depth=1
+        _ScriptedFDP(ints=[1, 0], bools=[True, False]), depth=0, max_depth=1, opset=16
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)])
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
@@ -536,3 +585,27 @@ def test_reinference_change_to_unused_body_input_is_a_finding(
     monkeypatch.setattr(onnx.shape_inference, "infer_shapes", Mock(return_value=again))
     with pytest.raises(AssertionError, match="changed an inferred type"):
         harness["_check_inferred"](model, inferred, {"strict_mode": True})
+
+
+def test_non_utf8_op_type_and_domain_do_not_crash_oracle(harness) -> None:
+    model = helper.make_model(
+        helper.make_graph(
+            [helper.make_node("Placeholder", ["X"], ["Y"], domain="custom")],
+            "non_utf8",
+            [helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [1])],
+            [helper.make_empty_tensor_value_info("Y")],
+        ),
+        opset_imports=[helper.make_opsetid("custom", 1)],
+    )
+    raw = (
+        model.SerializeToString()
+        .replace(b"Placeholder", b"\xfflaceholder")
+        .replace(b"custom", b"\xffustom")
+    )
+    try:
+        parsed = onnx.load_model_from_string(raw)
+    except UnicodeDecodeError:
+        pytest.skip("Pure-Python protobuf rejects invalid UTF-8 during parsing")
+    else:
+        inferred = onnx.shape_inference.infer_shapes(parsed)
+        harness["_check_inferred"](parsed, inferred, {})
