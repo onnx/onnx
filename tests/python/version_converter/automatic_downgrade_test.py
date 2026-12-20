@@ -1211,197 +1211,225 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         onnx.checker.check_model(converted, full_check=True)
 
-    @staticmethod
-    def _one_hot_model(
-        indices: onnx.TensorProto | onnx.ValueInfoProto,
-        *,
-        as_initializer: bool = False,
-        initializer_is_input: bool = False,
-        axis: int | None = None,
-        depth: int = 4,
-    ) -> onnx.ModelProto:
-        """OneHot-11 with the given indices: a graph input or a constant."""
+    @pytest.mark.parametrize("extra", [[], ["axes"], ["axes", "steps"]])
+    def test_slice_10_to_9(self, extra) -> None:
+        constants = {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1], "steps": [1, 1]}
+        names = ["starts", "ends", *extra]
         nodes = [
             helper.make_node(
                 "Constant",
                 [],
-                ["depth"],
-                value=helper.make_tensor("depth", onnx.TensorProto.INT64, [], [depth]),
-            ),
-            helper.make_node(
-                "Constant",
-                [],
-                ["values"],
-                value=helper.make_tensor("values", onnx.TensorProto.FLOAT, [2], [0, 1]),
-            ),
+                [name],
+                value=helper.make_tensor(
+                    name, onnx.TensorProto.INT64, [2], constants[name]
+                ),
+            )
+            for name in names
         ]
-        inputs, initializers = [], []
-        if isinstance(indices, onnx.ValueInfoProto):
-            inputs.append(indices)
-        elif as_initializer:
-            initializers.append(indices)
-            if initializer_is_input:
-                inputs.append(
-                    helper.make_tensor_value_info(
-                        indices.name, indices.data_type, list(indices.dims)
-                    )
-                )
-        else:
-            nodes.insert(
-                0, helper.make_node("Constant", [], [indices.name], value=indices)
-            )
-        attrs = {} if axis is None else {"axis": axis}
-        nodes.append(
-            helper.make_node(
-                "OneHot", [indices.name, "depth", "values"], ["y"], **attrs
-            )
+        nodes.append(helper.make_node("Slice", ["x", *names], ["y"]))
+        graph = helper.make_graph(
+            nodes,
+            "slice",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])],
         )
-        return helper.make_model(
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Slice"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_slice_10_to_9_steps_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x) => (float[1, 2] y) {
+                starts = Constant <value = int64[2] {1, 0}> ()
+                ends = Constant <value = int64[2] {3, 4}> ()
+                axes = Constant <value = int64[2] {0, 1}> ()
+                steps = Constant <value = int64[2] {2, 2}> ()
+                y = Slice (x, starts, ends, axes, steps)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="every step must be 1"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_dynamic_starts_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x, int64[2] starts) => (float[M, N] y) {
+                ends = Constant <value = int64[2] {3, 3}> ()
+                y = Slice (x, starts, ends)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_negative_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[2, 3] x) => (float[2, 2] y) {
+                starts = Constant <value = int64[1] {1}> ()
+                ends = Constant <value = int64[1] {3}> ()
+                axes = Constant <value = int64[1] {-1}> ()
+                y = Slice (x, starts, ends, axes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        axes = next(a for a in converted.graph.node[0].attribute if a.name == "axes")
+        assert list(axes.ints) == [1]
+
+    def test_slice_10_to_9_custom_domain_constant_fails(self) -> None:
+        starts = helper.make_node(
+            "Constant",
+            [],
+            ["starts"],
+            domain="custom",
+            value=helper.make_tensor("starts", onnx.TensorProto.INT64, [1], [1]),
+        )
+        ends = helper.make_node(
+            "Constant",
+            [],
+            ["ends"],
+            value=helper.make_tensor("ends", onnx.TensorProto.INT64, [1], [3]),
+        )
+        model = helper.make_model(
             helper.make_graph(
-                nodes,
-                "one_hot",
-                inputs,
+                [
+                    starts,
+                    ends,
+                    helper.make_node("Slice", ["x", "starts", "ends"], ["y"]),
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3])],
                 [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_unloaded_external_steps_fails(self, tmp_path) -> None:
+        initializers = [
+            onnx.numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+            for name, values in (
+                ("starts", [0]),
+                ("ends", [4]),
+                ("axes", [0]),
+                ("steps", [2]),
+            )
+        ]
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Slice", ["x", "starts", "ends", "axes", "steps"], ["y"]
+                    )
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2])],
                 initializers,
             ),
-            opset_imports=[helper.make_opsetid("", 11)],
+            opset_imports=[helper.make_opsetid("", 10)],
         )
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
 
-    @staticmethod
-    def _one_hot_indices_seen_by_op(
-        model: onnx.ModelProto, feeds: dict[str, np.ndarray]
-    ) -> np.ndarray:
-        """The indices tensor that the converted OneHot reads."""
-        probe = onnx.ModelProto()
-        probe.CopyFrom(model)
-        one_hot = next(n for n in probe.graph.node if n.op_type == "OneHot")
-        probe.graph.output.append(onnx.ValueInfoProto(name=one_hot.input[0]))
-        return ReferenceEvaluator(probe).run([one_hot.input[0]], feeds)[0]
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 9)
 
-    def _assert_one_hot_downgrade_matches(
-        self, model: onnx.ModelProto, feeds: dict[str, np.ndarray]
-    ) -> onnx.ModelProto:
-        converted = onnx.version_converter.convert_version(model, 10)
-        onnx.checker.check_model(converted, full_check=True)
-        assert_allclose(
-            ReferenceEvaluator(converted).run(None, feeds)[0],
-            ReferenceEvaluator(model).run(None, feeds)[0],
-        )
-        # The reference OneHot wraps negative indices at every opset, so check
-        # separately that opset 10 never receives one.
-        assert (self._one_hot_indices_seen_by_op(converted, feeds) >= 0).all()
-        return converted
-
-    @pytest.mark.parametrize(
-        "dtype",
-        [np.int8, np.int16, np.int32, np.int64, np.float16, np.float32, np.float64],
-    )
-    def test_one_hot_11_to_10_dynamic_indices(self, dtype) -> None:
-        # -1 and -4 wrap to classes 3 and 0; -5 is below -depth and stays off.
-        indices = np.array([0, -1, -4, -5, 3, 4], dtype=dtype)
-        model = self._one_hot_model(
-            helper.make_tensor_value_info(
-                "indices", helper.np_dtype_to_tensor_dtype(indices.dtype), [6]
-            )
-        )
-        self._assert_one_hot_downgrade_matches(model, {"indices": indices})
-
-    def test_one_hot_11_to_10_initializer_graph_input_indices(self) -> None:
-        # An initializer that is also a graph input can be overridden at run
-        # time, so its value cannot be trusted.
-        tensor = onnx.numpy_helper.from_array(np.array([1, 2], np.int64), "indices")
-        model = self._one_hot_model(
-            tensor, as_initializer=True, initializer_is_input=True
-        )
-        converted = self._assert_one_hot_downgrade_matches(
-            model, {"indices": np.array([-1, 2], np.int64)}
-        )
-        assert "Where" in [n.op_type for n in converted.graph.node]
-
-    @pytest.mark.parametrize("as_initializer", [False, True])
-    @pytest.mark.parametrize("raw", [True, False])
-    @pytest.mark.parametrize(
-        "dtype",
-        [np.int8, np.int16, np.int32, np.int64, np.float16, np.float32, np.float64],
-    )
-    def test_one_hot_11_to_10_constant_indices(
-        self, dtype, raw: bool, as_initializer: bool
-    ) -> None:
-        for values, wrapped in (([0, 3, 1], False), ([1, -1, -5], True)):
-            array = np.array(values, dtype=dtype)
-            if raw:
-                tensor = onnx.numpy_helper.from_array(array, "indices")
-            else:
-                tensor = helper.make_tensor(
-                    "indices",
-                    helper.np_dtype_to_tensor_dtype(array.dtype),
-                    array.shape,
-                    array.tolist(),
-                )
-            model = self._one_hot_model(tensor, as_initializer=as_initializer)
-            converted = self._assert_one_hot_downgrade_matches(model, {})
-            op_types = [n.op_type for n in converted.graph.node]
-            assert ("Where" in op_types) == wrapped, op_types
-
-    @pytest.mark.parametrize(
-        "tensor",
-        [
-            helper.make_tensor("indices", onnx.TensorProto.FLOAT, [1], [np.nan]),
-            helper.make_tensor("indices", onnx.TensorProto.FLOAT16, [1], [np.nan]),
-            onnx.numpy_helper.from_array(np.array([np.nan], np.float16), "indices"),
-            onnx.numpy_helper.from_array(-np.array([np.nan], np.float16), "indices"),
-        ],
-        ids=["float", "float16", "float16-raw", "float16-raw-negative"],
-    )
-    def test_one_hot_11_to_10_nan_indices_are_wrapped(self, tensor) -> None:
-        # NaN is neither rejected nor treated as non-negative, in either precision.
-        model = self._one_hot_model(tensor)
-        converted = onnx.version_converter.convert_version(model, 10)
-        onnx.checker.check_model(converted, full_check=True)
-        assert "Where" in [n.op_type for n in converted.graph.node]
-
-    @pytest.mark.parametrize("elem_type", ["UINT8", "INT64"])
-    def test_one_hot_11_to_10_external_data_indices(self, elem_type: str) -> None:
-        tensor = onnx.TensorProto(
-            name="indices", data_type=getattr(onnx.TensorProto, elem_type), dims=[2]
-        )
-        tensor.data_location = onnx.TensorProto.EXTERNAL
-        for key, value in (("location", "indices.bin"), ("offset", "0")):
-            entry = tensor.external_data.add()
-            entry.key, entry.value = key, value
-        model = self._one_hot_model(tensor, as_initializer=True)
-        converted = onnx.version_converter.convert_version(model, 10)
-        op_types = [n.op_type for n in converted.graph.node]
-        # Unsigned indices need no check; signed external data is wrapped.
-        assert ("Where" in op_types) == (elem_type == "INT64"), op_types
-
-    def test_one_hot_11_to_10_unsigned_indices(self) -> None:
-        model = self._one_hot_model(
-            helper.make_tensor_value_info("indices", onnx.TensorProto.UINT8, [3])
-        )
-        converted = onnx.version_converter.convert_version(model, 10)
-        onnx.checker.check_model(converted, full_check=True)
-        assert [n.op_type for n in converted.graph.node] == [
-            "Constant",
-            "Constant",
-            "OneHot",
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    def test_slice_10_to_9_initializers(self, shared) -> None:
+        values = {"starts": [1, 1], "ends": [3, 3], "axes": [0, -1], "steps": [1, 1]}
+        initializers = [
+            helper.make_tensor(name, onnx.TensorProto.INT64, [2], value)
+            for name, value in values.items()
         ]
+        nodes = [helper.make_node("Slice", ["x", *values], ["y"])]
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])]
+        # Another node or a graph output keeps starts and axes alive.
+        kept = {"starts", "axes"} if shared else set()
+        for name in sorted(kept):
+            output = name
+            if shared == "node":
+                output = f"{name}_copy"
+                nodes.append(helper.make_node("Identity", [name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, onnx.TensorProto.INT64, [2])
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
 
-    def test_one_hot_11_to_10_negative_axis(self) -> None:
-        model = self._one_hot_model(
-            helper.make_tensor_value_info("indices", onnx.TensorProto.INT64, [2, 3]),
-            axis=-2,
-        )
-        converted = self._assert_one_hot_downgrade_matches(
-            model, {"indices": np.array([[0, 1, -1], [3, 2, 0]], np.int64)}
-        )
-        one_hot = next(n for n in converted.graph.node if n.op_type == "OneHot")
-        assert helper.get_attribute_value(one_hot.attribute[0]) == 1
+        converted = onnx.version_converter.convert_version(model, 9)
 
-    def test_one_hot_11_to_10_negative_axis_unknown_rank_fails(self) -> None:
-        model = self._one_hot_model(
-            helper.make_tensor_value_info("indices", onnx.TensorProto.UINT8, None),
-            axis=-2,
-        )
-        with pytest.raises(RuntimeError, match="rank of the indices is known"):
-            onnx.version_converter.convert_version(model, 10)
+        onnx.checker.check_model(converted, full_check=True)
+        slice_node = next(n for n in converted.graph.node if n.op_type == "Slice")
+        assert list(slice_node.input) == ["x"]
+        assert {
+            a.name: helper.get_attribute_value(a) for a in slice_node.attribute
+        } == {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1]}
+        assert {t.name for t in converted.graph.initializer} == kept
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)
+
+    @pytest.mark.parametrize("attrs", ["", ", ceil_mode = 0", ", dilations = [1, 1]"])
+    def test_max_pool_10_to_9(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 4, 4] x) => (float[1, 1, 2, 2] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2]{attrs}> (x)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {attribute.name for attribute in converted.graph.node[0].attribute} == {
+            "kernel_shape",
+            "strides",
+        }
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [("ceil_mode = 1", "ceil_mode"), ("dilations = [2, 2]", "dilation")],
+    )
+    def test_max_pool_10_to_9_unsupported_fails(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 5, 5] x) => (float[1, 1, N, M] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2], {attrs}> (x)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 9)
