@@ -211,19 +211,20 @@ For what the checker verifies about external data, and how to check a model whos
 
 ### Listing the Operators a Model Depends On
 
-By default, the checker accepts operators of any domain the model imports, even when no schema for them is known. Such a model is valid, but it runs only on runtimes that implement those operators. `onnx.checker.summarize_operators` lists the operators a model uses, including those in subgraphs and in the model-local functions it calls, and says how each is defined:
+By default, the checker accepts operators of any domain the model imports, even when no schema for them is known. Such a model is valid, but it runs only on runtimes that implement those operators. `onnx.tools.operator_summary.summarize_operators` lists the operators a model uses, including those in subgraphs and in the model-local functions it calls, and says how each is defined:
 
 ```python
 import onnx
+from onnx.tools.operator_summary import OperatorKind, summarize_operators
 
-summary = onnx.checker.summarize_operators(onnx.load("path/to/the/model.onnx"))
+summary = summarize_operators(onnx.load("path/to/the/model.onnx"))
 if not summary.uses_only_standard_operators:
     for op in summary.operators:
-        if op.kind is not onnx.checker.OperatorKind.STANDARD:
+        if op.kind is not OperatorKind.STANDARD:
             print(f"{op.domain}::{op.op_type} ({op.kind.value}): {op.count} nodes")
 ```
 
-`OperatorKind` distinguishes standard operators (`ai.onnx`, `ai.onnx.ml`), preview operators, model-local functions, operators of other domains whose schema is registered in the current process (for example with `onnx.defs.register_schema`), and unknown operators. A model-local function counts as standard if its body does.
+`OperatorKind` distinguishes standard operators (`ai.onnx`, `ai.onnx.ml`), preview operators, model-local functions, operators of other domains whose schema is registered in the current process (for example with `onnx.defs.register_schema`), and unknown operators. A model-local function counts as standard if its body does. The summary only reports; it does not check the model.
 
 Classification reflects the schema registry of the current process. An operator whose schema is unavailable in the current build is reported as unknown; for example, this applies to `ai.onnx.ml` operators when ONNX is built with `ONNX_ML=0`.
 
