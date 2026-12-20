@@ -3200,8 +3200,6 @@ class TestVersionConverter:
             ("Softmax", 12, 13, [("Flatten", 1), ("Softmax", -1)]),
             ("LogSoftmax", 12, 13, [("Flatten", 1), ("LogSoftmax", -1)]),
             ("Hardmax", 12, 13, [("Flatten", 1), ("Hardmax", -1)]),
-            ("Softmax", 13, 12, [("Softmax", 1)]),
-            ("LogSoftmax", 13, 12, [("LogSoftmax", 1)]),
             ("Scatter", 10, 11, [("ScatterElements", 1)]),
         ],
     )
@@ -3252,8 +3250,23 @@ class TestVersionConverter:
     ) -> None:
         graph = self._axis_graph(op_type, axis, (1, 2, 3))
         converted = self._converted(graph, helper.make_operatorsetid("", 13), 12)
-        assert [n.op_type for n in converted.graph.node] == [op_type]
-        assert converted.graph.node[0].attribute[0].i == expected
+        ops = [n.op_type for n in converted.graph.node]
+        if expected == 2:
+            assert ops == [op_type]
+        else:
+            # A non-last axis is swapped with the last axis around the op.
+            assert ops == ["Transpose", op_type, "Transpose"]
+            perm = [0, 1, 2]
+            perm[expected], perm[2] = 2, expected
+            for transpose in (converted.graph.node[0], converted.graph.node[2]):
+                assert list(transpose.attribute[0].ints) == perm
+        assert converted.graph.node[ops.index(op_type)].attribute[0].i == 2
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax"])
+    def test_softmax_13_12_non_last_axis_unknown_rank_fails(self, op_type: str) -> None:
+        graph = self._axis_graph(op_type, 1, None)
+        with pytest.raises(RuntimeError, match="needs a known input rank"):
+            self._converted(graph, helper.make_operatorsetid("", 13), 12)
 
     @pytest.mark.parametrize("axis", [-2, -1, 0, 1])
     def test_scatter_10_11_valid_axis(self, axis: int) -> None:
@@ -3261,6 +3274,48 @@ class TestVersionConverter:
         converted = self._converted(graph, helper.make_operatorsetid("", 10), 11)
         assert [n.op_type for n in converted.graph.node] == ["ScatterElements"]
         assert converted.graph.node[0].attribute[0].i == axis
+
+    @pytest.mark.parametrize("op_type", ["Softmax", "LogSoftmax", "Hardmax"])
+    @pytest.mark.parametrize("axis", [0, 1, -2])
+    def test_softmax_13_12_non_last_axis(self, op_type: str, axis: int) -> None:
+        # Opset 12 coerces the input to 2D at axis, so a non-last axis needs a
+        # transpose to keep the opset 13 result.
+        graph = helper.make_graph(
+            [helper.make_node(op_type, ["X"], ["Y"], axis=axis)],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 4))],
+        )
+        original = helper.make_model(
+            graph, opset_imports=[helper.make_operatorsetid("", 13)]
+        )
+        converted_model = self._converted(graph, helper.make_operatorsetid("", 13), 12)
+        assert [node.op_type for node in converted_model.graph.node] == [
+            "Transpose",
+            op_type,
+            "Transpose",
+        ]
+        x = np.random.default_rng(0).standard_normal((2, 3, 4)).astype(np.float32)
+        expected = ReferenceEvaluator(original).run(None, {"X": x})[0]
+        got = ReferenceEvaluator(converted_model).run(None, {"X": x})[0]
+        np.testing.assert_allclose(got, expected, rtol=1e-6)
+
+    @pytest.mark.parametrize("axis", [0, 1])
+    def test_hardmax_11_13(self, axis: int) -> None:
+        graph = helper.make_graph(
+            [helper.make_node("Hardmax", ["X"], ["Y"], axis=axis)],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 3, 4))],
+        )
+        converted_model = self._converted(graph, helper.make_operatorsetid("", 11), 13)
+        x = np.random.default_rng(0).standard_normal((2, 3, 4)).astype(np.float32)
+        # Opset 11 takes the argmax over the input coerced to 2D at axis.
+        x_2d = x.reshape(int(np.prod(x.shape[:axis])), -1)
+        expected = np.zeros_like(x_2d)
+        expected[np.arange(x_2d.shape[0]), x_2d.argmax(axis=1)] = 1
+        got = ReferenceEvaluator(converted_model).run(None, {"X": x})[0]
+        np.testing.assert_array_equal(got, expected.reshape(x.shape))
 
     @pytest.mark.parametrize(
         "op_type, from_opset, to_opset",
@@ -3394,13 +3449,13 @@ class TestVersionConverter:
         with pytest.raises((RuntimeError, shape_inference.InferenceError)):
             test()
 
-    def test_softmax_13_12_rejects_reshape_without_output(self) -> None:
+    def test_softmax_13_12_preserves_custom_reshape_without_output(self) -> None:
         graph = helper.make_graph(
             [
                 helper.make_node("Softmax", ["X"], ["Y"], axis=-1),
                 helper.make_node("Reshape", ["Y"], [], domain="local.test"),
             ],
-            "test_softmax_13_12_rejects_reshape_without_output",
+            "test_softmax_13_12_preserves_custom_reshape_without_output",
             [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 2))],
             [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (1, 2))],
         )
@@ -3413,10 +3468,11 @@ class TestVersionConverter:
         )
         checker.check_model(model)
 
-        with pytest.raises(
-            RuntimeError, match="Reshape node must have at least 1 output"
-        ):
-            onnx.version_converter.convert_version(model, 12)
+        # This is not the standard-domain Reshape operator. Its output arity
+        # is not ours to validate, and the Softmax adapter must not modify it.
+        converted = onnx.version_converter.convert_version(model, 12)
+        checker.check_model(converted)
+        assert converted.graph.node[1] == model.graph.node[1]
 
     @pytest.mark.parametrize(
         "x_shape, scale_shape, axis, block_size, output_dtype, zero_point_dtype, compatible",

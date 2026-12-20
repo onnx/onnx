@@ -143,6 +143,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
     }
 
+    registerAdaptersThroughOpset12();
+    registerAdaptersFromOpset13();
+  }
+
+ private:
+  void registerAdaptersThroughOpset12() {
     /******** 1 -> 2 ********/
     // Missing in this group: GlobalLpPool, LpPool, Pad, Split
 
@@ -437,7 +443,9 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMax", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
+  }
 
+  void registerAdaptersFromOpset13() {
     /******** 12 -> 13 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Abs", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(12), OpSetID(13)));
@@ -526,6 +534,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
         TensorProto_DataType_COMPLEX64,
         TensorProto_DataType_COMPLEX128,
         TensorProto_DataType_STRING};
+    const std::vector<TensorProto_DataType> transpose_12_unallowed_types = {TensorProto_DataType_BFLOAT16};
     registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(13), OpSetID(12)));
     // These operators only added bfloat16 to their type constraints in opset 13.
     const std::vector<TensorProto_DataType> bfloat16_not_allowed = {TensorProto_DataType_BFLOAT16};
@@ -607,9 +616,20 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<AxesInputToAttribute>("ReduceSum", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Squeeze", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Unsqueeze", OpSetID(13), OpSetID(12)));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("Transpose", OpSetID(13), OpSetID(12), transpose_12_unallowed_types));
     registerAdapter(std::make_unique<Split_13_12>());
     registerAdapter(std::make_unique<Softmax_13_12>("Softmax"));
     registerAdapter(std::make_unique<Softmax_13_12>("LogSoftmax"));
+    registerAdapter(std::make_unique<Softmax_13_12>("Hardmax"));
+    // These shape operators only added bfloat16 support in opset 13.
+    // Keep them in downgraded graphs, including Softmax upgrade scaffolding.
+    const std::vector<TensorProto_DataType> shape_ops_12_unallowed_types = {TensorProto_DataType_BFLOAT16};
+    registerAdapter(std::make_unique<TypeRestriction>("Shape", OpSetID(13), OpSetID(12), shape_ops_12_unallowed_types));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("Flatten", OpSetID(13), OpSetID(12), shape_ops_12_unallowed_types));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("Reshape", OpSetID(13), OpSetID(12), shape_ops_12_unallowed_types));
 
     /******** 13 -> 14 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(13), OpSetID(14)));
@@ -1255,7 +1275,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerLinearAttentionAdapters();
   }
 
- private:
   void registerLinearAttentionAdapters() {
     registerAdapter("LinearAttention", 28, 29, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const auto& inputs = node->inputs();
