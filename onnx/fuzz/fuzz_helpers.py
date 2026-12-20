@@ -102,6 +102,8 @@ def _tensor_values(fdp, dtype: int, count: int) -> Any:
         TensorProto.FLOAT8E4M3FNUZ,
         TensorProto.FLOAT8E5M2,
         TensorProto.FLOAT8E5M2FNUZ,
+        TensorProto.FLOAT8E8M0,
+        TensorProto.FLOAT4E2M1,
     ):
         return [fdp.ConsumeFloat() for _ in range(count)]
     return [_int(fdp, -128, 255) for _ in range(count)]
@@ -283,10 +285,7 @@ def _serialization(fdp) -> None:
     serializer = serialization.registry.get(fmt)
     if fdp.ConsumeBool():
         model, _ = _small_model(fdp)
-        encoded = serializer.serialize_proto(model)
-        payload = _mutate(fdp, encoded) if isinstance(encoded, bytes) else encoded
-        if isinstance(encoded, str) and fdp.ConsumeBool():
-            payload = _mutate(fdp, encoded.encode()).decode("utf-8", "replace")
+        payload = _mutate(fdp, serializer.serialize_proto(model))
     else:
         payload = fdp.ConsumeBytes(fdp.remaining_bytes())
     parsed = serializer.deserialize_proto(payload, ModelProto())
