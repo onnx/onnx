@@ -1,6 +1,8 @@
-### Motivation and Context
+### Summary
 
-Fixes #
+### Motivation
+
+### Decisions made
 
 ### Use case
 
@@ -36,6 +38,10 @@ Who benefits:
 
 ### Backport
 <!-- Optional section. Does this need to land in an already-released version? If so, what is the minimum affected version? See RELEASE-MANAGEMENT.md's Long-Term Support section for the case-by-case backport policy. -->
+
+### Agentic usage
+
+(Model(s), reasoning effort, harness and version)
 
 ### Checklist
 
