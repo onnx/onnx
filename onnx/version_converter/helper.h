@@ -32,6 +32,26 @@ void assertInputsAvailable(const ArrayRef<Value*>& inputs, const char* name, uin
 // fails the conversion instead of wrapping around to a different, valid axis.
 int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_axis);
 
+// Records the graphs that enclose the subgraph being converted, so adapters can
+// look through the placeholders of values a subgraph captures from an enclosing
+// scope. The converter pushes a graph for the duration of the conversion of
+// each of its subgraphs.
+class EnclosingGraphScope {
+ public:
+  explicit EnclosingGraphScope(const Graph* graph);
+  ~EnclosingGraphScope();
+  EnclosingGraphScope(const EnclosingGraphScope&) = delete;
+  EnclosingGraphScope& operator=(const EnclosingGraphScope&) = delete;
+  EnclosingGraphScope(EnclosingGraphScope&&) = delete;
+  EnclosingGraphScope& operator=(EnclosingGraphScope&&) = delete;
+
+  // The enclosing graphs of the current subgraph, outermost first.
+  static const std::vector<const Graph*>& graphs();
+
+ private:
+  static std::vector<const Graph*>& stack();
+};
+
 // Whether `node` is a Constant of the default ONNX domain. An operator of
 // another domain may also be named Constant without producing its `value`
 // attribute, so only default-domain Constant nodes may be folded.
@@ -44,10 +64,9 @@ inline bool IsDefaultDomainConstant(const Node* node) {
 // would otherwise read as empty.
 void AssertTensorDataLoaded(const Tensor& tensor);
 
-// Returns the tensor that `value` always holds: the `value` attribute of a
-// default-domain Constant node or a constant initializer (one that is not also
-// a graph input, which callers may override). Returns nullptr for any other
-// value, including values computed at run time.
+// Return the tensor of a value that is constant during conversion: the value of
+// a default-domain Constant, a constant initializer of `graph`, or either of
+// them captured from an enclosing graph. Return nullptr for any other value.
 const Tensor* FindConstantTensor(const Graph& graph, const Value* value);
 
 // Removes the default-domain Constant node or constant initializer that

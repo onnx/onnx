@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <limits>
+#include <ranges>
+#include <string>
 #include <vector>
 
 namespace ONNX_NAMESPACE::version_conversion {
@@ -99,6 +101,23 @@ int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_a
   return axis;
 }
 
+EnclosingGraphScope::EnclosingGraphScope(const Graph* graph) {
+  stack().push_back(graph);
+}
+
+EnclosingGraphScope::~EnclosingGraphScope() {
+  stack().pop_back();
+}
+
+const std::vector<const Graph*>& EnclosingGraphScope::graphs() {
+  return stack();
+}
+
+std::vector<const Graph*>& EnclosingGraphScope::stack() {
+  thread_local std::vector<const Graph*> graphs;
+  return graphs;
+}
+
 void AssertTensorDataLoaded(const Tensor& tensor) {
   // data_location decides where the data is, as in the checker: with DEFAULT,
   // any external_data entries are ignored and the data is inline.
@@ -114,11 +133,37 @@ const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
   if (IsDefaultDomainConstant(producer)) {
     return producer->hasAttribute(kvalue) ? &producer->t(kvalue) : nullptr;
   }
-  if (!graph.is_constant_initializer(value)) {
+  if (graph.is_constant_initializer(value)) {
+    const auto it = graph.getInitializer(value->uniqueName());
+    return it != graph.initializers().end() ? &*it : nullptr;
+  }
+  if (producer->kind() != kCaptured) {
     return nullptr;
   }
-  const auto it = graph.getInitializer(value->uniqueName());
-  return it == graph.initializers().end() ? nullptr : &*it;
+  // Look the captured name up in the enclosing graphs, innermost first. A
+  // graph that captures the name itself defers to the graphs around it.
+  const std::string& name = value->uniqueName();
+  for (const Graph* scope : std::views::reverse(EnclosingGraphScope::graphs())) {
+    const Graph& outer = *scope;
+    for (const Value* input : outer.inputs()) {
+      if (input->uniqueName() == name) {
+        // A graph input, including an initializer that an input may override.
+        return nullptr;
+      }
+    }
+    const auto initializer = outer.getInitializer(name);
+    if (initializer != outer.initializers().end()) {
+      return &*initializer;
+    }
+    for (const Node* node : outer.nodes()) {
+      for (const Value* output : node->outputs()) {
+        if (output->uniqueName() == name && node->kind() != kCaptured) {
+          return FindConstantTensor(outer, output);
+        }
+      }
+    }
+  }
+  return nullptr;
 }
 
 void RemoveUnusedConstant(Graph& graph, Value* value) {
