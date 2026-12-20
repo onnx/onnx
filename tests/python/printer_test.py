@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 import pytest
 
@@ -20,6 +21,47 @@ class TestBasicFunctions:
     def test_undefined_attribute_is_not_text_round_trip_safe(self) -> None:
         attribute = onnx.AttributeProto(name="to")
         assert not supports_text_round_trip(attribute)
+        node = onnx.NodeProto()
+        node.attribute.append(attribute)
+        assert not supports_text_round_trip(node)
+
+    @pytest.mark.parametrize(
+        "attribute_type",
+        [onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS],
+    )
+    def test_sparse_tensor_attribute_is_not_text_round_trip_safe(
+        self, attribute_type: onnx.AttributeProto.AttributeType
+    ) -> None:
+        # The text format has no syntax for sparse tensor attributes: the
+        # printer writes `<to: sparse_tensors = >`, which does not parse.
+        attribute = onnx.AttributeProto(name="to", type=attribute_type)
+        node = helper.make_node("ATen", [], ["Y"])
+        node.attribute.append(attribute)
+        assert not supports_text_round_trip(attribute)
+        assert not supports_text_round_trip(node)
+        with pytest.raises(parser.ParseError):
+            parser.parse_node(printer.to_text(node))
+
+    @pytest.mark.parametrize(
+        "data_type", [onnx.TensorProto.INT4, onnx.TensorProto.STRING]
+    )
+    def test_unsupported_tensor_attribute_is_not_text_round_trip_safe(
+        self, data_type: int
+    ) -> None:
+        tensor = onnx.TensorProto(data_type=data_type, dims=[1], raw_data=b"\x00")
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert not supports_text_round_trip(node.attribute[0])
+        assert not supports_text_round_trip(node)
+
+    def test_parser_fuzz_int4_attribute_is_not_text_round_trip_safe(self) -> None:
+        node = parser.parse_node("Y = Constant<value = int4[9854775807] {0}>()")
+        assert not supports_text_round_trip(node)
+
+    def test_supported_tensor_attribute_is_text_round_trip_safe(self) -> None:
+        tensor = helper.make_tensor("value", onnx.TensorProto.FLOAT, [1], [1.0])
+        node = helper.make_node("Constant", [], ["Y"], value=tensor)
+        assert supports_text_round_trip(node.attribute[0])
+        assert supports_text_round_trip(node)
 
     def check_graph(self, graph: onnx.GraphProto) -> None:
         assert len(graph.node) == 3
@@ -195,15 +237,99 @@ class TestBasicFunctions:
             print_initializer(initializer)
 
     @pytest.mark.parametrize(
-        ("data", "raw"), [(b"\x21\x43", True), ([1, 2, 3, 4], False)]
+        ("dtype", "values"),
+        [
+            (np.complex64, [1 + 2j, -3.5 + 0j, 0 - 1j]),
+            (np.complex128, [1 + 2j, -3.5 + 0j, 0 - 1j]),
+            # Odd and non-multiple-of-four counts exercise packing padding.
+            (ml_dtypes.int4, [1, -2, 7, -8, 0]),
+            (ml_dtypes.uint4, [1, 2, 15, 0, 9]),
+            (ml_dtypes.float4_e2m1fn, [0.5, -1.0, 6.0, 0.0, 3.0]),
+            (ml_dtypes.int2, [1, -2, 0, -1, 1]),
+            (ml_dtypes.uint2, [1, 2, 3, 0, 3]),
+            (ml_dtypes.float6_e2m3fn, [0.5, -1.0, 7.5, 0.0, 3.0]),
+            (ml_dtypes.float6_e3m2fn, [0.5, -1.0, 28.0, 0.0, 3.0]),
+        ],
     )
-    def test_undecodable_type_prints_placeholder(self, data, raw) -> None:
-        # Not decoded; "..." fails to re-parse rather than losing data silently.
-        initializer = helper.make_tensor(
-            "weights", onnx.TensorProto.INT4, [4], data, raw=raw
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_complex_and_sub_byte_initializer_roundtrip(
+        self, dtype, values, raw: bool
+    ) -> None:
+        array = np.array(values, dtype=dtype)
+        initializer = numpy_helper.from_array(array, name="weights")
+        if not raw:
+            # Re-encode into the typed field (int32_data, float_data or
+            # double_data) instead of raw_data.
+            initializer = helper.make_tensor(
+                "weights", initializer.data_type, array.shape, array.tolist()
+            )
+
+        text = print_initializer(initializer)
+
+        assert "..." not in text
+        parsed = parser.parse_graph(text).initializer[0]
+        np.testing.assert_array_equal(
+            numpy_helper.to_array(parsed).view(np.uint8),
+            array.view(np.uint8),
         )
 
-        assert "..." in print_initializer(initializer)
+    @pytest.mark.parametrize(
+        ("dtype", "values", "expected"),
+        [
+            (ml_dtypes.int4, [1, -2, 7, -8, 0], "{1,-2,7,-8,0}"),
+            (ml_dtypes.uint4, [1, 2, 15, 0, 9], "{1,2,15,0,9}"),
+            # FLOAT4E2M1 literals are bit codes: 0.5, -1.0, 6.0.
+            (ml_dtypes.float4_e2m1fn, [0.5, -1.0, 6.0], "{1,10,7}"),
+            (ml_dtypes.int2, [1, -2, 0, -1, 1], "{1,-2,0,-1,1}"),
+            (ml_dtypes.uint2, [1, 2, 3, 0, 3], "{1,2,3,0,3}"),
+        ],
+    )
+    @pytest.mark.parametrize("raw", [True, False])
+    def test_sub_byte_initializer_prints_one_value_per_element(
+        self, dtype, values, expected: str, raw: bool
+    ) -> None:
+        array = np.array(values, dtype=dtype)
+        initializer = numpy_helper.from_array(array, name="weights")
+        if not raw:
+            initializer = helper.make_tensor(
+                "weights", initializer.data_type, array.shape, array.tolist()
+            )
+
+        assert expected in print_initializer(initializer)
+
+    def test_packed_int32_data_size_mismatch_raises(self) -> None:
+        # Three INT4 elements need two packed int32_data entries.
+        initializer = helper.make_tensor(
+            "weights", onnx.TensorProto.INT4, [3], [1, 2, 3]
+        )
+        del initializer.int32_data[-1]
+
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="Data size mismatch"
+        ):
+            print_initializer(initializer)
+
+    @pytest.mark.parametrize(
+        ("data_type", "dims", "raw_data"),
+        [
+            (onnx.TensorProto.INT4, [3], b"\x21"),  # too few bytes
+            (onnx.TensorProto.INT4, [2], b"\x21\x43"),  # too many
+            (onnx.TensorProto.UINT2, [5], b"\x1b"),  # too few bytes
+            (onnx.TensorProto.FLOAT6E2M3, [2], b"\x01"),  # too few bytes
+            (onnx.TensorProto.COMPLEX64, [1], b"\x00\x00\x80\x3f"),  # half
+        ],
+    )
+    def test_packed_raw_data_size_mismatch_raises(
+        self, data_type, dims, raw_data
+    ) -> None:
+        initializer = onnx.TensorProto(name="weights", data_type=data_type)
+        initializer.dims.extend(dims)
+        initializer.raw_data = raw_data
+
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="Data size mismatch"
+        ):
+            print_initializer(initializer)
 
     def test_to_text_unsupported_type_raises(self) -> None:
         # to_text dispatches on proto type and raises TypeError for unsupported

@@ -83,10 +83,10 @@ if(NOT DEFINED ONNX_VERIFY_PROTO3)
 endif()
 
 if(NOT DEFINED CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD 20)
 else()
-  if(CMAKE_CXX_STANDARD VERSION_LESS 17)
-    message(FATAL_ERROR "At least C++17 is required.")
+  if(CMAKE_CXX_STANDARD VERSION_LESS 20)
+    message(FATAL_ERROR "At least C++20 is required.")
   endif()
 endif()
 
@@ -691,11 +691,25 @@ if(ONNX_BUILD_PYTHON)
     endif()
     include(FetchContent)
     sbom_get_dep("nanobind" _nanobind)
+    # nanobind pulls in a git submodule (ext/robin_map), so it is fetched via
+    # GIT_REPOSITORY rather than a URL_HASH-verified tarball like the other
+    # dependencies above. A plain tag is a mutable ref that whoever controls
+    # the upstream repo can retarget, so pin to the tag's resolved commit
+    # (recorded as sbom.cdx.json's nanobind "hashes" entry) instead.
+    if(NOT _nanobind_SHA256)
+      message(FATAL_ERROR
+        "sbom.cdx.json's nanobind entry is missing a pinned commit hash; "
+        "refusing to fetch by mutable tag v${_nanobind_VERSION}.")
+    endif()
+    message(STATUS "Fetching nanobind v${_nanobind_VERSION} pinned at commit ${_nanobind_SHA256}")
+    # GIT_SHALLOW is deliberately omitted: shallow-fetching an arbitrary commit (rather
+    # than a branch/tag ref) relies on the remote allowing an unadvertised-object
+    # request (e.g. GitHub's uploadpack.allowReachableSHA1InWant), which is not
+    # universally supported. A full clone works against any git host.
     FetchContent_Declare(
       nanobind
       GIT_REPOSITORY ${_nanobind_URL}
-      GIT_TAG v${_nanobind_VERSION}
-      GIT_SHALLOW TRUE
+      GIT_TAG ${_nanobind_SHA256} # commit for tag v${_nanobind_VERSION}
     )
     FetchContent_MakeAvailable(nanobind)
   endif()
@@ -807,6 +821,24 @@ if(ONNX_BUILD_PYTHON)
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component name "\"${_dist_name}\"")
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component version "\"${_dist_version}\"")
     string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component purl "\"pkg:pypi/${_dist_name}@${_purl_version}\"")
+    # Record which protobuf runtime library the extension links. Release
+    # wheels use the lite runtime (ONNX_USE_LITE_PROTO), which has no
+    # descriptors, reflection, or text and JSON formats; this lets
+    # vulnerability assessments tell which protobuf code is present.
+    if(LINKED_PROTOBUF_TARGET STREQUAL "protobuf::libprotobuf-lite")
+      set(_protobuf_library "libprotobuf-lite")
+    else()
+      set(_protobuf_library "libprotobuf")
+    endif()
+    string(JSON _component_count LENGTH "${_wheel_sbom}" components)
+    math(EXPR _last_component "${_component_count} - 1")
+    foreach(_index RANGE ${_last_component})
+      string(JSON _component_name GET "${_wheel_sbom}" components ${_index} name)
+      if(_component_name STREQUAL "protobuf")
+        string(JSON _wheel_sbom SET "${_wheel_sbom}" components ${_index} properties
+          "[{\"name\": \"onnx:protobuf:library\", \"value\": \"${_protobuf_library}\"}]")
+      endif()
+    endforeach()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" CONTENT "${_wheel_sbom}\n")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms" RENAME sbom.cdx.json)
   endif()

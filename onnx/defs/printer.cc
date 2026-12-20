@@ -4,10 +4,13 @@
 
 #include "onnx/defs/printer.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -17,6 +20,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "onnx/common/safe_math.h"
+#include "onnx/defs/shape_inference.h"
 #include "onnx/defs/tensor_proto_util.h"
 
 namespace ONNX_NAMESPACE {
@@ -29,6 +34,116 @@ template <typename Element, typename Widened>
 std::vector<Widened> ParseRawIntData(const TensorProto& tensor) {
   const std::vector<Element> elements = ParseRawData<Element>(tensor, /*exact_fit=*/true);
   return std::vector<Widened>(elements.begin(), elements.end());
+}
+
+// Decode a complex tensor's raw_data as its interleaved (real, imaginary)
+// components, the layout float_data/double_data use and the parser reads back.
+template <typename Component>
+std::vector<Component> ParseRawComplexData(const TensorProto& tensor) {
+  const auto num_elements = static_cast<size_t>(RawDataElementCount(tensor, 2 * sizeof(Component), /*exact_fit=*/true));
+  std::vector<Component> values(2 * num_elements);
+  if (!values.empty()) {
+    std::string bytes = tensor.raw_data();
+    // raw_data is little-endian per the ONNX spec.
+    if (!is_processor_little_endian()) {
+      constexpr auto kComponentSize = static_cast<std::string::difference_type>(sizeof(Component));
+      for (auto first = bytes.begin(); first != bytes.end(); first += kComponentSize) {
+        std::reverse(first, first + kComponentSize);
+      }
+    }
+    std::memcpy(values.data(), bytes.data(), values.size() * sizeof(Component));
+  }
+  return values;
+}
+
+// Check that raw_data holds exactly the bytes needed to pack the tensor's
+// elements at `bits` bits each, and return the element count.
+size_t CheckPackedRawDataSize(const TensorProto& tensor, int bits) {
+  const auto num_elements = static_cast<uint64_t>(safe_dim_product(
+      tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
+  // ceil(num_elements * bits / 8), split so the product cannot overflow.
+  const auto bit_width = static_cast<uint64_t>(bits);
+  const uint64_t required = ((num_elements / 8) * bit_width) + ((((num_elements % 8) * bit_width) + 7) / 8);
+  if (tensor.raw_data().size() != required) {
+    fail_shape_inference(
+        "Data size mismatch. Tensor: ",
+        tensor.name(),
+        " has ",
+        tensor.raw_data().size(),
+        " bytes of raw_data for ",
+        num_elements,
+        " elements of ",
+        bits,
+        " bits");
+  }
+  return static_cast<size_t>(num_elements);
+}
+
+// 4-bit and 2-bit types store their elements packed, both in raw_data and in
+// int32_data (one byte per entry), the first element in the least significant
+// bits. Tensor literals list one value per element, so unpack them: signed
+// types as signed values and the others as unsigned bit codes.
+std::vector<int32_t> UnpackSubByteData(const TensorProto& tensor, int bits, bool is_signed) {
+  size_t num_elements = 0;
+  if (tensor.has_raw_data()) {
+    num_elements = CheckPackedRawDataSize(tensor, bits);
+  } else {
+    const auto count = static_cast<uint64_t>(safe_dim_product(
+        tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
+    const uint64_t elements_per_entry = 8 / static_cast<uint64_t>(bits);
+    const uint64_t required = (count / elements_per_entry) + (count % elements_per_entry != 0 ? 1 : 0);
+    if (static_cast<uint64_t>(tensor.int32_data_size()) != required) {
+      fail_shape_inference(
+          "Data size mismatch. Tensor: ",
+          tensor.name(),
+          " has ",
+          tensor.int32_data_size(),
+          " int32_data entries for ",
+          count,
+          " elements of ",
+          bits,
+          " bits");
+    }
+    num_elements = static_cast<size_t>(count);
+  }
+  const auto bit_width = static_cast<uint32_t>(bits);
+  const size_t elements_per_byte = 8 / static_cast<size_t>(bits);
+  const uint32_t mask = (uint32_t{1} << bit_width) - 1;
+  const uint32_t sign_bit = uint32_t{1} << (bit_width - 1);
+  std::vector<int32_t> values(num_elements);
+  for (size_t i = 0; i < num_elements; ++i) {
+    const size_t entry = i / elements_per_byte;
+    const uint32_t byte = tensor.has_raw_data()
+        ? static_cast<uint32_t>(static_cast<uint8_t>(tensor.raw_data()[entry]))
+        : static_cast<uint32_t>(tensor.int32_data(static_cast<int>(entry))) & 0xFFU;
+    const auto shift = static_cast<uint32_t>((i % elements_per_byte) * bit_width);
+    const uint32_t code = (byte >> shift) & mask;
+    if (is_signed && (code & sign_bit) != 0) {
+      values[i] = static_cast<int32_t>(code) - static_cast<int32_t>(mask + 1);
+    } else {
+      values[i] = static_cast<int32_t>(code);
+    }
+  }
+  return values;
+}
+
+// 6-bit types pack their raw_data as an LSB-first bit stream but store one
+// element per entry in int32_data, so unpack the stream.
+std::vector<int32_t> ParseRawData6Bit(const TensorProto& tensor) {
+  const size_t num_elements = CheckPackedRawDataSize(tensor, 6);
+  const std::string& raw = tensor.raw_data();
+  std::vector<int32_t> values(num_elements);
+  for (size_t i = 0; i < num_elements; ++i) {
+    const size_t bit = i * 6;
+    const size_t byte = bit / 8;
+    const size_t shift = bit % 8;
+    uint32_t value = static_cast<uint8_t>(raw[byte]) >> shift;
+    if (shift > 2) {
+      value |= static_cast<uint32_t>(static_cast<uint8_t>(raw[byte + 1])) << (8 - shift);
+    }
+    values[i] = static_cast<int32_t>(value & 0x3FU);
+  }
+  return values;
 }
 
 // Apple's libc++ only provides floating-point to_chars from macOS 13.3 and
@@ -387,9 +502,31 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
       case TensorProto::DataType::TensorProto_DataType_DOUBLE:
         printSet(" {", ",", "}", ParseRawData<double>(tensor, /*exact_fit=*/true));
         break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX64:
+        printSet(" {", ",", "}", ParseRawComplexData<float>(tensor));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX128:
+        printSet(" {", ",", "}", ParseRawComplexData<double>(tensor));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT4:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT4:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E2M3:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E3M2:
+        printSet(" {", ",", "}", ParseRawData6Bit(tensor));
+        break;
       default:
-        // Sub-byte packed types need an element count sizeof() cannot express;
-        // complex and string need a different element form.
+        // String tensors never use raw_data.
         output_ << "...";
         break;
     }
@@ -408,7 +545,22 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E5M2:
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E5M2FNUZ:
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E8M0:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E2M3:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E3M2:
         printSet(" {", ",", "}", tensor.int32_data());
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT4:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT4:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/false));
         break;
       case TensorProto::DataType::TensorProto_DataType_INT64:
         printSet(" {", ",", "}", tensor.int64_data());
@@ -418,8 +570,11 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
         printSet(" {", ",", "}", tensor.uint64_data());
         break;
       case TensorProto::DataType::TensorProto_DataType_FLOAT:
+      // Complex values are stored as interleaved (real, imaginary) components.
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX64:
         printSet(" {", ",", "}", tensor.float_data());
         break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX128:
       case TensorProto::DataType::TensorProto_DataType_DOUBLE:
         printSet(" {", ",", "}", tensor.double_data());
         break;
