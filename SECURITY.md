@@ -16,6 +16,8 @@ If you believe you have discovered a non-trivial security vulnerability in ONNX 
 
 This allows maintainers to triage the issue, collaborate on a fix, and coordinate disclosure.
 
+Please include the package name and exact version from the environment where you observed the issue. For a Python installation, run `python -m pip show onnx` (use `onnx-weekly` for a weekly build). For a source checkout, include the commit SHA. If you cannot determine the version, say so in the report. Maintainers will verify the affected range during triage.
+
 If you are unable to use GitHub for reporting, you may contact the maintainers at onnx-security@lists.lfaidata.foundation as a fallback.
 
 After your report is received, a maintainer will acknowledge it, work with you to understand impact and remediation, and keep you informed about progress toward a fix and public disclosure. We aim to provide an initial response within 14 business days. ONNX is a volunteer-driven open-source project, so response times may vary.
@@ -33,9 +35,15 @@ Once a report is received, maintainers follow this process:
 The security team decides per incident whether the fix warrants an out-of-cycle patch release or can be included in the next scheduled release. Not every report results in a CVE — a CVE is issued only when there is a confirmed, exploitable vulnerability with real-world impact.
 Reports describing expected behavior, unrealistic preconditions, or issues outside the project's threat model may be closed without a CVE.
 3. **Fix.** A patch is developed in a private fork or Security Advisory draft and reviewed by a second maintainer.
-4. **Disclose.** Merge the fix and release the patched version, then publish the GitHub Security Advisory — this requests a CVE if applicable and serves as the public announcement.
+4. **Disclose.** Merge the fix and release the patched version. Verify the advisory's package name, affected version range, and first patched version against the published releases before publishing the GitHub Security Advisory — this requests a CVE if applicable and serves as the public announcement.
 
 Out-of-cycle releases are triggered for confirmed Critical/High vulnerabilities or active exploitation.
+
+## Supported Versions
+
+Security fixes are developed on `main` and ship in the next ONNX release. Only the latest release is supported; older releases do not receive backported security fixes.
+
+GitHub Security Advisories and CVEs are published only for vulnerabilities that affect the latest stable release when the report is triaged. A report is closed without an advisory or CVE if the issue is already fixed in a published stable release, or if it affects only code that no longer ships (for example, a removed module). If you checked the latest stable release or `main`, include the result for each version you checked.
 
 ## Security announcements
 
