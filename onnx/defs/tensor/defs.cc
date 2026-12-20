@@ -627,7 +627,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     CastLike,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_CastLike_ver24)
         .Attr(
@@ -668,11 +668,11 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T1",
-            OpSchema::all_non_complex_tensor_types_ir13(),
+            OpSchema::all_non_complex_tensor_types_ir14(),
             "Constrain input types. Casting from complex is not supported.")
         .TypeConstraint(
             "T2",
-            OpSchema::all_non_complex_tensor_types_ir13(),
+            OpSchema::all_non_complex_tensor_types_ir14(),
             "Constrain output types. Casting to complex is not supported.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           propagateElemTypeFromInputToOutput(ctx, 1, 0);
@@ -701,7 +701,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     BitCast,
-    26,
+    30,
     OpSchema()
         .SetDoc(kDoc_BitCast_ver26)
         .Attr(
@@ -722,11 +722,11 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::NonDifferentiable)
         .TypeConstraint(
             "T1",
-            OpSchema::all_non_string_tensor_types_ir13(),
+            OpSchema::all_non_string_tensor_types_ir14(),
             "Constrain input types. Bitcasting from string is not supported.")
         .TypeConstraint(
             "T2",
-            OpSchema::all_non_string_tensor_types_ir13(),
+            OpSchema::all_non_string_tensor_types_ir14(),
             "Constrain output types. Bitcasting to string is not supported.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           // Validate that input and output types have the same bit-width
@@ -735,7 +735,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             auto input_element_type = input_type->tensor_type().elem_type();
             auto* to_attr = ctx.getAttribute("to");
             if (to_attr) {
-              auto output_element_type = static_cast<int32_t>(to_attr->i());
+              auto output_element_type = narrow<int32_t>(to_attr->i());
               int64_t input_element_bit_size = ElementBitWidth(input_element_type);
               int64_t output_element_bit_size = ElementBitWidth(output_element_type);
               if (input_element_bit_size > 0 && output_element_bit_size > 0 &&
@@ -761,7 +761,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Reshape,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Reshape_ver24)
         .Attr(
@@ -783,7 +783,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             1,
             OpSchema::NonDifferentiable)
         .Output(0, "reshaped", "Reshaped data.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
-        .TypeConstraint("T", OpSchema::all_tensor_types_ir13(), "Constrain input and output types to all tensor types.")
+        .TypeConstraint("T", OpSchema::all_tensor_types_ir14(), "Constrain input and output types to all tensor types.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           // Type inference
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
@@ -793,7 +793,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             return;
           }
 
-          int allowzero = static_cast<int>(getAttribute(ctx, "allowzero", 0));
+          int64_t allowzero = getAttribute(ctx, "allowzero", 0);
 
           // Iterate through targetShape, adding dimensions in the outputShape
           // TensorProto. If the targetShape dimension is -1, we do not set the
@@ -918,7 +918,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Shape,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Shape_ver24)
         .Input(0, "data", "An input tensor.", "T", OpSchema::Single, true, 1, OpSchema::NonDifferentiable)
@@ -936,7 +936,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "If omitted, sizes of all axes upto (including) the last one will be included.",
             AttributeProto::INT,
             OPTIONAL_VALUE)
-        .TypeConstraint("T", OpSchema::all_tensor_types_ir13(), "Input tensor can be of arbitrary type.")
+        .TypeConstraint("T", OpSchema::all_tensor_types_ir14(), "Input tensor can be of arbitrary type.")
         .TypeConstraint("T1", {types::Int64}, "Constrain output to int64 tensor.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           ctx.getOutputType(0)->mutable_tensor_type()->set_elem_type(TensorProto::INT64);
@@ -980,7 +980,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Size,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Size_ver24)
         .Input(0, "data", "An input tensor.", "T", OpSchema::Single, true, 1, OpSchema::NonDifferentiable)
@@ -993,7 +993,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             true,
             1,
             OpSchema::NonDifferentiable)
-        .TypeConstraint("T", OpSchema::all_tensor_types_ir13(), "Input tensor can be of arbitrary type.")
+        .TypeConstraint("T", OpSchema::all_tensor_types_ir14(), "Input tensor can be of arbitrary type.")
         .TypeConstraint("T1", {types::Int64}, "Constrain output to int64 tensor, which should be a scalar though.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           ctx.getOutputType(0)->mutable_tensor_type()->set_elem_type(TensorProto::INT64);
@@ -1042,7 +1042,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (!axisAttr) {
             fail_shape_inference("Required attribute axis is missing");
           }
-          int axis = static_cast<int>(axisAttr->i());
+          int64_t axis = axisAttr->i();
           if (axis < -rank || axis >= rank) {
             fail_shape_inference("axis must be in [-rank, rank-1].");
           }
@@ -1092,7 +1092,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           }
 
           if (all_lengths_known) {
-            output_shape->mutable_dim(axis)->set_dim_value(total_length);
+            output_shape->mutable_dim(static_cast<int>(axis))->set_dim_value(total_length);
           }
         })
         .PartialDataPropagationFunction([](DataPropagationContext& ctx) {
@@ -1162,10 +1162,11 @@ ONNX_OPERATOR_SET_SCHEMA(
           }
           const auto& shape = ctx.getInputTypeOrFail(0).tensor_type().shape();
           int rank = shape.dim_size();
-          int axis = static_cast<int>(getAttribute(ctx, "axis", 0));
-          if (axis < -rank || axis >= rank) {
-            fail_type_inference("Invalid value of attribute 'axis'. Rank=", rank, " Value=", axis);
+          const int64_t axis_attr = getAttribute(ctx, "axis", 0);
+          if (axis_attr < -rank || axis_attr >= rank) {
+            fail_type_inference("Invalid value of attribute 'axis'. Rank=", rank, " Value=", axis_attr);
           }
+          int axis = static_cast<int>(axis_attr);
           if (axis < 0) {
             axis += rank;
           }
@@ -1177,7 +1178,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             return;
           }
-          int split_dim_value = static_cast<int>(split_dim.dim_value());
+          const int64_t split_dim_value = split_dim.dim_value();
 
           std::vector<int64_t> split;
           const auto num_outputs_attr = ctx.getAttribute("num_outputs");
@@ -1197,7 +1198,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             int64_t total_dim = 0;
             for (int64_t d : split) {
-              total_dim += d;
+              total_dim = checkedAdd(total_dim, d);
             }
             if (total_dim != split_dim_value) {
               fail_shape_inference(
@@ -1221,18 +1222,34 @@ ONNX_OPERATOR_SET_SCHEMA(
                     ctx.getNumOutputs(),
                     ")");
               }
-              // Only the outputs of the node are read below, so do not size the vector by `num_outputs`.
-              const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
-              if (split_dim_value % num_outputs == 0) { // tensor is evenly splittable
-                int chunk_size = split_dim_value / num_outputs;
-                split.assign(num_node_outputs, chunk_size);
-              } else { // tensor needs to be split unevenly
-                int chunk_size = (split_dim_value / num_outputs) + 1;
-                int last_chunk_size = split_dim_value - (chunk_size * (num_outputs - 1));
-                split.assign(num_node_outputs, chunk_size);
-                if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
-                  split.back() = last_chunk_size;
+              // All chunks have ceil(dim / num_outputs) elements, except the last,
+              // which holds the remainder.
+              const int64_t chunk_size = (split_dim_value / num_outputs) + (split_dim_value % num_outputs != 0 ? 1 : 0);
+              // The last chunk is split_dim_value - chunk_size * (num_outputs - 1).
+              // Decide whether it is negative before forming the product, which
+              // overflows int64 for a huge 'num_outputs'. A negative dimension
+              // always leaves a negative last chunk.
+              const bool has_valid_chunking =
+                  split_dim_value >= 0 && (chunk_size == 0 || num_outputs - 1 <= split_dim_value / chunk_size);
+              if (!has_valid_chunking) {
+                // No valid chunking exists, but the node may sit in an If branch
+                // that is not taken at runtime (AffineGrid's function body splits
+                // a 4- or 5-element shape both ways). Leave the split dimension
+                // unknown instead of failing or reporting a negative size.
+                for (size_t i = 0; i < ctx.getNumOutputs(); i++) {
+                  *ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape() = shape;
+                  ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape()->mutable_dim(axis)->clear_dim_value();
                 }
+                return;
+              }
+              // Cannot overflow: the product is at most split_dim_value here.
+              const int64_t last_chunk_size = split_dim_value - (chunk_size * (num_outputs - 1));
+              // Only the node's outputs need a size. Sizing the vector by
+              // 'num_outputs' would let a large attribute value force a huge allocation.
+              const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
+              split.assign(num_node_outputs, chunk_size);
+              if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
+                split.back() = last_chunk_size;
               }
             } else {
               fail_shape_inference("Neither 'split' input nor 'num_outputs' attribute has been given");
@@ -1532,7 +1549,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Transpose,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Transpose_ver13)
         .Attr(
@@ -1545,7 +1562,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             OPTIONAL_VALUE)
         .Input(0, "data", "An input tensor.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
         .Output(0, "transposed", "Transposed output.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
-        .TypeConstraint("T", OpSchema::all_tensor_types_ir13(), "Constrain input and output types to all tensor types.")
+        .TypeConstraint("T", OpSchema::all_tensor_types_ir14(), "Constrain input and output types to all tensor types.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (!hasNInputShapes(ctx, 1)) {
@@ -1757,7 +1774,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             fail_shape_inference("data tensor must have rank >= 1");
           }
           int q = indices_shape.dim_size();
-          int axis = static_cast<int>(getAttribute(ctx, "axis", 0));
+          int64_t axis = getAttribute(ctx, "axis", 0);
           if (axis < -r || axis >= r) {
             fail_shape_inference("axis must be in [-r, r-1]");
           }
@@ -1771,7 +1788,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           for (int i = 0; i < out_rank; ++i) {
             *ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape()->add_dim() = (i < axis) ? data_shape.dim(i)
                                                                                                   : // i < axis < r
-                (i >= axis && i < axis + q) ? indices_shape.dim(i - axis)
+                (i >= axis && i < axis + q) ? indices_shape.dim(i - static_cast<int>(axis))
                                             : // i - axis < q
                 data_shape.dim(i - q + 1); // i < out_rank < q + r - 1
           }
@@ -1821,7 +1838,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Squeeze,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Squeeze_ver24)
         .Input(
@@ -1854,8 +1871,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T",
-            OpSchema::all_tensor_types_ir13(),
-            "Constrain input and output types to all tensor types up to IRv13.")
+            OpSchema::all_tensor_types_ir14(),
+            "Constrain input and output types to all tensor types up to IRv14.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (!hasNInputShapes(ctx, 1)) {
@@ -1917,7 +1934,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Unsqueeze,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Unsqueeze_ver24)
         .Input(0, "data", "Original tensor", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -1942,8 +1959,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T",
-            OpSchema::all_tensor_types_ir13(),
-            "Constrain input and output types to all tensor types up to IRv13.")
+            OpSchema::all_tensor_types_ir14(),
+            "Constrain input and output types to all tensor types up to IRv14.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (!hasNInputShapes(ctx, 1)) {
@@ -2823,7 +2840,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Identity,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Identity_ver25)
         .Input(0, "input", "Input tensor", "V", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -2831,7 +2848,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .TypeConstraint(
             "V",
             []() {
-              auto t = OpSchema::all_tensor_types_ir13();
+              auto t = OpSchema::all_tensor_types_ir14();
               auto s = OpSchema::all_tensor_sequence_types();
               auto o = OpSchema::all_optional_types();
               t.insert(t.end(), s.begin(), s.end());
@@ -2887,7 +2904,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Indices tensor must have rank >= 1");
             }
             if (axisAttr) {
-              int axis = static_cast<int>(axisAttr->i());
+              int64_t axis = axisAttr->i();
               if (axis < -r || axis >= r) {
                 fail_shape_inference("'axis' must be in [-rank(indices), rank(indices)-1]");
               }
@@ -3257,7 +3274,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           propagateElemTypeFromInputToOutput(ctx, 0, 0);
           if (axisAttr) {
             // 'axis' is provided.
-            int axis = static_cast<int>(axisAttr->i());
+            int64_t axis = axisAttr->i();
             const TypeProto& xTensorProto = ctx.getInputTypeOrFail(0);
             if (!xTensorProto.tensor_type().has_shape()) {
               return;
@@ -3284,12 +3301,12 @@ ONNX_OPERATOR_SET_SCHEMA(GatherND, 29, GatherNDSchema(true));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Pad,
-    25,
+    30,
     OpSchema().FillUsing(PadDocGenerator(
         kDoc_Pad_ver24,
         "Supported modes: `constant`(default), `reflect`, `edge`, `wrap`",
-        OpSchema::all_tensor_types_ir13(),
-        "Constrain input and output types to all tensor types up to IRv13.")));
+        OpSchema::all_tensor_types_ir14(),
+        "Constrain input and output types to all tensor types up to IRv14.")));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Trilu,

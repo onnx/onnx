@@ -27,6 +27,7 @@ class ExternalDataContext;
 namespace error_code {
 inline constexpr std::string_view kIrVersionMissing = "ir-version-missing";
 inline constexpr std::string_view kIrVersionUnsupported = "ir-version-unsupported";
+inline constexpr std::string_view kIrVersionInvalid = "ir-version-invalid";
 inline constexpr std::string_view kMetadataPropsDuplicateKey = "metadata-props-duplicate-key";
 inline constexpr std::string_view kRequiredFieldMissing = "required-field-missing";
 inline constexpr std::string_view kRequiredFieldEmpty = "required-field-empty";
