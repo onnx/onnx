@@ -231,14 +231,16 @@ def _reshape_or_raise(
         ) from e
 
 
-def to_array(tensor: onnx.TensorProto, base_dir: str = "") -> np.ndarray:  # noqa: PLR0911
+def to_array(tensor: onnx.TensorProto, base_dir: str | None = None) -> np.ndarray:  # noqa: PLR0911
     """Converts a tensor def object to a numpy array.
 
     This function uses ml_dtypes if the dtype is not a native numpy dtype.
 
     Args:
         tensor: a TensorProto object.
-        base_dir: if external tensor exists, base_dir can help to find the path to it
+        base_dir: directory containing external tensor data. This must be provided
+            explicitly for an external tensor. Pass an empty string to use the
+            current working directory intentionally.
 
     Returns:
         arr: the converted array.
@@ -267,6 +269,11 @@ def to_array(tensor: onnx.TensorProto, base_dir: str = "") -> np.ndarray:  # noq
     # subsequent save of the model.
     external_raw_data = None
     if onnx.external_data_helper.uses_external_data(tensor):
+        if base_dir is None:
+            raise ValueError(
+                "External tensor data requires an explicit base_dir; "
+                "pass an empty string to use the current working directory."
+            )
         external_raw_data = onnx.external_data_helper._read_external_data_bytes(
             tensor, base_dir
         )
@@ -470,24 +477,25 @@ def from_array(array: np.ndarray, /, name: str | None = None) -> onnx.TensorProt
     return tensor
 
 
-def to_list(sequence: onnx.SequenceProto) -> list[Any]:
+def to_list(sequence: onnx.SequenceProto, base_dir: str | None = None) -> list[Any]:
     """Converts a sequence def to a Python list.
 
     Args:
         sequence: a SequenceProto object.
+        base_dir: directory containing external tensor data.
 
     Returns:
         list: the converted list.
     """
     elem_type = sequence.elem_type
     if elem_type == onnx.SequenceProto.TENSOR:
-        return [to_array(v) for v in sequence.tensor_values]
+        return [to_array(v, base_dir) for v in sequence.tensor_values]
     if elem_type == onnx.SequenceProto.SPARSE_TENSOR:
-        return [to_array(v) for v in sequence.sparse_tensor_values]  # type: ignore[arg-type]
+        return [to_array(v, base_dir) for v in sequence.sparse_tensor_values]  # type: ignore[arg-type]
     if elem_type == onnx.SequenceProto.SEQUENCE:
-        return [to_list(v) for v in sequence.sequence_values]
+        return [to_list(v, base_dir) for v in sequence.sequence_values]
     if elem_type == onnx.SequenceProto.MAP:
-        return [to_dict(v) for v in sequence.map_values]
+        return [to_dict(v, base_dir) for v in sequence.map_values]
     raise TypeError("The element type in the input sequence is not supported.")
 
 
@@ -548,11 +556,12 @@ def from_list(
     return sequence
 
 
-def to_dict(map_proto: onnx.MapProto) -> dict[Any, Any]:
+def to_dict(map_proto: onnx.MapProto, base_dir: str | None = None) -> dict[Any, Any]:
     """Converts a map def to a Python dictionary.
 
     Args:
         map_proto: a MapProto object.
+        base_dir: directory containing external tensor data.
 
     Returns:
         The converted dictionary.
@@ -563,7 +572,7 @@ def to_dict(map_proto: onnx.MapProto) -> dict[Any, Any]:
     else:
         key_list = list(map_proto.keys)
 
-    value_list = to_list(map_proto.values)
+    value_list = to_list(map_proto.values, base_dir)
     if len(key_list) != len(value_list):
         raise IndexError(
             f"Length of keys and values for MapProto (map name: {map_proto.name}) are not the same."
@@ -571,16 +580,39 @@ def to_dict(map_proto: onnx.MapProto) -> dict[Any, Any]:
     return dict(zip(key_list, value_list, strict=False))
 
 
-def _map_key_dtype(key: Any) -> np.dtype:
-    # np.result_type interprets a str argument as a dtype name, so string
-    # keys (of any length) are all mapped to the dtype used for STRING.
+def _map_key_type(key: Any) -> int:
+    """Returns the MapProto key type a Python map key is stored as.
+
+    Raises:
+        TypeError: if the key cannot be represented as a MapProto key.
+    """
+    # np.result_type is not a key-type classifier: it reads a str argument as a
+    # dtype name, and it maps non-key objects onto dtypes that only fail later.
     if isinstance(key, (str, bytes)):
-        return np.dtype(object)
-    return np.result_type(key)
+        return int(onnx.TensorProto.STRING)
+    # bool is a subclass of int and np.timedelta64 is a subclass of np.integer,
+    # but neither is a valid map key type.
+    if isinstance(key, (bool, np.timedelta64)) or not isinstance(
+        key, (int, np.integer)
+    ):
+        raise TypeError(
+            f"Unsupported map key type: {type(key).__name__} (key {key!r}). "
+            "Map keys must be integers, str or bytes."
+        )
+    # Python ints have no fixed width; store them as INT64 on every platform.
+    if isinstance(key, int):
+        return int(onnx.TensorProto.INT64)
+    # Every NumPy integer dtype maps onto one of INT8..UINT64, all of which are
+    # valid key types, so no further check is needed.
+    return int(helper.np_dtype_to_tensor_dtype(np.result_type(key)))
 
 
 def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     """Converts a Python dictionary into a map def.
+
+    Integer, ``str`` and ``bytes`` keys are supported. ``str`` keys are stored
+    UTF-8 encoded, so :func:`to_dict` returns them as ``bytes``; such a
+    dictionary can be passed back to this function unchanged.
 
     Args:
         dict_: Python dictionary
@@ -588,6 +620,11 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
 
     Returns:
         MapProto: the converted map def.
+
+    Raises:
+        ValueError: if the dictionary is empty, or a ``str`` key is not
+            encodable as UTF-8.
+        TypeError: if the keys or the values do not all share one valid type.
     """
     map_proto = onnx.MapProto()
     if name:
@@ -595,21 +632,9 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     if not dict_:
         raise ValueError("Cannot convert an empty dictionary to MapProto.")
     keys = list(dict_)
-    raw_key_type = _map_key_dtype(keys[0])
-    key_type = helper.np_dtype_to_tensor_dtype(raw_key_type)
+    key_type = _map_key_type(keys[0])
 
-    valid_key_int_types = {
-        onnx.TensorProto.INT8,
-        onnx.TensorProto.INT16,
-        onnx.TensorProto.INT32,
-        onnx.TensorProto.INT64,
-        onnx.TensorProto.UINT8,
-        onnx.TensorProto.UINT16,
-        onnx.TensorProto.UINT32,
-        onnx.TensorProto.UINT64,
-    }
-
-    if not (all(_map_key_dtype(key) == raw_key_type for key in keys)):
+    if not all(_map_key_type(key) == key_type for key in keys):
         raise TypeError(
             "The key type in the input dictionary is not the same "
             "for all keys and therefore is not valid as a map."
@@ -635,29 +660,38 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
 
     map_proto.key_type = key_type  # type: ignore[assignment]
     if key_type == onnx.TensorProto.STRING:
-        string_keys = [
-            key.encode("utf-8") if isinstance(key, str) else key for key in keys
-        ]
-        if len(set(string_keys)) != len(string_keys):
+        encoded_keys = []
+        for key in keys:
+            if not isinstance(key, str):
+                encoded_keys.append(key)
+                continue
+            try:
+                encoded_keys.append(key.encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise ValueError(
+                    f"Map key {key!r} cannot be encoded as UTF-8."
+                ) from exc
+        if len(set(encoded_keys)) != len(encoded_keys):
             raise ValueError(
                 "The keys in the input dictionary are not unique after "
                 "encoding str keys as UTF-8 bytes and therefore are not "
                 "valid as a map."
             )
-        map_proto.string_keys.extend(string_keys)
-    elif key_type in valid_key_int_types:
-        map_proto.keys.extend(keys)
+        map_proto.string_keys.extend(encoded_keys)
     else:
-        raise TypeError(f"Unsupported map key type: {key_type}")
+        map_proto.keys.extend(keys)
     map_proto.values.CopyFrom(value_seq)
     return map_proto
 
 
-def to_optional(optional: onnx.OptionalProto) -> Any | None:
+def to_optional(
+    optional: onnx.OptionalProto, base_dir: str | None = None
+) -> Any | None:
     """Converts an optional def to a Python optional.
 
     Args:
         optional: an OptionalProto object.
+        base_dir: directory containing external tensor data.
 
     Returns:
         opt: the converted optional.
@@ -667,27 +701,31 @@ def to_optional(optional: onnx.OptionalProto) -> Any | None:
         return None
     if elem_type == onnx.OptionalProto.TENSOR:
         return (
-            to_array(optional.tensor_value)
+            to_array(optional.tensor_value, base_dir)
             if optional.HasField("tensor_value")
             else None
         )
     if elem_type == onnx.OptionalProto.SPARSE_TENSOR:
         return (
-            to_array(optional.sparse_tensor_value)  # type: ignore[arg-type]
+            to_array(optional.sparse_tensor_value, base_dir)  # type: ignore[arg-type]
             if optional.HasField("sparse_tensor_value")
             else None
         )
     if elem_type == onnx.OptionalProto.SEQUENCE:
         return (
-            to_list(optional.sequence_value)
+            to_list(optional.sequence_value, base_dir)
             if optional.HasField("sequence_value")
             else None
         )
     if elem_type == onnx.OptionalProto.MAP:
-        return to_dict(optional.map_value) if optional.HasField("map_value") else None
+        return (
+            to_dict(optional.map_value, base_dir)
+            if optional.HasField("map_value")
+            else None
+        )
     if elem_type == onnx.OptionalProto.OPTIONAL:
         return (
-            to_optional(optional.optional_value)
+            to_optional(optional.optional_value, base_dir)
             if optional.HasField("optional_value")
             else None
         )
