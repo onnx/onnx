@@ -210,12 +210,13 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
     def test_gather_nd_12_to_11_rejects_nonzero_batch_dims(self) -> None:
         model = onnx.parser.parse_model("""
             <ir_version: 7, opset_import: ["" : 12]>
-            gather_nd (float[2, 3] data, int64[1, 1] indices)
-                => (float[1, 3] output) {
+            gather_nd (float[2, 3] data, int64[2, 1] indices)
+                => (float[2] output) {
                 output = GatherND <batch_dims = 1> (data, indices)
             }
         """)
 
+        onnx.checker.check_model(model, full_check=True)
         with pytest.raises(RuntimeError, match="batch_dims must have value 0"):
             onnx.version_converter.convert_version(model, 11)
 
