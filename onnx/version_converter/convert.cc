@@ -98,7 +98,7 @@ void RegisterNewInitializersAsInputsForLegacyIR(const ModelProto& mp_in, ModelPr
     original_initializers.insert(init.name());
   }
   for (const auto& init : mp_out.graph().initializer()) {
-    if (original_initializers.count(init.name()) == 0 && existing_inputs.insert(init.name()).second) {
+    if (!original_initializers.contains(init.name()) && existing_inputs.insert(init.name()).second) {
       auto* input = mp_out.mutable_graph()->add_input();
       input->set_name(init.name());
       auto* tensor_type = input->mutable_type()->mutable_tensor_type();
