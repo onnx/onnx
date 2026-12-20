@@ -9,7 +9,10 @@ from onnx.reference.ops._op_common_window import _CommonWindow
 
 
 class HannWindow(_CommonWindow):
-    r"""Returns :math:`\\omega_n = \\sin^2\\left( \\frac{\\pi n}{N-1} \\right)` where *N* is the window length.
+    r"""Returns :math:`\omega_n = \sin^2\left( \frac{\pi n}{D} \right)`.
+
+    *N* is the window length, :math:`D = N` for a periodic window and
+    :math:`D = N - 1` for a symmetric window.
 
     See `hann_window <https://pytorch.org/docs/stable/generated/torch.hann_window.html>`_
     """
