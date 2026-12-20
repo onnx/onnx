@@ -144,6 +144,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
     }
 
+    registerAdaptersThroughOpset12();
+    registerAdaptersFromOpset13();
+  }
+
+ private:
+  void registerAdaptersThroughOpset12() {
     /******** 1 -> 2 ********/
     // Missing in this group: GlobalLpPool, LpPool, Pad, Split
 
@@ -439,7 +445,9 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMax", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
+  }
 
+  void registerAdaptersFromOpset13() {
     /******** 12 -> 13 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Abs", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(12), OpSetID(13)));
@@ -1257,7 +1265,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerLinearAttentionAdapters();
   }
 
- private:
   void registerLinearAttentionAdapters() {
     registerAdapter("LinearAttention", 28, 29, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const auto& inputs = node->inputs();
