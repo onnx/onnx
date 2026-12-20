@@ -14,10 +14,10 @@
 namespace ONNX_NAMESPACE {
 using SupportType = OpSchema::SupportType;
 
-static std::vector<std::string> control_flow_types_ir13() {
-  auto t = OpSchema::all_tensor_types_ir13();
-  auto s = OpSchema::all_tensor_sequence_types_ir13();
-  auto o = OpSchema::all_optional_types_ir13();
+static std::vector<std::string> control_flow_types_ir14() {
+  auto t = OpSchema::all_tensor_types_ir14();
+  auto s = OpSchema::all_tensor_sequence_types_ir14();
+  auto o = OpSchema::all_optional_types_ir14();
   t.insert(t.end(), s.begin(), s.end());
   t.insert(t.end(), o.begin(), o.end());
   return t;
@@ -25,7 +25,7 @@ static std::vector<std::string> control_flow_types_ir13() {
 
 ONNX_OPERATOR_SET_SCHEMA(
     If,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_If_ver25)
         .Input(0, "cond", "Condition for the if. The tensor must contain a single element.", "B")
@@ -65,14 +65,14 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::GRAPH)
         .TypeConstraint(
             "V",
-            control_flow_types_ir13(),
-            "All Tensor, Sequence(Tensor), Optional(Tensor), and Optional(Sequence(Tensor)) types up to IRv13.")
+            control_flow_types_ir14(),
+            "All Tensor, Sequence(Tensor), Optional(Tensor), and Optional(Sequence(Tensor)) types up to IRv14.")
         .TypeConstraint("B", {types::Bool}, "Only bool")
         .TypeAndShapeInferenceFunction(IfInferenceFunction));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Loop,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Loop_ver23)
         .Input(
@@ -117,15 +117,15 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::GRAPH)
         .TypeConstraint(
             "V",
-            control_flow_types_ir13(),
-            "All Tensor, Sequence(Tensor), Optional(Tensor), and Optional(Sequence(Tensor)) types up to IRv13.")
+            control_flow_types_ir14(),
+            "All Tensor, Sequence(Tensor), Optional(Tensor), and Optional(Sequence(Tensor)) types up to IRv14.")
         .TypeConstraint("I", {types::Int64}, "tensor of int64, which should be a scalar.")
         .TypeConstraint("B", {types::Bool}, "tensor of bool, which should be a scalar.")
         .TypeAndShapeInferenceFunction(LoopInferenceFunction));
 
 ONNX_OPERATOR_SET_SCHEMA(
     Scan,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_scan_24)
         .Input(
@@ -188,7 +188,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "range is [-r, r-1].",
             AttributeProto::INTS,
             false)
-        .TypeConstraint("V", OpSchema::all_tensor_types_ir13(), "All Tensor types up to IRv13.")
+        .TypeConstraint("V", OpSchema::all_tensor_types_ir14(), "All Tensor types up to IRv14.")
         .TypeAndShapeInferenceFunction(ScanInferenceFunction)); // Shares same shape inference as opset 11
 
 } // namespace ONNX_NAMESPACE

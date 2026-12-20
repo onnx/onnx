@@ -35,10 +35,22 @@ _PRINTABLE_TYPES = {
 }
 
 
+# Attribute types that the text format has no syntax for. The printer writes
+# only `name: type = ` for them, which the parser rejects.
+_UNPRINTABLE_ATTRIBUTE_TYPES = {
+    AttributeProto.UNDEFINED,
+    AttributeProto.SPARSE_TENSOR,
+    AttributeProto.SPARSE_TENSORS,
+}
+
+
 def supports_text_round_trip(message: Message) -> bool:
-    """Exclude tensor representations that the printer replaces with `...`."""
-    if isinstance(message, AttributeProto):
-        return message.type != AttributeProto.UNDEFINED
+    """Exclude representations that the printer cannot print in parseable form."""
+    if (
+        isinstance(message, AttributeProto)
+        and message.type in _UNPRINTABLE_ATTRIBUTE_TYPES
+    ):
+        return False
     if isinstance(message, TensorProto):
         # External tensors print their metadata rather than decoding data.
         if message.data_location == TensorProto.EXTERNAL:
