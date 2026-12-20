@@ -493,6 +493,32 @@ class TestReferenceEvaluatorAiOnnxMl:
         got = sess.run(None, {"X": x})[0]
         assert expected.tolist() == got.tolist()
 
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_label_encoder_signaling_nan_bitwise_opset2(self):
+        # A signaling NaN input must not match the quiet NaN key that has the
+        # same payload, even though converting it to a Python float quiets it.
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [None])
+        Y = make_tensor_value_info("Y", TensorProto.INT64, [None])
+        x = np.array([0x7FC00001, 0x7F800001], dtype=np.uint32).view(np.float32)
+        node = make_node(
+            "LabelEncoder",
+            ["X"],
+            ["Y"],
+            domain="ai.onnx.ml",
+            keys_floats=[float(x[0])],
+            values_int64s=[1],
+            default_int64=-5,
+        )
+        graph = make_graph([node], "ml", [X], [Y])
+        model = make_model_gen_version(
+            graph,
+            opset_imports=[make_opsetid("", 18), make_opsetid("ai.onnx.ml", 2)],
+        )
+        onnx.checker.check_model(model)
+        sess = ReferenceEvaluator(model)
+        got = sess.run(None, {"X": x})[0]
+        assert got.tolist() == [1, -5]
+
     @pytest.mark.parametrize(
         "values_type, values, expected",
         [
