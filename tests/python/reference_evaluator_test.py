@@ -4728,16 +4728,16 @@ class TestReferenceEvaluator:
             """
         )
         x = np.array(values, dtype=dtype)
-        centered = x - np.mean(x, keepdims=True, dtype=x.dtype)
-        variance = np.mean(np.square(x), keepdims=True, dtype=x.dtype) - np.square(
-            np.mean(x, keepdims=True, dtype=x.dtype)
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            expected = centered / (np.sqrt(variance) + dtype(1e-9)) + x
-            got = ReferenceEvaluator(model).run(None, {"X": x})[0]
-            converted = onnx.version_converter.convert_version(model, 29)
-            check_model(converted, full_check=True)
-            upgraded = ReferenceEvaluator(converted).run(None, {"X": x})[0]
+        compute_x = x.astype(np.float32)
+        mean = np.mean(compute_x, keepdims=True)
+        variance = np.mean(np.square(compute_x), keepdims=True) - np.square(mean)
+        normalized = (compute_x - mean) / (np.sqrt(variance) + np.float32(1e-9))
+        expected = normalized.astype(dtype) + x
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        converted = onnx.version_converter.convert_version(model, 29)
+        check_model(converted, full_check=True)
+        upgraded = ReferenceEvaluator(converted).run(None, {"X": x})[0]
+        assert np.isfinite(got).all()
         assert got.dtype == x.dtype
         assert upgraded.dtype == x.dtype
         assert_allclose(got.astype(np.float32), expected.astype(np.float32))

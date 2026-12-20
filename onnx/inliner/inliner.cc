@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -563,8 +564,8 @@ struct InlinerImpl {
 
   const TypeProto& GetScopedType(const std::string& name) const {
     // Look up local values before captures from enclosing graphs.
-    for (auto it = graph_scopes.rbegin(); it != graph_scopes.rend(); ++it) {
-      if (const auto* type = FindType(**it, name)) {
+    for (const GraphProto* graph : std::views::reverse(graph_scopes)) {
+      if (const auto* type = FindType(*graph, name)) {
         return *type;
       }
     }
