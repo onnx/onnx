@@ -407,9 +407,9 @@ class ShapeInferenceImplBase {
       value_types_by_name[name] = inferred_types.Add(name, *inferred_type);
       // For undefined output type, update both value_info and output for now
       // Update existing output with undefined type: assign inferred type to it
-      iter = undefined_value_types_by_name.find(name);
-      if (iter != undefined_value_types_by_name.end()) {
-        *iter->second = *inferred_type;
+      auto undef_iter = undefined_value_types_by_name.find(name);
+      if (undef_iter != undefined_value_types_by_name.end()) {
+        *undef_iter->second->mutable_type() = *inferred_type;
       }
     }
   }
@@ -418,7 +418,7 @@ class ShapeInferenceImplBase {
     if (valueInfo.has_type() && valueInfo.type().value_case() != TypeProto::ValueCase::VALUE_NOT_SET) {
       value_types_by_name[valueInfo.name()] = valueInfo.mutable_type();
     } else {
-      undefined_value_types_by_name[valueInfo.name()] = valueInfo.mutable_type();
+      undefined_value_types_by_name[valueInfo.name()] = &valueInfo;
     }
   }
 
@@ -796,7 +796,7 @@ class ShapeInferenceImplBase {
   std::shared_ptr<std::unordered_set<const FunctionProto*>> active_functions;
   GraphInferenceContext graph_inference_context;
 
-  std::unordered_map<std::string, TypeProto*> undefined_value_types_by_name;
+  std::unordered_map<std::string, ValueInfoProto*> undefined_value_types_by_name;
   std::unordered_map<std::string, const TensorProto*> input_data_by_name;
   std::unordered_map<std::string, TensorProto> input_data_by_name_holder;
   std::unordered_map<std::string, const SparseTensorProto*> input_sparse_data_by_name;
@@ -1197,7 +1197,7 @@ std::vector<const TypeProto*> GraphInferencerImpl::doInferencing(
   for (int i = 0, end = num_inputs; i < end; ++i) {
     const TypeProto* inferred_input = input_types[i];
 
-    if (!inferred_input)
+    if (!inferred_input || inferred_input->value_case() == TypeProto::ValueCase::VALUE_NOT_SET)
       continue;
 
     TypeProto* graph_input = g_->mutable_input(i)->mutable_type();
