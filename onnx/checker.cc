@@ -1742,6 +1742,26 @@ void CollectCalleeEdges(
   }
 }
 
+// Collect the names of function attributes that the nodes, or the nodes of their
+// subgraphs, reference through ref_attr_name.
+void CollectAttributeReferences(
+    const google::protobuf::RepeatedPtrField<NodeProto>& nodes,
+    std::unordered_set<std::string>& names) {
+  for (const auto& node : nodes) {
+    for (const auto& attr : node.attribute()) {
+      if (!attr.ref_attr_name().empty()) {
+        names.insert(attr.ref_attr_name());
+      }
+      if (attr.has_g()) {
+        CollectAttributeReferences(attr.g().node(), names);
+      }
+      for (const auto& subgraph : attr.graphs()) {
+        CollectAttributeReferences(subgraph.node(), names);
+      }
+    }
+  }
+}
+
 } // namespace
 
 void check_function_call_cycles(const ModelProto& model) {
@@ -1771,6 +1791,31 @@ void check_function_call_cycles(const ModelProto& model) {
   for (const auto& entry : func_by_key) {
     const auto* func = entry.second;
     CollectCalleeEdges(func->node(), func_by_key, call_graph[func]);
+    // Graph-valued defaults are substituted into the function body when the
+    // caller omits the corresponding attribute. Include their calls here so a
+    // recursive default is rejected before the inliner expands it indefinitely.
+    // A default that nothing references is never substituted, so it adds no edge.
+    std::unordered_set<std::string> referenced;
+    CollectAttributeReferences(func->node(), referenced);
+    std::unordered_set<std::string> expanded;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (const auto& attr : func->attribute_proto()) {
+        if (referenced.count(attr.name()) == 0 || !expanded.insert(attr.name()).second) {
+          continue;
+        }
+        changed = true;
+        if (attr.has_g()) {
+          CollectCalleeEdges(attr.g().node(), func_by_key, call_graph[func]);
+          CollectAttributeReferences(attr.g().node(), referenced);
+        }
+        for (const auto& graph : attr.graphs()) {
+          CollectCalleeEdges(graph.node(), func_by_key, call_graph[func]);
+          CollectAttributeReferences(graph.node(), referenced);
+        }
+      }
+    }
   }
 
   std::unordered_map<FuncPtr, VisitState> state;
