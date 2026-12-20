@@ -26,6 +26,23 @@ class TestBasicFunctions:
         assert not supports_text_round_trip(node)
 
     @pytest.mark.parametrize(
+        "attribute_type",
+        [onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS],
+    )
+    def test_sparse_tensor_attribute_is_not_text_round_trip_safe(
+        self, attribute_type: onnx.AttributeProto.AttributeType
+    ) -> None:
+        # The text format has no syntax for sparse tensor attributes: the
+        # printer writes `<to: sparse_tensors = >`, which does not parse.
+        attribute = onnx.AttributeProto(name="to", type=attribute_type)
+        node = helper.make_node("ATen", [], ["Y"])
+        node.attribute.append(attribute)
+        assert not supports_text_round_trip(attribute)
+        assert not supports_text_round_trip(node)
+        with pytest.raises(parser.ParseError):
+            parser.parse_node(printer.to_text(node))
+
+    @pytest.mark.parametrize(
         "data_type", [onnx.TensorProto.INT4, onnx.TensorProto.STRING]
     )
     def test_unsupported_tensor_attribute_is_not_text_round_trip_safe(
