@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import random
 import warnings
 from typing import Any
+from unittest import mock
 
 import ml_dtypes
 import numpy as np
@@ -380,6 +382,19 @@ class TestHelperNodeFunctions:
         assert graph.doc_string == ""
         assert graph.value_info[0] == value_info[0]
 
+    def test_graph_copies_initializers_individually(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = mock.MagicMock(spec=GraphProto())
+        monkeypatch.setattr(helper, "GraphProto", lambda: graph)
+        tensor = helper.make_tensor("weight", TensorProto.FLOAT, [1], [1.0])
+
+        result = helper.make_graph([], "test", [], [], initializer=[tensor])
+
+        assert result is graph
+        graph.initializer.extend.assert_not_called()
+        graph.initializer.add.return_value.CopyFrom.assert_called_once_with(tensor)
+
     def test_graph_docstring(self) -> None:
         graph = helper.make_graph([], "my graph", [], [], None, "my docs")
         assert graph.name == "my graph"
@@ -455,6 +470,9 @@ class TestHelperNodeFunctions:
         test([("", 24)], 12)
         test([("", 25)], 13)
         test([("", 26)], 13)
+        test([("", 27)], 13)
+        test([("", 28)], 14)
+        test([("", 29)], 14)
         # standard opset can be referred to using empty-string or "ai.onnx"
         test([("ai.onnx", 9)], 4)
         test([("ai.onnx.ml", 2)], 6)
@@ -479,6 +497,63 @@ class TestHelperTensorFunctions:
             raw=False,
         )
         assert string_list == list(tensor.string_data)
+
+    @pytest.mark.parametrize(
+        ("dims", "vals", "expected"),
+        [
+            ((), [b"\xffa\x00"], [b"\xffa\x00"]),
+            ((), b"\xffa\x00", [b"\xffa\x00"]),
+            ((), np.array(b"\xffa\x00", dtype=object), [b"\xffa\x00"]),
+            ((), "\u00e9\x00", [b"\xc3\xa9\x00"]),
+            (
+                (4,),
+                [b"", b"\x00", b"\xffa\x00", b"a\x00b\x00\x00"],
+                [b"", b"\x00", b"\xffa\x00", b"a\x00b\x00\x00"],
+            ),
+            (
+                (2, 2),
+                [[b"\x00", b"\xffa\x00"], [b"a\x00b\x00", b""]],
+                [b"\x00", b"\xffa\x00", b"a\x00b\x00", b""],
+            ),
+            (
+                (2, 2),
+                np.array([[b"\x00", b"\xffa\x00"], [b"a\x00b\x00", b""]], dtype=object),
+                [b"\x00", b"\xffa\x00", b"a\x00b\x00", b""],
+            ),
+            (
+                (3,),
+                ["\u00e9\x00", "\u4e2d", ""],
+                [b"\xc3\xa9\x00", b"\xe4\xb8\xad", b""],
+            ),
+            (
+                (2,),
+                [b"\xffa\x00", "\u00e9\x00"],
+                [b"\xffa\x00", b"\xc3\xa9\x00"],
+            ),
+            (
+                (2,),
+                np.array(["\u00e9\x00", "\u4e2d"], dtype=object),
+                [b"\xc3\xa9\x00", b"\xe4\xb8\xad"],
+            ),
+            (
+                (2,),
+                np.array(["\u00e9", "\u4e2d"]),
+                [b"\xc3\xa9", b"\xe4\xb8\xad"],
+            ),
+            ((2,), np.array([b"abc", b"d"], dtype="S3"), [b"abc", b"d"]),
+            ((), [b""], [b""]),
+            ((0,), [], []),
+            ((2, 0), np.empty((2, 0), dtype=object), []),
+        ],
+    )
+    def test_make_string_tensor_preserves_values(self, dims, vals, expected) -> None:
+        tensor = helper.make_tensor("test", TensorProto.STRING, dims, vals)
+
+        assert list(tensor.string_data) == expected
+        assert list(tensor.dims) == list(dims)
+        checker.check_tensor(tensor)
+        restored = TensorProto.FromString(tensor.SerializeToString())
+        assert list(restored.string_data) == expected
 
     def test_make_bfloat16_tensor(self) -> None:
         # numpy doesn't support bf16, so we have to compute the correct result manually
@@ -1205,3 +1280,164 @@ class TestStripDocString:
     def test_strip_doc_string_rejects_non_message(self) -> None:
         with pytest.raises(TypeError):
             helper.strip_doc_string("not a proto")  # type: ignore[arg-type]
+
+
+def _lineage_model() -> ModelProto:
+    graph = helper.make_graph([], "g", [], [])
+    return helper.make_model(graph, producer_name="exporter", producer_version="1")
+
+
+def _lineage_values(model: ModelProto) -> list[str]:
+    return [p.value for p in model.metadata_props if p.key == "onnx.lineage"]
+
+
+class TestLineage:
+    def test_get_model_lineage_without_lineage(self) -> None:
+        assert helper.get_model_lineage(_lineage_model()) == []
+
+    def test_append_creates_and_extends_lineage(self) -> None:
+        model = _lineage_model()
+        helper.set_model_props(model, {"model_author": "someone"})
+        helper.append_model_lineage(model, "exporter", "1.0", "export")
+        helper.append_model_lineage(
+            model,
+            "quantizer",
+            "2.0",
+            "quantize",
+            details={"bits": 4},
+            timestamp="2026-01-02T03:04:05Z",
+            input_sha256="ab" * 32,
+        )
+        assert helper.get_model_lineage(model) == [
+            {"tool": "exporter", "version": "1.0", "action": "export"},
+            {
+                "tool": "quantizer",
+                "version": "2.0",
+                "action": "quantize",
+                "timestamp": "2026-01-02T03:04:05Z",
+                "details": {"bits": 4},
+                "input_sha256": "ab" * 32,
+            },
+        ]
+        assert len(_lineage_values(model)) == 1
+        assert model.metadata_props[0].key == "model_author"
+        assert model.producer_name == "quantizer"
+        assert model.producer_version == "2.0"
+        checker.check_model(model)
+
+    def test_append_keeps_producer_when_requested(self) -> None:
+        model = _lineage_model()
+        helper.append_model_lineage(
+            model, "packager", "3", "package", set_producer=False
+        )
+        assert model.producer_name == "exporter"
+        assert model.producer_version == "1"
+
+    def test_append_preserves_entries_from_other_tools(self) -> None:
+        model = _lineage_model()
+        earlier = [{"tool": "t", "version": "1", "action": "export", "extra": [1]}]
+        model.metadata_props.add(key="onnx.lineage", value=json.dumps(earlier))
+        helper.append_model_lineage(model, "u", "2", "optimize")
+        assert helper.get_model_lineage(model) == [
+            *earlier,
+            {"tool": "u", "version": "2", "action": "optimize"},
+        ]
+
+    def test_append_preserves_existing_json_text(self) -> None:
+        model = _lineage_model()
+        earlier = (
+            '[ {"tool":"t","version":"1","action":"export",'
+            '"details":{"precise":9007199254740993.0,"huge":1e400}} ]\n'
+        )
+        model.metadata_props.add(key="onnx.lineage", value=earlier)
+        helper.append_model_lineage(model, "u", "2", "optimize")
+        expected = (
+            earlier[: earlier.rfind("]")]
+            + ',{"tool":"u","version":"2","action":"optimize"}'
+            + earlier[earlier.rfind("]") :]
+        )
+        assert _lineage_values(model) == [expected]
+
+    def test_append_rejects_non_string_details_keys(self) -> None:
+        model = _lineage_model()
+        with pytest.raises(TypeError, match="JSON object keys must be strings"):
+            helper.append_model_lineage(
+                model,
+                "t",
+                "1",
+                "export",
+                details={"inner": {1: "one", "1": "two"}},
+            )
+        assert _lineage_values(model) == []
+
+    def test_append_rejects_invalid_unicode_atomically(self) -> None:
+        model = _lineage_model()
+        with pytest.raises(ValueError, match="valid UTF-8"):
+            helper.append_model_lineage(model, "t", "\ud800", "export")
+        assert _lineage_values(model) == []
+        assert model.producer_name == "exporter"
+        assert model.producer_version == "1"
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"tool": ""},
+            {"version": ""},
+            {"action": ""},
+            {"details": ["not", "an", "object"]},
+            {"details": {"scale": math.nan}},
+            {"timestamp": 1},
+            {"input_sha256": "AB" * 32},
+            {"input_sha256": "ab" * 31},
+        ],
+    )
+    def test_append_rejects_invalid_entry(self, kwargs: dict[str, Any]) -> None:
+        model = _lineage_model()
+        arguments: dict[str, Any] = {"tool": "t", "version": "1", "action": "export"}
+        arguments.update(kwargs)
+        with pytest.raises(ValueError, match=r"lineage|JSON|Out of range"):
+            helper.append_model_lineage(model, **arguments)
+        assert _lineage_values(model) == []
+        assert model.producer_name == "exporter"
+
+    def test_append_rejects_details_not_serializable(self) -> None:
+        model = _lineage_model()
+        with pytest.raises(TypeError):
+            helper.append_model_lineage(
+                model, "t", "1", "export", details={"x": object()}
+            )
+        assert _lineage_values(model) == []
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not json",
+            '{"tool": "t", "version": "1", "action": "export"}',
+            "[1]",
+            '[{"tool": "t", "version": "1"}]',
+            '[{"tool": "t", "version": "1", "action": "export", "details": NaN}]',
+            "[" * 100_000 + "]" * 100_000,
+        ],
+        ids=[
+            "not_json",
+            "object_not_array",
+            "entry_not_object",
+            "action_missing",
+            "nan",
+            "deeply_nested",
+        ],
+    )
+    def test_get_model_lineage_rejects_invalid_value(self, value: str) -> None:
+        model = _lineage_model()
+        model.metadata_props.add(key="onnx.lineage", value=value)
+        with pytest.raises(ValueError):
+            helper.get_model_lineage(model)
+        with pytest.raises(ValueError):
+            helper.append_model_lineage(model, "t", "1", "export")
+
+    def test_get_model_lineage_rejects_duplicate_key(self) -> None:
+        model = _lineage_model()
+        model.metadata_props.add(key="onnx.lineage", value="[]")
+        model.metadata_props.add(key="onnx.lineage", value="[]")
+        with pytest.raises(ValueError, match="more than once"):
+            helper.get_model_lineage(model)

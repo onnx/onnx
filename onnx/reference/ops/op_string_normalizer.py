@@ -42,20 +42,33 @@ class StringNormalizer(OpRun):
                 )
 
         stops = set(stopwords or ())
-        if is_case_sensitive:
-            retained = [value for value in x.flat if value not in stops]
-        else:
-            stops = {value.casefold() for value in stops}
-            retained = [value for value in x.flat if value.casefold() not in stops]
+        # Use Unicode caseless matching for comparison only, independently
+        # of the case requested for the output.
+        if not is_case_sensitive:
+            stops = {word.casefold() for word in stops}
 
-        if case_change_action == "LOWER":
-            retained = [value.lower() for value in retained]
-        elif case_change_action == "UPPER":
-            retained = [value.upper() for value in retained]
+        retained = []
+        for value in x.flat:
+            # Object arrays may contain missing values. Keep literal empty strings.
+            if isinstance(value, (float, np.floating)) and np.isnan(value):
+                continue
+            if not isinstance(value, str):
+                raise RuntimeTypeError("StringNormalizer expects string elements.")
+            if stops and (value if is_case_sensitive else value.casefold()) in stops:
+                continue
+            if case_change_action == "LOWER":
+                retained.append(value.lower())
+            elif case_change_action == "UPPER":
+                retained.append(value.upper())
+            else:
+                retained.append(value)
 
-        # Empty strings are valid retained elements, not removal markers.
-        # Object storage also permits case conversion to expand Unicode strings.
-        result = np.array(retained or [""], dtype=object)
+        # Infer the required width before casting to avoid truncating e.g. ß -> SS.
+        result = np.array(
+            retained or [""], dtype=str if x.dtype.kind == "U" else object
+        )
+        if x.dtype.kind == "U" and result.itemsize < x.itemsize:
+            result = result.astype(x.dtype)
         if x.ndim == 2:
             result = result.reshape(1, -1)
         return (result,)

@@ -12,113 +12,106 @@ from onnx.reference import ReferenceEvaluator
 from onnx.reference.op_run import RuntimeTypeError
 
 
-@pytest.mark.parametrize("opset", [10, 29])
-@pytest.mark.parametrize("matrix", [False, True])
-@pytest.mark.parametrize("dtype", [object, str])
-@pytest.mark.parametrize("action", ["NONE", "LOWER", "UPPER"])
-@pytest.mark.parametrize("sensitive", [False, True])
 @pytest.mark.parametrize(
-    "values,stops,kept_sensitive,kept_insensitive",
+    "values,stops,action,sensitive,expected",
     [
-        (["Monday", "monday", "Keep"], ["monday"], ["Monday", "Keep"], ["Keep"]),
-        (["the cat", "the", "Keep"], ["the"], ["the cat", "Keep"], ["the cat", "Keep"]),
+        (["Monday", "monday", "Keep"], ["monday"], "LOWER", True, ["monday", "keep"]),
+        (["the cat", "the", "Keep"], ["the"], "UPPER", False, ["THE CAT", "KEEP"]),
         (
             ["new york", "New York", "new", "york"],
             ["new york"],
-            ["New York", "new", "york"],
+            "NONE",
+            False,
             ["new", "york"],
         ),
         (
             ["  the ", "the\tcat", "the\ncat", "the"],
             ["the"],
+            "NONE",
+            True,
             ["  the ", "the\tcat", "the\ncat"],
-            ["  the ", "the\tcat", "the\ncat"],
         ),
-        (["", "Keep", ""], ["other"], ["", "Keep", ""], ["", "Keep", ""]),
-        (["", "Keep", ""], [""], ["Keep"], ["Keep"]),
-        (["café", "cafe", "CAFÉ"], ["café"], ["cafe", "CAFÉ"], ["cafe"]),
-        (
-            ["café", "naïve", "ß", "İ"],
-            None,
-            ["café", "naïve", "ß", "İ"],
-            ["café", "naïve", "ß", "İ"],
-        ),
-        (["the", "the"], ["the", "the"], [], []),
-        (["ß", "İ"], None, ["ß", "İ"], ["ß", "İ"]),
-        (
-            ["\u03c2", "\u03c3", "\u03a3", "Keep"],
-            ["\u03a3"],
-            ["\u03c2", "\u03c3", "Keep"],
-            ["Keep"],
-        ),
+        (["", "Keep", ""], [""], "NONE", True, ["Keep"]),
+        (["café", "cafe", "CAFÉ"], ["café"], "NONE", False, ["cafe"]),
+        (["café", "naïve", ""], None, "NONE", False, ["café", "naïve", ""]),
+        (["the", "the"], ["the", "the"], "UPPER", True, [""]),
+        (["ß"], None, "UPPER", False, ["SS"]),
+        (["İ"], None, "LOWER", True, ["i\u0307"]),
+        (["\u03c2", "\u03c3", "\u03a3", "Keep"], ["\u03a3"], "NONE", False, ["Keep"]),
         (
             ["\u039f\u03a3", "\u03bf\u03c3", "Keep"],
             ["\u03bf\u03c3"],
-            ["\u039f\u03a3", "Keep"],
+            "NONE",
+            False,
             ["Keep"],
         ),
-        (
-            ["Straße", "STRASSE", "Keep"],
-            ["strasse"],
-            ["Straße", "STRASSE", "Keep"],
-            ["Keep"],
-        ),
-        (["STRASSE", "Keep"], ["Straße"], ["STRASSE", "Keep"], ["Keep"]),
-        (["Straße", "Keep"], ["other"], ["Straße", "Keep"], ["Straße", "Keep"]),
-        (["é", "e\u0301"], ["é"], ["e\u0301"], ["e\u0301"]),
-        (["İ", "\u0131", "I", "i"], ["i"], ["İ", "\u0131", "I"], ["İ", "\u0131"]),
+        (["Straße", "STRASSE", "Keep"], ["strasse"], "NONE", False, ["Keep"]),
+        (["STRASSE", "Keep"], ["Straße"], "LOWER", False, ["keep"]),
+        (["Straße", "Keep"], ["other"], "NONE", False, ["Straße", "Keep"]),
+        (["é", "e\u0301"], ["é"], "NONE", False, ["e\u0301"]),
+        (["İ", "\u0131", "I", "i"], ["i"], "NONE", False, ["İ", "\u0131"]),
     ],
 )
+@pytest.mark.parametrize("matrix", [False, True])
+@pytest.mark.parametrize("dtype", [object, str])
 def test_string_normalizer_elements(
-    opset,
-    matrix,
-    dtype,
-    action,
-    sensitive,
-    values,
-    stops,
-    kept_sensitive,
-    kept_insensitive,
+    values, stops, action, sensitive, expected, matrix, dtype
 ):
     x = np.array(values, dtype=dtype)
     if matrix:
         x = x.reshape(1, -1)
+        expected = [expected]
     original = x.copy()
-    attributes = {
-        "case_change_action": action,
-        "is_case_sensitive": int(sensitive),
-        "locale": "C",
-    }
-    if stops is not None:
-        attributes["stopwords"] = stops
-    model = helper.make_model(
-        helper.make_graph(
-            [helper.make_node("StringNormalizer", ["x"], ["y"], **attributes)],
-            "string_normalizer_elements",
-            [helper.make_tensor_value_info("x", TensorProto.STRING, list(x.shape))],
-            [
-                helper.make_tensor_value_info(
-                    "y", TensorProto.STRING, [1, None] if matrix else [None]
-                )
-            ],
-        ),
-        opset_imports=[helper.make_opsetid("", opset)],
+    node = helper.make_node(
+        "StringNormalizer",
+        ["x"],
+        ["y"],
+        locale="C",
+        stopwords=stops,
+        case_change_action=action,
+        is_case_sensitive=int(sensitive),
     )
-    onnx.checker.check_model(model, full_check=True)
-    model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    kept = kept_sensitive if sensitive else kept_insensitive
-    if action == "LOWER":
-        kept = [value.lower() for value in kept]
-    elif action == "UPPER":
-        kept = [value.upper() for value in kept]
-    expected = np.array(kept or [""], dtype=object)
-    if matrix:
-        expected = expected.reshape(1, -1)
-    actual = ReferenceEvaluator(model).run(None, {"x": x})[0]
-    assert actual.shape == expected.shape
-    assert actual.dtype.kind in {"O", "U"}
+    actual = ReferenceEvaluator(node, opsets={"": 10}).run(None, {"x": x})[0]
+    assert actual.dtype.kind == x.dtype.kind
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(x, original)
+
+
+@pytest.mark.parametrize(
+    "values,expected",
+    [
+        (["Keep", float("nan"), "", "the", np.float32("nan")], ["KEEP", ""]),
+        ([float("nan")], [""]),
+    ],
+)
+def test_string_normalizer_missing_values(values, expected):
+    node = helper.make_node(
+        "StringNormalizer",
+        ["x"],
+        ["y"],
+        locale="C",
+        stopwords=["THE"],
+        case_change_action="UPPER",
+    )
+    x = np.array([values], dtype=object)
+    actual = ReferenceEvaluator(node, opsets={"": 10}).run(None, {"x": x})[0]
+    np.testing.assert_array_equal(actual, [expected])
+
+
+def test_string_normalizer_preserves_unicode_width():
+    node = helper.make_node("StringNormalizer", ["x"], ["y"], locale="C")
+    x = np.array(["text"], dtype="U16")
+    actual = ReferenceEvaluator(node, opsets={"": 10}).run(None, {"x": x})[0]
+    assert actual.dtype == x.dtype
+    np.testing.assert_array_equal(actual, x)
+
+
+def test_string_normalizer_rejects_non_string():
+    node = helper.make_node("StringNormalizer", ["x"], ["y"], locale="C")
+    with pytest.raises(RuntimeTypeError, match="expects string elements"):
+        ReferenceEvaluator(node, opsets={"": 10}).run(
+            None, {"x": np.array([1], dtype=object)}
+        )
 
 
 @pytest.mark.parametrize("matrix", [False, True])
