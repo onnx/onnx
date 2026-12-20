@@ -1197,3 +1197,48 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
 
         with pytest.raises(RuntimeError, match="must be a constant"):
             onnx.version_converter.convert_version(model, 9)
+
+    def test_non_max_suppression_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            nms (float[1, 3, 4] boxes, float[1, 1, 3] scores) => (int64[N, 3] selected) {
+                max_boxes = Constant <value = int64[1] {2}> ()
+                selected = NonMaxSuppression (boxes, scores, max_boxes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize("attrs", ["", ", ceil_mode = 0", ", dilations = [1, 1]"])
+    def test_max_pool_10_to_9(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 4, 4] x) => (float[1, 1, 2, 2] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2]{attrs}> (x)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {attribute.name for attribute in converted.graph.node[0].attribute} == {
+            "kernel_shape",
+            "strides",
+        }
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [("ceil_mode = 1", "ceil_mode"), ("dilations = [2, 2]", "dilation")],
+    )
+    def test_max_pool_10_to_9_unsupported_fails(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 5, 5] x) => (float[1, 1, N, M] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2], {attrs}> (x)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 9)

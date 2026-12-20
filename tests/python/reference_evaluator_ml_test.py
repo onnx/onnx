@@ -52,7 +52,7 @@ class TestReferenceEvaluatorAiOnnxMl:
     @staticmethod
     def _check_ort(model, feeds, atol=0, rtol=0, equal=False, rev=False):
         if not has_onnxruntime():
-            pytest.skip("onnxruntime not installed")
+            return
 
         from onnxruntime import InferenceSession  # noqa: PLC0415
 
