@@ -2997,15 +2997,6 @@ class TestReferenceEvaluator:
         assert_allclose(got1[0], expected)
 
     @pytest.mark.parametrize(
-        ("spatial_rank", "dtype", "tensor_type"),
-        [
-            (1, np.float16, TensorProto.FLOAT16),
-            (2, np.float32, TensorProto.FLOAT),
-            (3, np.float64, TensorProto.DOUBLE),
-            (4, np.float32, TensorProto.FLOAT),
-        ],
-    )
-    @pytest.mark.parametrize(
         "pads,count_include_pad,expected",
         [
             (None, 1, [3.0, 8.0]),  # ceil-only padding must not be counted
@@ -3052,6 +3043,15 @@ class TestReferenceEvaluator:
         (y,) = ref.run(None, {"X": x})
         assert_array_equal(y.ravel(), np.array(expected, dtype=np.float32))
 
+    @pytest.mark.parametrize(
+        ("spatial_rank", "dtype", "tensor_type"),
+        [
+            (1, np.float16, TensorProto.FLOAT16),
+            (2, np.float32, TensorProto.FLOAT),
+            (3, np.float64, TensorProto.DOUBLE),
+            (4, np.float32, TensorProto.FLOAT),
+        ],
+    )
     def test_max_unpool_arbitrary_spatial_rank(
         self, spatial_rank: int, dtype: np.dtype, tensor_type: int
     ) -> None:
