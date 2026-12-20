@@ -33,6 +33,7 @@
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
+#include "onnx/version_converter/adapters/gemm_11_10.h"
 #include "onnx/version_converter/adapters/gemm_29_28.h"
 #include "onnx/version_converter/adapters/gemm_6_7.h"
 #include "onnx/version_converter/adapters/gemm_7_6.h"
@@ -66,6 +67,7 @@
 #include "onnx/version_converter/adapters/scatter_16_15.h"
 #include "onnx/version_converter/adapters/scatter_18_17.h"
 #include "onnx/version_converter/adapters/slice_10_9.h"
+#include "onnx/version_converter/adapters/slice_11_10.h"
 #include "onnx/version_converter/adapters/slice_9_10.h"
 #include "onnx/version_converter/adapters/softmax_12_13.h"
 #include "onnx/version_converter/adapters/softmax_13_12.h"
@@ -416,6 +418,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Gemm_11_10>());
     // Hardmax-11 accepts a negative axis; Hardmax-1 does not.
     registerAdapter("Hardmax", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const int64_t axis = getValidatedAxis(node, node->inputs()[0], 1);
@@ -449,6 +452,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSumSquare", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<Resize_11_10>());
     registerAdapter(std::make_unique<Scan_11_10>());
+    registerAdapter(std::make_unique<Slice_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
     // Squeeze-11 accepts negative axes; Squeeze-1 does not.
     registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
