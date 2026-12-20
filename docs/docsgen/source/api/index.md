@@ -61,7 +61,6 @@ defs
 external_data_helper
 helper
 inliner
-model_container
 numpy_helper
 parser
 printer

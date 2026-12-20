@@ -10,7 +10,6 @@ from typing import Any
 import numpy as np
 
 import onnx
-import onnx.model_container
 from onnx.onnx_pb import (
     FunctionProto,
     GraphProto,
@@ -211,12 +210,6 @@ class ReferenceEvaluator:
         self.output_types_ = None
         self.input_types_ = None
 
-        if isinstance(proto, onnx.model_container.ModelContainer):
-            self.container_: onnx.model_container.ModelContainer | None = proto
-            proto = self.container_.model_proto
-        else:
-            self.container_ = None
-
         if isinstance(proto, str):
             with open(proto, "rb") as model_file:
                 proto = onnx.load(model_file)
@@ -307,20 +300,11 @@ class ReferenceEvaluator:
 
     def retrieve_external_data(self, initializer: TensorProto) -> np.ndarray:
         """Returns a tensor saved as external."""
-        info = onnx.external_data_helper.ExternalDataInfo(initializer)
-        location = info.location
-        if self.container_ and self.container_.is_in_memory_external_initializer(
-            location
-        ):
-            # It comes from a large container.
-            return self.container_[location]
-        # Otherwise, the data is on disk.
-        if self.container_ is not None:
-            raise RuntimeError(
-                "ReferenceEvaluator assumes a LargeContainer was loaded with its external tensor."
-            )
         raise RuntimeError(
-            "An instance of LargeContainer should be created before using ReferenceEvaluator."
+            f"Initializer {initializer.name!r} refers to external data that was "
+            "not loaded. Load the model with onnx.load(..., load_external_data=True) "
+            "or call onnx.load_external_data_for_model() before creating the "
+            "ReferenceEvaluator."
         )
 
     def _log_arg(self, a: Any) -> Any:  # noqa: PLR0911

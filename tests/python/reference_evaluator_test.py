@@ -239,6 +239,26 @@ def im2col(
 
 
 class TestReferenceEvaluator:
+    def test_unloaded_external_data_raises(self) -> None:
+        weight = TensorProto(
+            name="W",
+            data_type=TensorProto.FLOAT,
+            dims=[2],
+            data_location=TensorProto.EXTERNAL,
+        )
+        weight.external_data.add(key="location", value="weights.bin")
+        model = make_model(
+            make_graph(
+                [make_node("Add", ["X", "W"], ["Y"])],
+                "g",
+                [make_tensor_value_info("X", TensorProto.FLOAT, [2])],
+                [make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+                [weight],
+            )
+        )
+        with pytest.raises(RuntimeError, match="'W' refers to external data"):
+            ReferenceEvaluator(model)
+
     @pytest.mark.parametrize(
         "shape", [(5,), (2, 5), (2, 3, 5), (2, 3, 4, 5), (0, 3, 5), (2, 3, 0)]
     )

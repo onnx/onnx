@@ -64,7 +64,6 @@ All Python entry points use the C++ `open_external_data()` function. In **read m
 | `open_external_data` | `onnx/checker.cc` | write | 1, 3 |
 | `load_external_data_for_tensor` | `onnx/external_data_helper.py` | read | 1, 2, 3, 4 (via `open_external_data`) |
 | `save_external_data` | `onnx/external_data_helper.py` | write | 1, 3 (via `open_external_data`) |
-| `ModelContainer._load_large_initializers` | `onnx/model_container.py` | read | 1, 2, 3, 4 (via `open_external_data`) |
 
 ## Known Limitations
 
@@ -111,7 +110,7 @@ Attack vectors:
 - **Negative offset/length**: Negative values for `offset` cause `file.seek()` to raise `OSError`. Negative `length` causes `file.read(-1)` to read the entire file to EOF, bypassing intended size limits.
 - **Resource exhaustion (DoS)**: Setting `length` to a multi-petabyte value causes unbounded memory allocation when reading external data, even if the actual data file is small.
 
-Four Python consumers of `ExternalDataInfo` exist: `load_external_data_for_tensor`, `set_external_data` / `write_external_data_tensors`, `ModelContainer._load_large_initializers`, and `ReferenceEvaluator` (in `onnx/reference/reference_evaluator.py`). (The C++ checker validates paths but does not use the Python `ExternalDataInfo` class.)
+Two Python consumers of `ExternalDataInfo` exist: `load_external_data_for_tensor` and `set_external_data` / `write_external_data_tensors`. (The C++ checker validates paths but does not use the Python `ExternalDataInfo` class.)
 
 ## Defense Layers
 
@@ -133,7 +132,7 @@ This also blocks dunder attribute injection (e.g. `__class__`, `__dict__`) that 
 
 ### Layer 3: File-Size Validation at Consumption Time (CWE-400 Mitigation, Defense-in-Depth)
 
-In `load_external_data_for_tensor()` and `ModelContainer._load_large_initializers`, before reading: `offset <= file_size` and `offset + length <= file_size` are verified. A 1KB data file cannot cause a multi-petabyte memory allocation.
+In `load_external_data_for_tensor()`, before reading: `offset <= file_size` and `offset + length <= file_size` are verified. A 1KB data file cannot cause a multi-petabyte memory allocation.
 
 **Rationale**: This is the critical safety net. It prevents memory exhaustion regardless of how the model was constructed — even via direct protobuf APIs that bypass Python-level parsing entirely. Validation happens at the point of actual file I/O, the last opportunity before harm occurs.
 
@@ -150,7 +149,6 @@ In `load_external_data_for_tensor()` and `ModelContainer._load_large_initializer
 | `ExternalDataInfo.__init__` | `onnx/external_data_helper.py` | 1, 2 |
 | `load_external_data_for_tensor` | `onnx/external_data_helper.py` | 1, 2, 3 |
 | `set_external_data` | `onnx/external_data_helper.py` | 1 (whitelist by overwrite) |
-| `ModelContainer._load_large_initializers` | `onnx/model_container.py` | 1, 2, 3 |
 
 ## Testing
 

@@ -43,8 +43,8 @@ def _open_external_data_fd(
 #   checked against actual file size before reading. This is the critical safety net that
 #   prevents memory exhaustion regardless of how the model was constructed (CWE-400).
 #
-# 'basepath' is included because set_external_data() and model_container
-# write it to protobuf entries; it must survive save/load round-trips.
+# 'basepath' is included because set_external_data() writes it to protobuf
+# entries; it must survive save/load round-trips.
 _ALLOWED_EXTERNAL_DATA_KEYS = frozenset(
     {"location", "offset", "length", "checksum", "basepath"}
 )
