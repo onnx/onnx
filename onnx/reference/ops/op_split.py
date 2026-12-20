@@ -3,11 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from onnx.reference.op_run import OpRun
+
+if TYPE_CHECKING:
+    from onnx.onnx_pb import NodeProto
 
 
 class CommonSplit(OpRun):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         OpRun.__init__(self, onnx_node, run_params)
         self.n_outputs = len(onnx_node.output)
 
