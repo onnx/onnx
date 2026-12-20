@@ -16,22 +16,20 @@ namespace ONNX_NAMESPACE::version_conversion {
 
 // Slice-11 accepts negative values in the axes input; Slice-10 does not.
 // Negative constant axes are rewritten to non-negative ones when the rank of
-// the data is known and rejected otherwise. Axes computed at run time cannot be
-// checked and are passed through.
+// the data is known. Reject dynamic axes because they can be negative at runtime.
 class Slice_11_10 final : public Adapter {
  public:
   explicit Slice_11_10() : Adapter("Slice", OpSetID(11), OpSetID(10)) {}
 
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
-    if (node->inputs().size() < 4) {
+    if (node->inputs().size() < 4 || node->inputs()[3]->node()->kind() == kUndefined) {
       return node;
     }
     Value* axes = node->inputs()[3];
     // Axes may also be captured by a subgraph from an enclosing graph.
     const Tensor* tensor = FindConstantTensor(*graph, axes);
-    if (tensor == nullptr) {
-      return node;
-    }
+    ONNX_ASSERTM(
+        tensor != nullptr, "Slice axes must be constant to exclude negative runtime axes when converting to opset 10")
     ONNX_ASSERTM(
         tensor->external_data().empty(),
         "Slice axes are stored as external data and cannot be checked for negative values; load the data before "
