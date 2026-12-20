@@ -83,10 +83,10 @@ if(NOT DEFINED ONNX_VERIFY_PROTO3)
 endif()
 
 if(NOT DEFINED CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD 20)
 else()
-  if(CMAKE_CXX_STANDARD VERSION_LESS 17)
-    message(FATAL_ERROR "At least C++17 is required.")
+  if(CMAKE_CXX_STANDARD VERSION_LESS 20)
+    message(FATAL_ERROR "At least C++20 is required.")
   endif()
 endif()
 
@@ -459,7 +459,7 @@ if(NOT ONNX_PROTOC_EXECUTABLE)
 endif()
 message(STATUS "ONNX_PROTOC_EXECUTABLE: ${ONNX_PROTOC_EXECUTABLE}")
 
-# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS HDRS ROOT_DIR) from
+# function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS) adapted from
 # https://github.com/tensorflow/tensorflow/blob/d2c3b873/tensorflow/contrib/cmake/tf_core_framework.cmake
 # to solve the problem that customized dir can't be specified when
 # calling PROTOBUF_GENERATE_CPP.
@@ -533,6 +533,12 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
       list(APPEND deps protobuf::protoc)
     endif()
     set(_gen_proto_outputs "${GENERATED_PROTO}")
+    if(NOT ONNX_NAMESPACE STREQUAL "onnx")
+      # gen_proto.py also writes a wrapper including the namespaced header.
+      # Declare it so incremental builds track its generation and consumers.
+      string(REPLACE "_${ONNX_NAMESPACE}" "" _wrapper_we "${GENERATED_FILE_WE}")
+      list(APPEND _gen_proto_outputs "${OUTPUT_PROTO_DIR}/${_wrapper_we}.pb.h")
+    endif()
     if(ONNX_BUILD_PYTHON)
       # gen_proto.py also produces a _pb.py re-export wrapper
       string(REPLACE "-" "_" _stem_py "${FILE_WE}")
@@ -563,7 +569,9 @@ function(RELATIVE_PROTOBUF_GENERATE_CPP SRCS)
     endif()
     list(APPEND GENERATED_FILES "${GENERATED_PROTO}")
 
-    set(_protoc_outputs "${OUTPUT_PB_SRC}")
+    # Both files are outputs of protoc. Include paths and target dependencies
+    # alone do not tell Ninja that consumers must rebuild when the header changes.
+    set(_protoc_outputs "${OUTPUT_PB_SRC}" "${OUTPUT_PROTO_DIR}/${GENERATED_FILE_WE}.pb.h")
     if(ONNX_BUILD_PYTHON)
       string(REPLACE "-" "_" _py_stem "${GENERATED_FILE_WE}")
       set(_pb2_py "${OUTPUT_PROTO_DIR}/${_py_stem}_pb2.py")
@@ -683,11 +691,25 @@ if(ONNX_BUILD_PYTHON)
     endif()
     include(FetchContent)
     sbom_get_dep("nanobind" _nanobind)
+    # nanobind pulls in a git submodule (ext/robin_map), so it is fetched via
+    # GIT_REPOSITORY rather than a URL_HASH-verified tarball like the other
+    # dependencies above. A plain tag is a mutable ref that whoever controls
+    # the upstream repo can retarget, so pin to the tag's resolved commit
+    # (recorded as sbom.cdx.json's nanobind "hashes" entry) instead.
+    if(NOT _nanobind_SHA256)
+      message(FATAL_ERROR
+        "sbom.cdx.json's nanobind entry is missing a pinned commit hash; "
+        "refusing to fetch by mutable tag v${_nanobind_VERSION}.")
+    endif()
+    message(STATUS "Fetching nanobind v${_nanobind_VERSION} pinned at commit ${_nanobind_SHA256}")
+    # GIT_SHALLOW is deliberately omitted: shallow-fetching an arbitrary commit (rather
+    # than a branch/tag ref) relies on the remote allowing an unadvertised-object
+    # request (e.g. GitHub's uploadpack.allowReachableSHA1InWant), which is not
+    # universally supported. A full clone works against any git host.
     FetchContent_Declare(
       nanobind
       GIT_REPOSITORY ${_nanobind_URL}
-      GIT_TAG v${_nanobind_VERSION}
-      GIT_SHALLOW TRUE
+      GIT_TAG ${_nanobind_SHA256} # commit for tag v${_nanobind_VERSION}
     )
     FetchContent_MakeAvailable(nanobind)
   endif()
@@ -788,7 +810,37 @@ if(ONNX_BUILD_PYTHON)
   install(FILES ${ONNX_PROTO_PY_FILES} DESTINATION onnx)
   # PEP 770: embed SBOM in dist-info/sboms/ inside the wheel.
   if(DEFINED SKBUILD_METADATA_DIR)
-    install(FILES "${CMAKE_SOURCE_DIR}/sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms")
+    set(_source_sbom "${ONNX_ROOT}/sbom.cdx.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source_sbom}")
+    file(READ "${_source_sbom}" _wheel_sbom)
+    # scikit-build-core uses underscores in wheel names (e.g. onnx_weekly).
+    string(REPLACE "_" "-" _dist_name "${SKBUILD_PROJECT_NAME}")
+    set(_dist_version "${SKBUILD_PROJECT_VERSION_FULL}")
+    string(REPLACE "+" "%2B" _purl_version "${_dist_version}")
+    string(REPLACE "!" "%21" _purl_version "${_purl_version}")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component name "\"${_dist_name}\"")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component version "\"${_dist_version}\"")
+    string(JSON _wheel_sbom SET "${_wheel_sbom}" metadata component purl "\"pkg:pypi/${_dist_name}@${_purl_version}\"")
+    # Record which protobuf runtime library the extension links. Release
+    # wheels use the lite runtime (ONNX_USE_LITE_PROTO), which has no
+    # descriptors, reflection, or text and JSON formats; this lets
+    # vulnerability assessments tell which protobuf code is present.
+    if(LINKED_PROTOBUF_TARGET STREQUAL "protobuf::libprotobuf-lite")
+      set(_protobuf_library "libprotobuf-lite")
+    else()
+      set(_protobuf_library "libprotobuf")
+    endif()
+    string(JSON _component_count LENGTH "${_wheel_sbom}" components)
+    math(EXPR _last_component "${_component_count} - 1")
+    foreach(_index RANGE ${_last_component})
+      string(JSON _component_name GET "${_wheel_sbom}" components ${_index} name)
+      if(_component_name STREQUAL "protobuf")
+        string(JSON _wheel_sbom SET "${_wheel_sbom}" components ${_index} properties
+          "[{\"name\": \"onnx:protobuf:library\", \"value\": \"${_protobuf_library}\"}]")
+      endif()
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" CONTENT "${_wheel_sbom}\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wheel-sbom.cdx.json" DESTINATION "${SKBUILD_METADATA_DIR}/sboms" RENAME sbom.cdx.json)
   endif()
 endif()
 
