@@ -42,8 +42,13 @@ The companion OSS-Fuzz project ([google/oss-fuzz#15382](https://github.com/googl
 clones this repository and runs each `fuzz_*.py` file via `compile_python_fuzzer`.
 The `build.sh` in that repo references these files from `$SRC/onnx/fuzz/` so that the
 harnesses are version-controlled here alongside the code they test.
-The current ONNX builder results are visible on the
-[OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+
+Anyone can check whether ONNX builds are passing on the
+[public OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+Maintainers can view crash reports and fuzzer statistics in the
+[ClusterFuzz dashboard](https://oss-fuzz.com/). Sign in with the Google Account listed
+for you under `primary_contact` or `auto_ccs` in the
+[ONNX OSS-Fuzz project configuration](https://github.com/google/oss-fuzz/blob/master/projects/onnx/project.yaml).
 
 ## Running a harness locally
 
