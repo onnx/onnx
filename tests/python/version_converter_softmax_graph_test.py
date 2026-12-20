@@ -179,29 +179,23 @@ def test_downgrade_rejects_bfloat16(op, attrs):
 
 @pytest.mark.parametrize("op", ["Softmax", "LogSoftmax", "Hardmax"])
 def test_downgrade_preserves_subgraph_capture(op):
-    def branch(name):
-        return helper.make_graph(
-            [helper.make_node("Identity", ["S"], [name])],
-            name,
-            [],
-            [value(name, [2, 3])],
-        )
-
+    # Scan uses the same schema in both opsets. Its body captures the value
+    # before the downgrade, and must see the final Transpose afterwards.
+    body = helper.make_graph(
+        [helper.make_node("Add", ["item", "S"], ["out"])],
+        "body",
+        [value("item", [2, 3])],
+        [value("out", [2, 3])],
+    )
     original = helper.make_model(
         helper.make_graph(
             [
                 helper.make_node(op, ["X"], ["S"], axis=0),
-                helper.make_node(
-                    "If",
-                    ["cond"],
-                    ["Y"],
-                    then_branch=branch("then_out"),
-                    else_branch=branch("else_out"),
-                ),
+                helper.make_node("Scan", ["rows"], ["Y"], body=body, num_scan_inputs=1),
             ],
             "capture",
-            [value("X", [2, 3]), value("cond", [], TensorProto.BOOL)],
-            [value("S", [2, 3]), value("Y", [2, 3])],
+            [value("X", [2, 3]), value("rows", [2, 2, 3])],
+            [value("S", [2, 3]), value("Y", [2, 2, 3])],
         ),
         opset_imports=[helper.make_opsetid("", 13)],
     )
@@ -210,16 +204,16 @@ def test_downgrade_preserves_subgraph_capture(op):
     checker.check_model(converted, full_check=True)
     assert converted.graph.node[2].op_type == "Transpose"
     assert converted.graph.node[2].output[0] == "S"
-    for cond in (True, False):
-        feeds = {
-            "X": np.arange(6, dtype=np.float32).reshape(2, 3),
-            "cond": np.array(cond),
-        }
-        expected = ReferenceEvaluator(original).run(None, feeds)
-        actual = ReferenceEvaluator(
-            converted, new_ops=[Softmax, LogSoftmax, Hardmax]
-        ).run(None, feeds)
-        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    feeds = {
+        "X": np.arange(6, dtype=np.float32).reshape(2, 3),
+        "rows": np.arange(12, dtype=np.float32).reshape(2, 2, 3),
+    }
+    expected = ReferenceEvaluator(original).run(None, feeds)
+    actual = ReferenceEvaluator(converted, new_ops=[Softmax, LogSoftmax, Hardmax]).run(
+        None, feeds
+    )
+    for result, ref in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(result, ref, rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("op", ["Shape", "Flatten", "Reshape"])
