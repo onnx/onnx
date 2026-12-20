@@ -1516,6 +1516,16 @@ const std::vector<std::string>& OpSchema::all_optional_types_ir13() {
   return v;
 }
 
+const std::vector<std::string>& OpSchema::all_optional_types_ir14() {
+  static const auto v = types::Concat(
+      all_optional_types_ir13(),
+      types::Optional(
+          types::Concat(
+              types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2}),
+              types::Sequence(types::Tensors({TensorProto::FLOAT6E2M3, TensorProto::FLOAT6E3M2})))));
+  return v;
+}
+
 void OpSchema::Finalize() {
 #define ENFORCE(x)                                                                                      \
   do {                                                                                                  \
@@ -1611,6 +1621,10 @@ OpSchema::NodeDeterminism OpSchema::GetNodeDeterminism() const {
       }
       for (const NodeProto& n : func_proto->node()) {
         const int64_t opset = domain_to_opset_version[n.domain()];
+        // Schemas are looked up by int version; a version that would wrap names no schema.
+        if (opset < 0 || opset > std::numeric_limits<int>::max()) {
+          return NodeDeterminism::Unknown;
+        }
         const OpSchema* sch = reg.GetSchema(n.op_type(), static_cast<int>(opset), n.domain());
         if (!sch) {
           return NodeDeterminism::Unknown;
