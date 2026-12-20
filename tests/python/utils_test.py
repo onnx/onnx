@@ -14,6 +14,7 @@ import pytest
 
 import onnx
 from onnx import TensorProto, helper, numpy_helper
+from onnx.reference import ReferenceEvaluator
 
 
 class TestUtilityFunctions:
@@ -62,6 +63,96 @@ class TestUtilityFunctions:
         assert m1.graph.output[0] == C0
         assert m1.graph.output[1] == C1
         shutil.rmtree(tdir, ignore_errors=True)
+
+    def test_extract_model_with_only_initializer_output(self) -> None:
+        output = helper.make_tensor_value_info("constant", TensorProto.FLOAT, [2])
+        constant = helper.make_tensor("constant", TensorProto.FLOAT, [2], [1.0, 2.0])
+        unused = helper.make_tensor("unused", TensorProto.FLOAT, [2], [3.0, 4.0])
+        model = helper.make_model(
+            helper.make_graph([], "constant_output", [], [output], [constant, unused])
+        )
+        onnx.checker.check_model(model, full_check=True)
+        original = model.SerializeToString()
+        expected = ReferenceEvaluator(model).run(None, {})
+        np.testing.assert_array_equal(expected[0], np.array([1.0, 2.0], np.float32))
+
+        extracted = onnx.utils.Extractor(model).extract_model([], ["constant"])
+
+        assert [tensor.name for tensor in extracted.graph.initializer] == ["constant"]
+        assert [value.name for value in extracted.graph.output] == ["constant"]
+        assert not extracted.graph.input
+        assert not extracted.graph.node
+        onnx.checker.check_model(extracted, full_check=True)
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(extracted).run(None, {})[0], expected[0]
+        )
+        assert model.SerializeToString() == original
+
+    @pytest.mark.parametrize("infer_shapes", [False, True])
+    @pytest.mark.parametrize(
+        "output_names", [["constant", "y", "x"], ["y", "constant"], ["y"]]
+    )
+    def test_extract_model_with_initializer_and_node_outputs(
+        self, infer_shapes: bool, output_names: list[str]
+    ) -> None:
+        x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [2])
+        y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [2])
+        output = helper.make_tensor_value_info("constant", TensorProto.FLOAT, [2])
+        bias = helper.make_tensor("bias", TensorProto.FLOAT, [2], [1.0, 2.0])
+        constant = helper.make_tensor("constant", TensorProto.FLOAT, [2], [3.0, 4.0])
+        unused = helper.make_tensor("unused", TensorProto.FLOAT, [2], [5.0, 6.0])
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("Add", ["x", "bias"], ["y"])],
+                "mixed_outputs",
+                [x],
+                [y, output, x],
+                [bias, constant, unused],
+            )
+        )
+        onnx.checker.check_model(model, full_check=True)
+        original = model.SerializeToString()
+        feeds = {"x": np.array([-2.0, 3.0], np.float32)}
+        expected = {
+            "y": np.array([-1.0, 5.0], np.float32),
+            "constant": np.array([3.0, 4.0], np.float32),
+            "x": feeds["x"],
+        }
+        for name, value in zip(
+            output_names,
+            ReferenceEvaluator(model).run(output_names, feeds),
+            strict=True,
+        ):
+            np.testing.assert_array_equal(value, expected[name])
+
+        with tempfile.TemporaryDirectory() as tdir:
+            source = os.path.join(tdir, "original.onnx")
+            destination = os.path.join(tdir, "extracted.onnx")
+            onnx.save(model, source)
+            onnx.utils.extract_model(
+                source, destination, ["x"], output_names, infer_shapes=infer_shapes
+            )
+            extracted = onnx.load(destination)
+            assert onnx.load(source).SerializeToString() == original
+
+        expected_initializers = ["bias"]
+        if "constant" in output_names:
+            expected_initializers.append("constant")
+        assert [
+            tensor.name for tensor in extracted.graph.initializer
+        ] == expected_initializers
+        assert [value.name for value in extracted.graph.input] == ["x"]
+        assert [value.name for value in extracted.graph.output] == output_names
+        assert len(extracted.graph.node) == 1
+        assert extracted.graph.node[0] == model.graph.node[0]
+        onnx.checker.check_model(extracted, full_check=True)
+        for name, value in zip(
+            output_names,
+            ReferenceEvaluator(extracted).run(None, feeds),
+            strict=True,
+        ):
+            np.testing.assert_array_equal(value, expected[name])
+        assert model.SerializeToString() == original
 
     @pytest.mark.parametrize(
         "large_input", [False, True], ids=["small_input", "large_input"]
