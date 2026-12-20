@@ -809,70 +809,75 @@ bool OnnxParser::NextIsType() {
 
 Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, AttributeProto_AttributeType expected) {
   // Parse a single-value
-  auto next = NextChar();
-  if (IsAlpha(next) || next == '_') {
-    if (NextIsType()) {
-      TypeProto typeProto;
-      CHECK_PARSER_STATUS(Parse(typeProto));
-      next = NextChar();
-      if ((next == '{') || (next == '=') || NextIsIdentifier()) {
-        attr.set_type(AttributeProto_AttributeType_TENSOR);
-        auto& tensorProto = *attr.mutable_t();
-        CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(*tensorProto.mutable_name()));
-        (void)Matches('='); // Optional, to unify handling of initializers
-        CHECK_PARSER_STATUS(Parse(tensorProto, typeProto));
-      } else {
-        attr.set_type(AttributeProto_AttributeType_TYPE_PROTO);
-        attr.mutable_tp()->CopyFrom(typeProto);
-      }
-    } else {
-      if (NextIsValidFloatString()) {
-        float value = 0.0f;
-        PARSE_TOKEN(value);
-        attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(value);
-      } else {
-        attr.set_type(AttributeProto_AttributeType_GRAPH);
-        PARSE(*attr.mutable_g());
-      }
-    }
-  } else if (Matches('@')) {
+  if (Matches('@')) {
     std::string name;
     CHECK_PARSER_STATUS(ParseQuotableIdentifier(name));
     attr.set_ref_attr_name(name);
+  } else if (expected == AttributeProto_AttributeType_GRAPH) {
+    attr.set_type(AttributeProto_AttributeType_GRAPH);
+    PARSE(*attr.mutable_g());
   } else {
-    Literal literal;
-    PARSE_TOKEN(literal);
-    switch (literal.type) {
-      case LiteralType::UNDEFINED:
-        return ParseError("Internal error");
-      case LiteralType::INT_LITERAL:
-        if (expected != AttributeProto_AttributeType_FLOAT) {
-          int64_t value = 0;
-          const char* end = literal.value.data() + literal.value.size();
-          // from_chars uses an explicit end pointer, not a NUL terminator.
-          // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-          const auto result = std::from_chars(literal.value.data(), end, value);
-          if (result.ec != std::errc{} || result.ptr != end)
-            return ParseError("Integer literal is invalid or out of range: ", literal.value);
-          attr.set_type(AttributeProto_AttributeType_INT);
-          attr.set_i(value);
+    auto next = NextChar();
+    if (IsAlpha(next) || next == '_') {
+      if (NextIsType()) {
+        TypeProto typeProto;
+        CHECK_PARSER_STATUS(Parse(typeProto));
+        next = NextChar();
+        if ((next == '{') || (next == '=') || (next == '"') || NextIsIdentifier()) {
+          attr.set_type(AttributeProto_AttributeType_TENSOR);
+          auto& tensorProto = *attr.mutable_t();
+          CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(*tensorProto.mutable_name()));
+          (void)Matches('='); // Optional, to unify handling of initializers
+          CHECK_PARSER_STATUS(Parse(tensorProto, typeProto));
+        } else {
+          attr.set_type(AttributeProto_AttributeType_TYPE_PROTO);
+          attr.mutable_tp()->CopyFrom(typeProto);
+        }
+      } else {
+        if (NextIsValidFloatString()) {
+          float value = 0.0f;
+          PARSE_TOKEN(value);
+          attr.set_type(AttributeProto_AttributeType_FLOAT);
+          attr.set_f(value);
+        } else {
+          attr.set_type(AttributeProto_AttributeType_GRAPH);
+          PARSE(*attr.mutable_g());
+        }
+      }
+    } else {
+      Literal literal;
+      PARSE_TOKEN(literal);
+      switch (literal.type) {
+        case LiteralType::UNDEFINED:
+          return ParseError("Internal error");
+        case LiteralType::INT_LITERAL:
+          if (expected != AttributeProto_AttributeType_FLOAT) {
+            int64_t value = 0;
+            const char* end = literal.value.data() + literal.value.size();
+            // from_chars uses an explicit end pointer, not a NUL terminator.
+            // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+            const auto result = std::from_chars(literal.value.data(), end, value);
+            if (result.ec != std::errc{} || result.ptr != end)
+              return ParseError("Integer literal is invalid or out of range: ", literal.value);
+            attr.set_type(AttributeProto_AttributeType_INT);
+            attr.set_i(value);
+            break;
+          }
+          // Parse explicit float attributes as float to preserve "-0".
+          [[fallthrough]];
+        case LiteralType::FLOAT_LITERAL: {
+          float value = 0.0f;
+          if (!TryParseFloat(literal.value, value))
+            return ParseError("Invalid floating-point literal: ", literal.value);
+          attr.set_type(AttributeProto_AttributeType_FLOAT);
+          attr.set_f(value);
           break;
         }
-        // Parse explicit float attributes as float to preserve "-0".
-        [[fallthrough]];
-      case LiteralType::FLOAT_LITERAL: {
-        float value = 0.0f;
-        if (!TryParseFloat(literal.value, value))
-          return ParseError("Invalid floating-point literal: ", literal.value);
-        attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(value);
-        break;
+        case LiteralType::STRING_LITERAL:
+          attr.set_type(AttributeProto_AttributeType_STRING);
+          literal.DecodeString(*attr.mutable_s());
+          break;
       }
-      case LiteralType::STRING_LITERAL:
-        attr.set_type(AttributeProto_AttributeType_STRING);
-        literal.DecodeString(*attr.mutable_s());
-        break;
     }
   }
   if ((expected != AttributeProto_AttributeType_UNDEFINED) && (expected != attr.type())) {
