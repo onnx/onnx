@@ -9,6 +9,7 @@ import itertools
 import math
 import warnings
 import weakref
+from decimal import Decimal, localcontext
 from os import getenv
 from textwrap import dedent
 from typing import TYPE_CHECKING
@@ -5076,6 +5077,220 @@ class TestReferenceEvaluator:
         data = np.array([1.152512, -0.152612, 0.0, np.nan])
         got = ref.run(None, {"X": data})[0]
         assert_allclose(got, np.array([1.152512, -0.152612, 0.0, np.nan]))
+
+    @pytest.mark.parametrize(
+        ("elem_type", "values", "strings"),
+        [
+            (TensorProto.BFLOAT16, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E4M3FN, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E4M3FNUZ, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E5M2, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E5M2FNUZ, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT8E8M0, [0.5, 1.0, 2.0], ["0.5", "1.0", "2.0"]),
+            (TensorProto.FLOAT4E2M1, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT6E2M3, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.FLOAT6E3M2, [0.0, 1.0, -1.5], ["0.0", "1.0", "-1.5"]),
+            (TensorProto.UINT4, [0, 1, 15], ["0", "1", "15"]),
+            (TensorProto.INT4, [0, 1, -8], ["0", "1", "-8"]),
+            (TensorProto.UINT2, [0, 1, 3], ["0", "1", "3"]),
+            (TensorProto.INT2, [0, 1, -2], ["0", "1", "-2"]),
+        ],
+    )
+    def test_cast_ml_dtypes_to_string_and_back(self, elem_type, values, strings):
+        np_dtype = onnx.helper.tensor_dtype_to_np_dtype(elem_type)
+        x = np.array(values, dtype=np.float32).astype(np_dtype)
+        model = make_model(
+            make_graph(
+                [
+                    make_node("Cast", ["X"], ["S"], to=TensorProto.STRING),
+                    make_node("Cast", ["S"], ["Y"], to=elem_type),
+                ],
+                "g",
+                [make_tensor_value_info("X", elem_type, [3])],
+                [
+                    make_tensor_value_info("S", TensorProto.STRING, [3]),
+                    make_tensor_value_info("Y", elem_type, [3]),
+                ],
+            )
+        )
+        check_model(model)
+        s, y = ReferenceEvaluator(model).run(None, {"X": x})
+        assert s.tolist() == strings
+        assert y.dtype == np_dtype
+        assert_array_equal(y.view(np.uint8), x.view(np.uint8))
+
+    def test_cast_string_to_float8_saturates(self):
+        model = make_model(
+            make_graph(
+                [make_node("Cast", ["X"], ["Y"], to=TensorProto.FLOAT8E4M3FN)],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, [2])],
+                [make_tensor_value_info("Y", TensorProto.FLOAT8E4M3FN, [2])],
+            )
+        )
+        (y,) = ReferenceEvaluator(model).run(
+            None, {"X": np.array(["1000", "-INF"], dtype=object)}
+        )
+        assert y.astype(np.float32).tolist() == [448.0, -448.0]
+
+    @pytest.mark.parametrize(
+        ("elem_type", "midpoint", "upper"),
+        [
+            (TensorProto.BFLOAT16, "1.00390625", 1.0078125),
+            (TensorProto.FLOAT8E4M3FN, "1.0625", 1.125),
+            (TensorProto.FLOAT8E4M3FNUZ, "1.0625", 1.125),
+            (TensorProto.FLOAT8E5M2, "1.125", 1.25),
+            (TensorProto.FLOAT8E5M2FNUZ, "1.125", 1.25),
+            (TensorProto.FLOAT4E2M1, "1.25", 1.5),
+            (TensorProto.FLOAT6E2M3, "1.0625", 1.125),
+            (TensorProto.FLOAT6E3M2, "1.125", 1.25),
+        ],
+    )
+    @pytest.mark.parametrize("saturate", [0, 1])
+    @pytest.mark.parametrize("string_dtype", [object, np.str_, np.bytes_])
+    def test_cast_string_to_low_precision_midpoints(
+        self, elem_type, midpoint, upper, saturate, string_dtype
+    ):
+        model = make_model(
+            make_graph(
+                [make_node("Cast", ["X"], ["Y"], to=elem_type, saturate=saturate)],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, [None])],
+                [make_tensor_value_info("Y", elem_type, [None])],
+            )
+        )
+        with localcontext() as context:
+            context.prec = 100
+            mid = Decimal(midpoint)
+            delta = Decimal("1e-40")
+            above_float = Decimal(np.nextafter(float(mid), np.inf))
+            below_float = Decimal(np.nextafter(float(mid), -np.inf))
+            values = [
+                mid - delta,
+                mid,
+                mid + delta,
+                -mid - delta,
+                -mid,
+                -mid + delta,
+                above_float - delta,
+                below_float + delta,
+                mid - Decimal("1e-10"),
+                mid + Decimal("1e-10"),
+            ]
+            strings = np.array([str(value) for value in values], dtype=string_dtype)
+        (result,) = ReferenceEvaluator(model).run(None, {"X": strings})
+        assert_array_equal(
+            result.astype(np.float32),
+            np.array([1.0, 1.0, upper, -upper, -1.0, -1.0, upper, 1.0, 1.0, upper]),
+        )
+
+    @pytest.mark.parametrize(
+        ("round_mode", "expected"),
+        [
+            ("up", [1, 1, 2, 2, 2, 2]),
+            ("down", [0.5, 1, 1, 1, 1, 1]),
+            ("nearest", [1, 1, 1, 1, 2, 2]),
+        ],
+    )
+    def test_cast_string_to_float8e8m0_rounding_boundaries(self, round_mode, expected):
+        model = make_model(
+            make_graph(
+                [
+                    make_node(
+                        "Cast",
+                        ["X"],
+                        ["Y"],
+                        to=TensorProto.FLOAT8E8M0,
+                        round_mode=round_mode,
+                    )
+                ],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, [None])],
+                [make_tensor_value_info("Y", TensorProto.FLOAT8E8M0, [None])],
+            )
+        )
+        values = np.array(
+            [
+                "0.9999999999999999999999999999999999999999",
+                "1",
+                "1.0000000000000000000000000000000000000001",
+                "1.4999999999999999999999999999999999999999",
+                "1.5",
+                "1.5000000000000000000000000000000000000001",
+            ],
+            dtype=object,
+        )
+        (result,) = ReferenceEvaluator(model).run(None, {"X": values})
+        assert_array_equal(result.astype(np.float64), expected)
+
+    @pytest.mark.parametrize(
+        "elem_type",
+        [
+            TensorProto.BFLOAT16,
+            TensorProto.FLOAT8E4M3FN,
+            TensorProto.FLOAT8E4M3FNUZ,
+            TensorProto.FLOAT8E5M2,
+            TensorProto.FLOAT8E5M2FNUZ,
+        ],
+    )
+    def test_cast_string_to_low_precision_overflow_boundary(self, elem_type):
+        dtype = onnx.helper.tensor_dtype_to_np_dtype(elem_type)
+        maximum = float(ml_dtypes.finfo(dtype).max)
+        previous = float(
+            np.nextafter(
+                np.array(maximum, dtype=dtype),
+                np.array(-maximum, dtype=dtype),
+            )
+        )
+        midpoint = Decimal(maximum + (maximum - previous) / 2)
+        with localcontext() as context:
+            context.prec = 100
+            delta = Decimal("1e-40")
+            values = np.array(
+                [
+                    str(midpoint - delta),
+                    str(midpoint + delta),
+                    str(-midpoint + delta),
+                    str(-midpoint - delta),
+                ]
+            )
+        model = make_model(
+            make_graph(
+                [make_node("Cast", ["X"], ["Y"], to=elem_type, saturate=0)],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, [4])],
+                [make_tensor_value_info("Y", elem_type, [4])],
+            )
+        )
+        with np.errstate(over="ignore", invalid="ignore"):
+            (result,) = ReferenceEvaluator(model).run(None, {"X": values})
+        assert np.isfinite(result[0])
+        assert not np.isfinite(result[1])
+        assert np.isfinite(result[2])
+        assert not np.isfinite(result[3])
+
+    def test_cast_string_to_low_precision_shapes_and_special_values(self):
+        model = make_model(
+            make_graph(
+                [make_node("Cast", ["X"], ["Y"], to=TensorProto.BFLOAT16)],
+                "g",
+                [make_tensor_value_info("X", TensorProto.STRING, None)],
+                [make_tensor_value_info("Y", TensorProto.BFLOAT16, None)],
+            )
+        )
+        evaluator = ReferenceEvaluator(model)
+        (scalar,) = evaluator.run(None, {"X": np.array("1.00390625000000000001")})
+        assert scalar.shape == ()
+        assert scalar.astype(np.float32) == 1.0078125
+        (empty,) = evaluator.run(None, {"X": np.array([], dtype=object)})
+        assert empty.shape == (0,)
+        (special,) = evaluator.run(None, {"X": np.array(["nan", "inf", "-inf", "-0"])})
+        assert np.isnan(special[0])
+        assert np.isposinf(special[1])
+        assert np.isneginf(special[2])
+        assert np.signbit(special[3])
+        with pytest.raises(ValueError):
+            evaluator.run(None, {"X": np.array(["not a number"])})
 
     def test_split_to_sequence(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, None)
