@@ -397,7 +397,11 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
     // TopK-11 added the largest and sorted attributes and integer data types.
     registerAdapter("TopK", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
-      const auto elem_type = node->inputs()[0]->elemType();
+      auto elem_type = node->inputs()[0]->elemType();
+      if (elem_type == TensorProto_DataType_UNDEFINED) {
+        // The values output shares the input type. The indices output is always int64.
+        elem_type = node->outputs()[0]->elemType();
+      }
       ONNX_ASSERTM(
           elem_type == TensorProto_DataType_UNDEFINED || elem_type == TensorProto_DataType_FLOAT16 ||
               elem_type == TensorProto_DataType_FLOAT || elem_type == TensorProto_DataType_DOUBLE,
