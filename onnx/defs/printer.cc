@@ -4,18 +4,24 @@
 
 #include "onnx/defs/printer.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
+#include "onnx/common/safe_math.h"
+#include "onnx/defs/shape_inference.h"
 #include "onnx/defs/tensor_proto_util.h"
 
 namespace ONNX_NAMESPACE {
@@ -28,6 +34,116 @@ template <typename Element, typename Widened>
 std::vector<Widened> ParseRawIntData(const TensorProto& tensor) {
   const std::vector<Element> elements = ParseRawData<Element>(tensor, /*exact_fit=*/true);
   return std::vector<Widened>(elements.begin(), elements.end());
+}
+
+// Decode a complex tensor's raw_data as its interleaved (real, imaginary)
+// components, the layout float_data/double_data use and the parser reads back.
+template <typename Component>
+std::vector<Component> ParseRawComplexData(const TensorProto& tensor) {
+  const auto num_elements = static_cast<size_t>(RawDataElementCount(tensor, 2 * sizeof(Component), /*exact_fit=*/true));
+  std::vector<Component> values(2 * num_elements);
+  if (!values.empty()) {
+    std::string bytes = tensor.raw_data();
+    // raw_data is little-endian per the ONNX spec.
+    if (!is_processor_little_endian()) {
+      constexpr auto kComponentSize = static_cast<std::string::difference_type>(sizeof(Component));
+      for (auto first = bytes.begin(); first != bytes.end(); first += kComponentSize) {
+        std::reverse(first, first + kComponentSize);
+      }
+    }
+    std::memcpy(values.data(), bytes.data(), values.size() * sizeof(Component));
+  }
+  return values;
+}
+
+// Check that raw_data holds exactly the bytes needed to pack the tensor's
+// elements at `bits` bits each, and return the element count.
+size_t CheckPackedRawDataSize(const TensorProto& tensor, int bits) {
+  const auto num_elements = static_cast<uint64_t>(safe_dim_product(
+      tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
+  // ceil(num_elements * bits / 8), split so the product cannot overflow.
+  const auto bit_width = static_cast<uint64_t>(bits);
+  const uint64_t required = ((num_elements / 8) * bit_width) + ((((num_elements % 8) * bit_width) + 7) / 8);
+  if (tensor.raw_data().size() != required) {
+    fail_shape_inference(
+        "Data size mismatch. Tensor: ",
+        tensor.name(),
+        " has ",
+        tensor.raw_data().size(),
+        " bytes of raw_data for ",
+        num_elements,
+        " elements of ",
+        bits,
+        " bits");
+  }
+  return static_cast<size_t>(num_elements);
+}
+
+// 4-bit and 2-bit types store their elements packed, both in raw_data and in
+// int32_data (one byte per entry), the first element in the least significant
+// bits. Tensor literals list one value per element, so unpack them: signed
+// types as signed values and the others as unsigned bit codes.
+std::vector<int32_t> UnpackSubByteData(const TensorProto& tensor, int bits, bool is_signed) {
+  size_t num_elements = 0;
+  if (tensor.has_raw_data()) {
+    num_elements = CheckPackedRawDataSize(tensor, bits);
+  } else {
+    const auto count = static_cast<uint64_t>(safe_dim_product(
+        tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
+    const uint64_t elements_per_entry = 8 / static_cast<uint64_t>(bits);
+    const uint64_t required = (count / elements_per_entry) + (count % elements_per_entry != 0 ? 1 : 0);
+    if (static_cast<uint64_t>(tensor.int32_data_size()) != required) {
+      fail_shape_inference(
+          "Data size mismatch. Tensor: ",
+          tensor.name(),
+          " has ",
+          tensor.int32_data_size(),
+          " int32_data entries for ",
+          count,
+          " elements of ",
+          bits,
+          " bits");
+    }
+    num_elements = static_cast<size_t>(count);
+  }
+  const auto bit_width = static_cast<uint32_t>(bits);
+  const size_t elements_per_byte = 8 / static_cast<size_t>(bits);
+  const uint32_t mask = (uint32_t{1} << bit_width) - 1;
+  const uint32_t sign_bit = uint32_t{1} << (bit_width - 1);
+  std::vector<int32_t> values(num_elements);
+  for (size_t i = 0; i < num_elements; ++i) {
+    const size_t entry = i / elements_per_byte;
+    const uint32_t byte = tensor.has_raw_data()
+        ? static_cast<uint32_t>(static_cast<uint8_t>(tensor.raw_data()[entry]))
+        : static_cast<uint32_t>(tensor.int32_data(static_cast<int>(entry))) & 0xFFU;
+    const auto shift = static_cast<uint32_t>((i % elements_per_byte) * bit_width);
+    const uint32_t code = (byte >> shift) & mask;
+    if (is_signed && (code & sign_bit) != 0) {
+      values[i] = static_cast<int32_t>(code) - static_cast<int32_t>(mask + 1);
+    } else {
+      values[i] = static_cast<int32_t>(code);
+    }
+  }
+  return values;
+}
+
+// 6-bit types pack their raw_data as an LSB-first bit stream but store one
+// element per entry in int32_data, so unpack the stream.
+std::vector<int32_t> ParseRawData6Bit(const TensorProto& tensor) {
+  const size_t num_elements = CheckPackedRawDataSize(tensor, 6);
+  const std::string& raw = tensor.raw_data();
+  std::vector<int32_t> values(num_elements);
+  for (size_t i = 0; i < num_elements; ++i) {
+    const size_t bit = i * 6;
+    const size_t byte = bit / 8;
+    const size_t shift = bit % 8;
+    uint32_t value = static_cast<uint8_t>(raw[byte]) >> shift;
+    if (shift > 2) {
+      value |= static_cast<uint32_t>(static_cast<uint8_t>(raw[byte + 1])) << (8 - shift);
+    }
+    values[i] = static_cast<int32_t>(value & 0x3FU);
+  }
+  return values;
 }
 
 // Apple's libc++ only provides floating-point to_chars from macOS 13.3 and
@@ -67,18 +183,31 @@ void PrintNumber(std::ostream& os, T value) {
   }
 }
 
-bool IsValidIdentifier(const std::string& str) {
+bool IsValidIdentifier(std::string_view str) {
   // Check if str is a valid identifier
-  const char* next_ = str.c_str();
-  const char* end_ = next_ + str.size();
-  if (next_ == end_)
+  if (str.empty())
     return false; // empty string is not a valid identifier
-  if (!IsAlpha(*next_) && (*next_ != '_'))
+  if (!IsAlpha(str.front()) && str.front() != '_')
     return false; // first character must be a letter or '_'
-  ++next_;
-  while ((next_ < end_) && (IsAlnum(*next_) || (*next_ == '_')))
-    ++next_;
-  return next_ == end_;
+  str.remove_prefix(1);
+  for (char ch : str) {
+    if (!IsAlnum(ch) && ch != '_')
+      return false;
+  }
+  return true;
+}
+
+bool IsValidDotIdentifier(std::string_view str) {
+  if (str.empty())
+    return false;
+  while (true) {
+    const auto dot = str.find('.');
+    if (!IsValidIdentifier(str.substr(0, dot)))
+      return false;
+    if (dot == std::string_view::npos)
+      return true;
+    str.remove_prefix(dot + 1);
+  }
 }
 
 class ProtoPrinter {
@@ -138,8 +267,15 @@ class ProtoPrinter {
   }
 
  private:
-  void printId(const std::string& str) {
+  void printId(std::string_view str) {
     if (IsValidIdentifier(str))
+      output_ << str;
+    else
+      printQuoted(str);
+  }
+
+  void printDotId(std::string_view str) {
+    if (IsValidDotIdentifier(str))
       output_ << str;
     else
       printQuoted(str);
@@ -154,14 +290,13 @@ class ProtoPrinter {
     }
   }
 
-  void printQuoted(const std::string& str) {
-    output_ << "\"";
-    for (char ch : str) {
-      if ((ch == '\\') || (ch == '"'))
-        output_ << '\\';
-      output_ << ch;
+  void printQuoted(std::string_view str) {
+    output_ << '"';
+    for (auto pos = str.find_first_of("\\\""); pos != std::string_view::npos; pos = str.find_first_of("\\\"")) {
+      output_ << str.substr(0, pos) << '\\' << str[pos];
+      str.remove_prefix(pos + 1);
     }
-    output_ << "\"";
+    output_ << str << '"';
   }
 
   template <typename T>
@@ -178,28 +313,32 @@ class ProtoPrinter {
     printQuoted(val);
   }
 
-  template <typename Collection>
-  void printSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+  template <typename Collection, typename Fn>
+  void
+  printDelimited(const char* open, const char* separator, const char* close, const Collection& coll, const Fn& emit) {
     const char* sep = "";
     output_ << open;
-    for (auto& elt : coll) {
+    for (const auto& elt : coll) {
       output_ << sep;
-      print(elt);
+      emit(elt);
       sep = separator;
     }
     output_ << close;
   }
 
   template <typename Collection>
+  void printSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->print(elt); });
+  }
+
+  template <typename Collection>
   void printIdSet(const char* open, const char* separator, const char* close, const Collection& coll) {
-    const char* sep = "";
-    output_ << open;
-    for (auto& elt : coll) {
-      output_ << sep;
-      printId(elt);
-      sep = separator;
-    }
-    output_ << close;
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printId(elt); });
+  }
+
+  template <typename Collection>
+  void printQuotedSet(const char* open, const char* separator, const char* close, const Collection& coll) {
+    printDelimited(open, separator, close, coll, [this](const auto& elt) { this->printQuoted(elt); });
   }
 
   std::ostream& output_;
@@ -281,10 +420,11 @@ void ProtoPrinter::print(const TypeProto_Opaque& opaqueType) {
   output_ << "opaque(";
   const bool has_domain = opaqueType.has_domain() && !opaqueType.domain().empty();
   if (has_domain) {
-    output_ << opaqueType.domain() << ",";
+    printDotId(opaqueType.domain());
+    output_ << ",";
   }
   if (opaqueType.has_name() && !opaqueType.name().empty()) {
-    output_ << opaqueType.name();
+    printDotId(opaqueType.name());
   }
   output_ << ")";
 }
@@ -362,9 +502,31 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
       case TensorProto::DataType::TensorProto_DataType_DOUBLE:
         printSet(" {", ",", "}", ParseRawData<double>(tensor, /*exact_fit=*/true));
         break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX64:
+        printSet(" {", ",", "}", ParseRawComplexData<float>(tensor));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX128:
+        printSet(" {", ",", "}", ParseRawComplexData<double>(tensor));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT4:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT4:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E2M3:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E3M2:
+        printSet(" {", ",", "}", ParseRawData6Bit(tensor));
+        break;
       default:
-        // Sub-byte packed types need an element count sizeof() cannot express;
-        // complex and string need a different element form.
+        // String tensors never use raw_data.
         output_ << "...";
         break;
     }
@@ -383,7 +545,22 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E5M2:
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E5M2FNUZ:
       case TensorProto::DataType::TensorProto_DataType_FLOAT8E8M0:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E2M3:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT6E3M2:
         printSet(" {", ",", "}", tensor.int32_data());
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT4:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT4:
+      case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 4, /*is_signed=*/false));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_INT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/true));
+        break;
+      case TensorProto::DataType::TensorProto_DataType_UINT2:
+        printSet(" {", ",", "}", UnpackSubByteData(tensor, 2, /*is_signed=*/false));
         break;
       case TensorProto::DataType::TensorProto_DataType_INT64:
         printSet(" {", ",", "}", tensor.int64_data());
@@ -393,21 +570,17 @@ void ProtoPrinter::print(const TensorProto& tensor, bool is_initializer) {
         printSet(" {", ",", "}", tensor.uint64_data());
         break;
       case TensorProto::DataType::TensorProto_DataType_FLOAT:
+      // Complex values are stored as interleaved (real, imaginary) components.
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX64:
         printSet(" {", ",", "}", tensor.float_data());
         break;
+      case TensorProto::DataType::TensorProto_DataType_COMPLEX128:
       case TensorProto::DataType::TensorProto_DataType_DOUBLE:
         printSet(" {", ",", "}", tensor.double_data());
         break;
-      case TensorProto::DataType::TensorProto_DataType_STRING: {
-        const char* sep = "{";
-        for (const auto& elt : tensor.string_data()) {
-          output_ << sep;
-          printQuoted(elt);
-          sep = ", ";
-        }
-        output_ << "}";
+      case TensorProto::DataType::TensorProto_DataType_STRING:
+        printQuotedSet(" {", ", ", "}", tensor.string_data());
         break;
-      }
       default:
         output_ << "...";
         break;
@@ -425,15 +598,57 @@ void ProtoPrinter::print(const ValueInfoList& vilist) {
   printSet("(", ", ", ")", vilist);
 }
 
+AttributeProto_AttributeType InferAttributeType(const AttributeProto& attr) {
+  if (attr.type() != AttributeProto_AttributeType_UNDEFINED) {
+    return attr.type();
+  }
+  if (attr.has_f())
+    return AttributeProto_AttributeType_FLOAT;
+  if (attr.has_i())
+    return AttributeProto_AttributeType_INT;
+  if (attr.has_s())
+    return AttributeProto_AttributeType_STRING;
+  if (attr.has_t())
+    return AttributeProto_AttributeType_TENSOR;
+  if (attr.has_g())
+    return AttributeProto_AttributeType_GRAPH;
+  if (attr.has_tp())
+    return AttributeProto_AttributeType_TYPE_PROTO;
+  if (attr.has_sparse_tensor())
+    return AttributeProto_AttributeType_SPARSE_TENSOR;
+  if (attr.floats_size() > 0)
+    return AttributeProto_AttributeType_FLOATS;
+  if (attr.ints_size() > 0)
+    return AttributeProto_AttributeType_INTS;
+  if (attr.strings_size() > 0)
+    return AttributeProto_AttributeType_STRINGS;
+  if (attr.tensors_size() > 0)
+    return AttributeProto_AttributeType_TENSORS;
+  if (attr.graphs_size() > 0)
+    return AttributeProto_AttributeType_GRAPHS;
+  if (attr.sparse_tensors_size() > 0)
+    return AttributeProto_AttributeType_SPARSE_TENSORS;
+  if (attr.type_protos_size() > 0)
+    return AttributeProto_AttributeType_TYPE_PROTOS;
+  return AttributeProto_AttributeType_UNDEFINED;
+}
+
 void ProtoPrinter::print(const AttributeProto& attr) {
+  const auto attr_type = InferAttributeType(attr);
   // Special case of attr-ref:
   if (attr.has_ref_attr_name()) {
-    output_ << attr.name() << ": " << AttributeTypeNameMap::ToString(attr.type()) << " = @" << attr.ref_attr_name();
+    printId(attr.name());
+    if (attr_type != AttributeProto_AttributeType_UNDEFINED) {
+      output_ << ": " << AttributeTypeNameMap::ToString(attr_type);
+    }
+    output_ << " = @";
+    printId(attr.ref_attr_name());
     return;
   }
   // General case:
-  output_ << attr.name() << ": " << AttributeTypeNameMap::ToString(attr.type()) << " = ";
-  switch (attr.type()) {
+  printId(attr.name());
+  output_ << ": " << AttributeTypeNameMap::ToString(attr_type) << " = ";
+  switch (attr_type) {
     case AttributeProto_AttributeType_INT:
       print(attr.i());
       break;
@@ -449,16 +664,9 @@ void ProtoPrinter::print(const AttributeProto& attr) {
     case AttributeProto_AttributeType_STRING:
       printQuoted(attr.s());
       break;
-    case AttributeProto_AttributeType_STRINGS: {
-      const char* sep = "[";
-      for (const auto& elt : attr.strings()) {
-        output_ << sep;
-        printQuoted(elt);
-        sep = ", ";
-      }
-      output_ << "]";
+    case AttributeProto_AttributeType_STRINGS:
+      printQuotedSet("[", ", ", "]", attr.strings());
       break;
-    }
     case AttributeProto_AttributeType_GRAPH:
       indent();
       print(attr.g());
@@ -499,11 +707,15 @@ void ProtoPrinter::print(const NodeProto& node) {
   }
   printIdSet("", ", ", "", node.output());
   output_ << " = ";
-  if (!node.domain().empty())
-    output_ << node.domain() << ".";
-  output_ << node.op_type();
-  if (!node.overload().empty())
-    output_ << ":" << node.overload();
+  if (!node.domain().empty()) {
+    printDotId(node.domain());
+    output_ << ".";
+  }
+  printId(node.op_type());
+  if (!node.overload().empty()) {
+    output_ << ":";
+    printId(node.overload());
+  }
   bool has_subgraph = false;
   for (const auto& attr : node.attribute())
     if (attr.has_g() || (attr.graphs_size() > 0))
@@ -599,7 +811,7 @@ void ProtoPrinter::print(const FunctionProto& fn) {
   printId(fn.name());
   output_ << " ";
   if (fn.attribute_size() > 0)
-    printSet("<", ",", ">", fn.attribute());
+    printIdSet("<", ",", ">", fn.attribute());
   printIdSet("(", ", ", ")", fn.input());
   output_ << " => ";
   printIdSet("(", ", ", ")", fn.output());

@@ -14,7 +14,7 @@ import google.protobuf.message
 import numpy as np
 
 import onnx
-from onnx import _mapping, defs
+from onnx import _lineage, _mapping, defs
 from onnx._deprecated import deprecated
 from onnx.onnx_data_pb import MapProto, OptionalProto, SequenceProto
 from onnx.onnx_pb import (
@@ -78,6 +78,9 @@ VERSION_TABLE: VersionTableType = [
     ("1.21.0", 13, 26, 5, 1),
     ("1.22.0", 13, 27, 5, 1),
     ("1.23.0", 14, 28, 5, 1),
+    ("1.23.1", 14, 28, 5, 1),
+    ("1.23.2", 14, 28, 5, 1),
+    ("1.24.0", 14, 29, 5, 1),
 ]
 
 VersionMapType = dict[tuple[str, int], int]
@@ -235,7 +238,8 @@ def make_graph(
     graph.name = name
     graph.input.extend(inputs)
     graph.output.extend(outputs)
-    graph.initializer.extend(initializer)
+    for tensor in initializer:
+        graph.initializer.add().CopyFrom(tensor)
     graph.sparse_initializer.extend(sparse_initializer)
     graph.value_info.extend(value_info)
     if doc_string:
@@ -362,6 +366,99 @@ def set_model_props(model: ModelProto, dict_value: dict[str, str]) -> None:
     set_metadata_props(model, dict_value)
 
 
+def get_model_lineage(model: ModelProto) -> list[dict[str, Any]]:
+    """Return the tool lineage recorded in the model's ``onnx.lineage`` metadata.
+
+    The lineage lists the tools that produced and processed the model, oldest
+    first. See docs/MetadataProps.md#model-lineage.
+
+    Args:
+        model: The model to read.
+
+    Returns:
+        The lineage entries, or an empty list if the model has no lineage.
+
+    Raises:
+        ValueError: If the ``onnx.lineage`` value is not valid, or the key
+            occurs more than once.
+    """
+    values = [
+        entry.value
+        for entry in model.metadata_props
+        if entry.key == _lineage.LINEAGE_KEY
+    ]
+    if not values:
+        return []
+    if len(values) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    return _lineage.parse(values[0])
+
+
+def append_model_lineage(
+    model: ModelProto,
+    tool: str,
+    version: str,
+    action: str,
+    *,
+    details: dict[str, Any] | None = None,
+    timestamp: str | None = None,
+    input_sha256: str | None = None,
+    set_producer: bool = True,
+) -> None:
+    """Record that a tool processed the model, in its ``onnx.lineage`` metadata.
+
+    Appends an entry to the JSON array stored under the ``onnx.lineage`` key of
+    ``model.metadata_props``, creating the key if needed. Existing entries are
+    kept. See docs/MetadataProps.md#model-lineage.
+
+    Entries must not contain local file paths, user names, host names or other
+    personal data.
+
+    Args:
+        model: The model to update in place.
+        tool: The name of the tool, for example ``"onnx.version_converter"``.
+        version: The version of the tool.
+        action: What the tool did, for example ``"export"``, ``"convert"``,
+            ``"quantize"``, ``"optimize"`` or ``"compile"``.
+        details: Optional tool-defined information, such as the options used.
+            Must be serializable to a JSON object.
+        timestamp: Optional time of processing, preferably in ISO 8601 format
+            in UTC. Omit it for reproducible output.
+        input_sha256: Optional SHA-256 digest of the input model file, as 64
+            lowercase hexadecimal digits.
+        set_producer: If True, also set ``producer_name`` and
+            ``producer_version`` to ``tool`` and ``version``, since they name
+            the tool that wrote the model.
+
+    Raises:
+        ValueError: If an argument is invalid, or the model already has an
+            invalid lineage.
+        TypeError: If ``details`` cannot be serialized to JSON.
+    """
+    entry: dict[str, Any] = {"tool": tool, "version": version, "action": action}
+    if timestamp is not None:
+        entry["timestamp"] = timestamp
+    if details is not None:
+        entry["details"] = details
+    if input_sha256 is not None:
+        entry["input_sha256"] = input_sha256
+    lineage_props = [
+        prop for prop in model.metadata_props if prop.key == _lineage.LINEAGE_KEY
+    ]
+    if len(lineage_props) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    lineage_prop = lineage_props[0] if lineage_props else None
+    value = _lineage.append(lineage_prop.value if lineage_prop else None, entry)
+
+    if lineage_prop is None:
+        model.metadata_props.add(key=_lineage.LINEAGE_KEY, value=value)
+    else:
+        lineage_prop.value = value
+    if set_producer:
+        model.producer_name = tool
+        model.producer_version = version
+
+
 def make_tensor(
     name: str,
     data_type: int,
@@ -379,7 +476,8 @@ def make_tensor(
         name: tensor name
         data_type: a value such as onnx.TensorProto.FLOAT
         dims: shape
-        vals: values
+        vals: values. For STRING tensors, str values are UTF-8 encoded and bytes
+            values are stored unchanged.
         raw: if True, vals contains the serialized content of the tensor,
             otherwise, vals should be a list of values of the type defined by ``data_type``.
 
@@ -439,9 +537,8 @@ def make_tensor(
     assert not raw, "Bug: raw should be False at this point."
 
     if data_type == TensorProto.STRING:
-        vals = np.array(vals).flatten()
-        if len(vals) != 0:
-            vals = np.vectorize(_to_bytes)(vals)  # Convert to bytes
+        vals = np.array(vals, dtype=object).flatten()
+        vals = np.vectorize(_to_bytes, otypes=[object])(vals)
     elif data_type in {
         TensorProto.FLOAT8E4M3FN,
         TensorProto.FLOAT8E4M3FNUZ,
