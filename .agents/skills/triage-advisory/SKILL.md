@@ -10,7 +10,7 @@ See also: [SECURITY.md](../../../SECURITY.md)
 ONNX's disclosure policy turns on whether a report is easily discoverable. This skill
 answers that reproducibly, for one advisory or a batch.
 
-**Is it "publicly known"?** SECURITY.md: *"Bugs, even safety-critical ones, that are
+**Is it "publicly known"?** SECURITY.md: *"Security vulnerabilities that are
 easily discovered using widely available tooling are considered publicly known"* —
 those belong in **public issues/PRs**, not private advisories.
 

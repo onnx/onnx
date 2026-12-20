@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Reporting a Vulnerability
 
-Bugs, even safety-critical ones, that are easily discovered using widely available tooling are considered publicly known.
+Security vulnerabilities that are easily discovered using widely available tooling are considered publicly known.
 Please open a public issue or PR if you discovered an issue in this manner.
 If you believe you have discovered a non-trivial security vulnerability in ONNX that does not fall into the above category, please report it privately using GitHub Security Advisories.
 
@@ -83,6 +83,8 @@ Each wheel also embeds a [CycloneDX 1.7](https://cyclonedx.org/) SBOM (`.cdx.jso
 ### Vulnerability Exploitability eXchange (VEX)
 
 When a published vulnerability in a dependency does not affect ONNX, maintainers record this as an [OpenVEX](https://openvex.dev/) statement in the [`.vex/`](.vex/) directory. Vulnerability scanners that accept OpenVEX input can use these documents to suppress findings that do not apply to ONNX. A `not_affected` statement only covers the dependency as used by ONNX; if your own code uses the same dependency directly, assess the vulnerability for that usage separately.
+
+The SBOM ([`sbom.cdx.json`](sbom.cdx.json)) and the VEX documents are released under [CC0-1.0](LICENSES/CC0-1.0.txt), so they can be copied into other SBOMs and vulnerability databases without attribution. This covers only these documents; the components they describe keep their own licenses.
 
 ## EU Cyber Resilience Act (CRA) Stewardship
 

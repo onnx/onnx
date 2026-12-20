@@ -1945,7 +1945,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Flatten,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Flatten_ver24)
         .Input(0, "input", "A tensor of rank >= axis.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -1963,8 +1963,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T",
-            OpSchema::all_tensor_types_ir13(),
-            "Constrain input and output to all tensor types up to IRv13.")
+            OpSchema::all_tensor_types_ir14(),
+            "Constrain input and output to all tensor types up to IRv14.")
         .Attr(
             "axis",
             "Indicate up to which input dimensions "
@@ -2113,6 +2113,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
 
             auto greatest_hit = std::max_element(ngram_indexes.cbegin(), ngram_indexes.cend());
+            if (*greatest_hit == std::numeric_limits<int64_t>::max()) {
+              fail_shape_inference("ngram_indexes value overflows int64 when computing output dimension");
+            }
             auto max_last_axis = *greatest_hit + 1;
 
             TensorShapeProto output_shape;
