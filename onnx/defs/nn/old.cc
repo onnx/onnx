@@ -1920,6 +1920,22 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static const std::vector<int64_t> old_mvn_default_axes = {0, 2, 3};
 
+static void inferOldMeanVarianceNormalization(InferenceContext& ctx) {
+  if (hasInputShape(ctx, 0)) {
+    const int64_t rank = getInputShape(ctx, 0).dim_size();
+    std::vector<int64_t> axes;
+    if (!getRepeatedAttribute(ctx, "axes", axes)) {
+      axes = old_mvn_default_axes;
+    }
+    for (const int64_t axis : axes) {
+      if (axis < -rank || axis >= rank) {
+        fail_shape_inference("MeanVarianceNormalization axis ", axis, " is out of range for input rank ", rank);
+      }
+    }
+  }
+  propagateShapeAndTypeFromFirstInput(ctx);
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     MeanVarianceNormalization,
     9,
@@ -1941,7 +1957,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             "Constrain input and output types to all numeric tensors.")
         .SetNodeDeterminism(OpSchema::NodeDeterminism::Deterministic)
         .SetContextDependentFunctionBodyBuilder(defs::nn::utils::BuildOldMeanVarianceNormalizationFunctionBody_opset9)
-        .TypeAndShapeInferenceFunction(propagateShapeAndTypeFromFirstInput));
+        .TypeAndShapeInferenceFunction(inferOldMeanVarianceNormalization));
 
 ONNX_OPERATOR_SET_SCHEMA(
     MeanVarianceNormalization,
@@ -1969,7 +1985,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .SetContextDependentFunctionBodyBuilder(
             defs::nn::utils::BuildOldMeanVarianceNormalizationFunctionBody_opset18,
             18)
-        .TypeAndShapeInferenceFunction(propagateShapeAndTypeFromFirstInput));
+        .TypeAndShapeInferenceFunction(inferOldMeanVarianceNormalization));
 
 constexpr const char* pads_doc2 =
     "Padding for the beginning and ending along each spatial axis, it can take any value greater "

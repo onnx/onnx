@@ -11,6 +11,33 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestInliner:
+    @pytest.mark.parametrize("opset", [9, 13])
+    def test_mvn_loop_body_input(self, opset: int) -> None:
+        model = parser.parse_model(
+            f"""
+            <ir_version: 7, opset_import: ["" : {opset}]>
+            loop_mvn (int64 n, bool cond, float[1,1,1,2] x) => (float[1,1,1,2] y) {{
+                y = Loop (n, cond, x) <
+                    body = step (int64 i, bool flag, float[1,1,1,2] state)
+                            => (bool keep, float[1,1,1,2] next) {{
+                        keep = Identity(flag)
+                        next = MeanVarianceNormalization(state)
+                    }}
+                >
+            }}
+            """
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [("", "MeanVarianceNormalization")], inline_schema_functions=True
+        )
+        body = inlined.graph.node[0].attribute[0].g
+        assert all(node.op_type != "MeanVarianceNormalization" for node in body.node)
+        checker.check_model(inlined, full_check=True)
+        x = np.array([[[[1, 3]]]], dtype=np.float32)
+        feeds = {"n": np.array(1, dtype=np.int64), "cond": np.array(True), "x": x}
+        (result,) = ReferenceEvaluator(inlined).run(None, feeds)
+        np.testing.assert_allclose(result, [[[[-1, 1]]]])
+
     def test_nested_sparse_initializer_collision(self):
         model = parser.parse_model(
             """

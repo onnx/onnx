@@ -809,7 +809,8 @@ class FunctionWithDefaultAttributeRegistry final : public ISchemaRegistry {
           Y = Cast <to = 7> (X)
         }
         )ONNX",
-            18);
+            18)
+        .FunctionBody(R"ONNX({ Y = FunctionWithDefaultAttribute (X) })ONNX", 19);
     schema_.Finalize();
   }
 
@@ -849,6 +850,17 @@ TEST(ShapeInferenceTest, SchemaFunctionBodyForModelOpset) {
   EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(17, "<to = 1>"), TensorProto_DataType_FLOAT);
   EXPECT_EQ(InferFunctionWithDefaultAttributeOutputType(18, "<to = 1>"), TensorProto_DataType_INT64);
 }
+
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(ShapeInferenceTest, RecursiveSchemaFunctionWithAttributeDefault) {
+  try {
+    InferFunctionWithDefaultAttributeOutputType(19, "");
+    FAIL() << "Expected recursive schema function inference to fail";
+  } catch (const ONNX_NAMESPACE::InferenceError& error) {
+    EXPECT_NE(std::string(error.what()).find("Cycle detected in schema function references"), std::string::npos);
+  }
+}
+#endif
 
 TEST(ShapeInferenceTest, SchemaFunctionBodyUsesAttributeDefault) {
   // The node omits `to`, so `@to` in the function body is bound to the schema default.

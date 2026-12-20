@@ -432,18 +432,25 @@ ConstNodeMap FindConstantNodes(const GraphProto& graph) {
   return result;
 }
 
+const TypeProto* FindType(const GraphProto& graph, const std::string& var) {
+  for (const auto& vi : graph.value_info()) {
+    if (vi.name() == var)
+      return &vi.type();
+  }
+  for (const auto& vi : graph.input()) {
+    if (vi.name() == var)
+      return &vi.type();
+  }
+  for (const auto& vi : graph.output()) {
+    if (vi.name() == var)
+      return &vi.type();
+  }
+  return nullptr;
+}
+
 const TypeProto& GetType(const ModelProto& model, const std::string& var) {
-  for (const auto& vi : model.graph().value_info()) {
-    if (vi.name() == var)
-      return vi.type();
-  }
-  for (const auto& vi : model.graph().input()) {
-    if (vi.name() == var)
-      return vi.type();
-  }
-  for (const auto& vi : model.graph().output()) {
-    if (vi.name() == var)
-      return vi.type();
+  if (const auto* type = FindType(model.graph(), var)) {
+    return *type;
   }
   ONNX_ASSERTM(false, "Type unknown for ", var)
 }
@@ -552,6 +559,17 @@ struct InlinerImpl {
   const ISchemaRegistry* schema_registry = nullptr;
   NameGenerator name_generator;
   int inline_count = 0;
+  std::vector<const GraphProto*> graph_scopes;
+
+  const TypeProto& GetScopedType(const std::string& name) const {
+    // Look up local values before captures from enclosing graphs.
+    for (auto it = graph_scopes.rbegin(); it != graph_scopes.rend(); ++it) {
+      if (const auto* type = FindType(**it, name)) {
+        return *type;
+      }
+    }
+    return GetType(model, name);
+  }
 
   // Construct inliner for inlining call-sites inside main graph of a model.
   InlinerImpl(
@@ -609,7 +627,7 @@ struct InlinerImpl {
           if (input.empty()) {
             input_types.emplace_back();
           } else {
-            input_types.emplace_back(GetType(model, input));
+            input_types.emplace_back(GetScopedType(input));
           }
         }
         ONNX_NAMESPACE::FunctionBodyBuildContextImpl function_body_ctx(node, input_types);
@@ -684,7 +702,9 @@ struct InlinerImpl {
   void ProcessGraph(GraphProto& graph) {
     auto* nodes = graph.mutable_node();
     auto* value_infos = graph.mutable_value_info();
+    graph_scopes.push_back(&graph);
     Process(*nodes, *value_infos);
+    graph_scopes.pop_back();
   }
 
   /** Utility function used for inlining into a FunctionProto.

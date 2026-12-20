@@ -19,6 +19,7 @@ MOD_OPSET_13 = 13
 MOD_OPSET_28 = 28
 MVN_OPSET_9 = 9
 MVN_LEGACY_OPSET = 13
+MVN_OPSET_28 = 28
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -270,16 +271,33 @@ class TestSchema:
             rtol=rtol,
             atol=atol,
         )
-        # The kernel computes float16/bfloat16 in the input type, the body in float.
-        kernel_atol = {TensorProto.FLOAT16: 0.05, TensorProto.BFLOAT16: 0.25}
         np.testing.assert_allclose(
             got.astype(np.float64),
             kernel.astype(np.float64),
             rtol=rtol,
-            atol=kernel_atol.get(elem_type, atol),
+            atol=atol,
         )
 
-    @pytest.mark.parametrize("opset", [9, 13, 18])
+    @pytest.mark.parametrize("opset", [9, 13])
+    def test_mvn_invalid_default_axes(self, opset: int) -> None:
+        model = _mvn_model(opset, TensorProto.FLOAT, None)
+        for value in (model.graph.input[0], model.graph.output[0]):
+            del value.type.tensor_type.shape.dim[2:]
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="axis 2 is out of range"
+        ):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @pytest.mark.parametrize("opset", [9, 13, 18, 28])
+    @pytest.mark.parametrize("axis", [4, -5])
+    def test_mvn_invalid_axis(self, opset: int, axis: int) -> None:
+        model = _mvn_model(opset, TensorProto.FLOAT, [axis])
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match=f"axis {axis} is out of range"
+        ):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @pytest.mark.parametrize("opset", [9, 13, 18, 28])
     @pytest.mark.parametrize("elem_type", [TensorProto.FLOAT16, TensorProto.BFLOAT16])
     def test_mean_variance_normalization_older_opset_versions_constant_input(
         self, opset: int, elem_type: int
@@ -293,9 +311,14 @@ class TestSchema:
             model, [("", "MeanVarianceNormalization")], inline_schema_functions=True
         )
         x = np.full((2, 3, 4, 5), 1.5, dtype=helper.tensor_dtype_to_np_dtype(elem_type))
-        got = ReferenceEvaluator(inlined).run(None, {"X": x})[0]
-        assert got.dtype == x.dtype
-        np.testing.assert_array_equal(got.astype(np.float32), 0)
+        variants = [model, inlined]
+        if opset == MVN_OPSET_28:
+            variants.append(onnx.version_converter.convert_version(model, 29))
+        for variant in variants:
+            onnx.checker.check_model(variant, full_check=True)
+            got = ReferenceEvaluator(variant).run(None, {"X": x})[0]
+            assert got.dtype == x.dtype
+            np.testing.assert_array_equal(got.astype(np.float32), 0)
 
     @pytest.mark.parametrize("elem_type", [TensorProto.FLOAT, TensorProto.FLOAT16])
     def test_mean_variance_normalization_opset29_inline_default_axes(

@@ -294,23 +294,6 @@ static std::string GetFunctionIdentifier(const NodeProto& node) {
   return node.domain() + ":" + node.op_type() + ":" + overload;
 }
 
-// OpSchema::BuildFunction records only the names of the schema's attributes in the function body. Returns
-// a copy of the body that declares the schema defaults in attribute_proto, so that references to an
-// attribute the node omits are bound to its default, as FunctionExpandHelper and the reference evaluator do.
-static FunctionProto WithSchemaAttributeDefaults(const FunctionProto& function, const OpSchema& schema) {
-  FunctionProto result(function);
-  result.clear_attribute();
-  for (const auto& name : function.attribute()) {
-    const auto it = schema.attributes().find(name);
-    if (it != schema.attributes().end() && it->second.default_value.type() != AttributeProto::UNDEFINED) {
-      *result.add_attribute_proto() = it->second.default_value;
-    } else {
-      result.add_attribute(name);
-    }
-  }
-  return result;
-}
-
 namespace {
 // Either ModelProto or FunctionProto. Opset versions are int64 in the proto but
 // int in the inference maps, so reject versions that are negative or do not fit
@@ -496,7 +479,11 @@ class ShapeInferenceImplBase {
     }
   }
 
-  void ProcessCall(const NodeProto& caller, const FunctionProto& callee, InferenceContext& ctx);
+  void ProcessCall(
+      const NodeProto& caller,
+      const FunctionProto& callee,
+      InferenceContext& ctx,
+      const OpSchema* schema = nullptr);
 
   void Process(NodeProto& n) {
     // Resolve domain for node
@@ -535,7 +522,7 @@ class ShapeInferenceImplBase {
         } else if (schema->HasFunction()) {
           // Use the function body for the opset version of the node, not the latest one.
           if (const auto* const function = schema->GetFunction(domain_version, /*validate=*/false)) {
-            ProcessCall(n, WithSchemaAttributeDefaults(*function, *schema), ctx);
+            ProcessCall(n, *function, ctx, schema);
           }
         } // else: rely on schema->CheckInputOutputType() down below.
         // check type-constraints specified via type variables
@@ -664,7 +651,7 @@ class ShapeInferenceImplBase {
     Process(copy_n);
   }
 
-  void Process(const FunctionProto& func_proto, InferenceContext& ctx) {
+  void Process(const FunctionProto& func_proto, InferenceContext& ctx, const OpSchema* schema = nullptr) {
     // This method processes a single function-body invocation. Per the class-level comment
     // above, a fresh ShapeInferenceImplBase instance is created for each such invocation, so
     // unbound_value_names must still be in its initial, empty state at this point (it is
@@ -715,8 +702,14 @@ class ShapeInferenceImplBase {
 
     std::unordered_map<std::string, const AttributeProto*> attr_map;
     for (const auto& attr : func_proto.attribute()) {
-      if (ctx.getAttribute(attr) != nullptr) {
-        attr_map[attr] = ctx.getAttribute(attr);
+      if (const auto* value = ctx.getAttribute(attr)) {
+        attr_map[attr] = value;
+      } else if (schema != nullptr) {
+        // Bind schema defaults without copying the function used by the recursion guard.
+        const auto it = schema->attributes().find(attr);
+        if (it != schema->attributes().end() && it->second.default_value.type() != AttributeProto::UNDEFINED) {
+          attr_map[attr] = &it->second.default_value;
+        }
       }
     }
 
@@ -954,7 +947,8 @@ static void InferShapeForFunctionNodeInternal(
     const std::unordered_map<std::string, const FunctionProto*>& model_local_functions_map,
     SymbolTable* symbol_table,
     DataValueMap* generated_shape_data_by_name,
-    std::shared_ptr<std::unordered_set<const FunctionProto*>> active_functions) {
+    std::shared_ptr<std::unordered_set<const FunctionProto*>> active_functions,
+    const OpSchema* schema = nullptr) {
   ShapeInferenceImplBase base(
       nullptr, // no graph
       {}, // outer_scope_value_types_by_name
@@ -966,14 +960,20 @@ static void InferShapeForFunctionNodeInternal(
       generated_shape_data_by_name,
       IR_VERSION,
       std::move(active_functions));
-  base.Process(func_proto, ctx);
+  base.Process(func_proto, ctx, schema);
   base.FinalizeShapeInference();
 }
 
-void ShapeInferenceImplBase::ProcessCall(const NodeProto& caller, const FunctionProto& callee, InferenceContext& ctx) {
+void ShapeInferenceImplBase::ProcessCall(
+    const NodeProto& caller,
+    const FunctionProto& callee,
+    InferenceContext& ctx,
+    const OpSchema* schema) {
   if (!active_functions->insert(&callee).second) {
     fail_shape_inference(
-        "Cycle detected in model-local function references: function '",
+        "Cycle detected in ",
+        schema != nullptr ? "schema" : "model-local",
+        " function references: function '",
         GetFunctionImplId(callee),
         "' is already being expanded in the current call chain.");
   }
@@ -992,7 +992,8 @@ void ShapeInferenceImplBase::ProcessCall(const NodeProto& caller, const Function
       model_local_functions_map,
       symbol_table,
       &callee_value_map,
-      active_functions);
+      active_functions,
+      schema);
   if (generated_shape_data_by_name != nullptr) {
     BindValuesOnReturn(callee_value_map, callee, *generated_shape_data_by_name, caller);
   }
