@@ -16,12 +16,7 @@ class Squeeze_1(OpRun):
             axes = None
         elif isinstance(axes, list):
             axes = tuple(axes)
-        if isinstance(axes, (tuple, list)):
-            sq = data
-            for a in reversed(axes):
-                sq = np.squeeze(sq, axis=a)
-        else:
-            sq = np.squeeze(data, axis=axes)
+        sq = np.squeeze(data, axis=axes)
         return (sq,)
 
 
