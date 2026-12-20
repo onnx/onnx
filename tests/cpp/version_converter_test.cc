@@ -132,8 +132,9 @@ TEST(VersionConverterTest, SliceDowngradeNormalizesAxesCapturedThroughNestedGrap
   EXPECT_EQ(axes, std::vector<int64_t>{1});
 }
 
-TEST(VersionConverterTest, SliceDowngradeKeepsCapturedRuntimeAxes) {
-  const auto axes = AdaptSliceInThenBranches(R"ONNX(
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(VersionConverterTest, SliceDowngradeRejectsCapturedRuntimeAxes) {
+  constexpr std::string_view model = R"ONNX(
     <ir_version: 6, opset_import: ["" : 11]>
     slice (bool cond, float[2, 3] x, int64[1] axes) => (float[2, 2] y) {
       starts = Constant <value = int64[1] {1}> ()
@@ -143,8 +144,9 @@ TEST(VersionConverterTest, SliceDowngradeKeepsCapturedRuntimeAxes) {
         else_branch = else () => (float[2, 2] b) { b = Identity (x) }
       >
     }
-  )ONNX");
-  EXPECT_TRUE(axes.empty());
+  )ONNX";
+  EXPECT_THROW(AdaptSliceInThenBranches(model), assert_error);
 }
+#endif
 
 } // namespace ONNX_NAMESPACE::Test
