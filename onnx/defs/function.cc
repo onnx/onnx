@@ -4,6 +4,7 @@
 
 #include "onnx/defs/function.h"
 
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -39,14 +40,14 @@ void FunctionExpandHelper(
     renamer.BindName(func.input(idx), "");
   }
   for (int idx = 0; idx < node.output_size(); ++idx) {
-    if (idx >= func.output_size()) {
-      ONNX_THROW("Output for function node " + node_name + " is out of bounds");
-    }
     // If the node output is missing, the corresponding function output should
     // be treated as an internal value (not as missing) because it could also be
     // an intermediate value.
     if (node.output().Get(idx).empty()) {
       continue;
+    }
+    if (idx >= func.output_size()) {
+      ONNX_THROW("Output for function node " + node_name + " is out of bounds");
     }
     renamer.BindName(func.output(idx), node.output(idx));
   }
@@ -58,18 +59,27 @@ void FunctionExpandHelper(
   // For undefined attributes of the function node
   // add default values obtained from the function schema.
   // get the domain version for function schema
-  int domain_version = -1;
+  bool has_domain_version = false;
+  int64_t domain_version = 0;
   for (const auto& opset_import : func.opset_import()) {
     if (opset_import.domain() == node.domain()) {
-      domain_version = static_cast<int>(opset_import.version());
+      has_domain_version = true;
+      domain_version = opset_import.version();
     }
   }
-  if (domain_version == -1) {
+  if (!has_domain_version) {
     ONNX_THROW("No opset import registered for domain '" + node.domain() + "' in function proto");
+  }
+  // Schemas are looked up by int version; reject versions that would wrap.
+  if (domain_version < 0 || domain_version > std::numeric_limits<int>::max()) {
+    ONNX_THROW(
+        "Opset import version " + std::to_string(domain_version) + " for domain '" + node.domain() +
+        "' in function proto is out of supported range");
   }
 
   const OpSchemaRegistry* schema_registry = OpSchemaRegistry::Instance();
-  const auto* const schema = schema_registry->GetSchema(node.op_type(), domain_version, node.domain());
+  const auto* const schema =
+      schema_registry->GetSchema(node.op_type(), static_cast<int>(domain_version), node.domain());
   if (schema == nullptr) {
     ONNX_THROW(
         "No schema registered for op '" + node.op_type() + "' in domain '" + node.domain() + "' at version " +
@@ -80,6 +90,22 @@ void FunctionExpandHelper(
   for (const auto& [attr_name, attr] : default_attrs) {
     if (!attr_map.count(attr_name)) {
       attr_map[attr_name] = attr.default_value;
+    }
+  }
+
+  for (const auto& function_node : func.node()) {
+    for (const auto& attr : function_node.attribute()) {
+      if (!attr.has_ref_attr_name())
+        continue;
+      const auto actual = attr_map.find(attr.ref_attr_name());
+      if (actual != attr_map.end() &&
+          (actual->second.type() == AttributeProto::GRAPH || actual->second.type() == AttributeProto::GRAPHS)) {
+        ONNX_THROW(
+            "Cannot expand function node '" + node_name + "': graph-valued attribute '" + attr.ref_attr_name() +
+            "' referenced by '" + attr.name() +
+            "' is unsupported because caller graph captures cannot be safely renamed. "
+            "Retain the function call or define the subgraph directly in the function body.");
+      }
     }
   }
 
