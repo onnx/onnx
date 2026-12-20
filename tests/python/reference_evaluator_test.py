@@ -2156,6 +2156,20 @@ class TestReferenceEvaluator:
         assert y.dtype == x.dtype
         assert_array_equal(y, x)
 
+    def test_eval_celu_tiny_positive_alpha_no_overflow(self):
+        alpha = float(np.float32(1e-38))
+        x = np.array([-100.0, -alpha, 0.0, 1.0], dtype=np.float32)
+        with np.errstate(over="raise"):
+            y = Celu.eval(x, alpha=alpha)
+        assert y.dtype == x.dtype
+        # The far-negative input has already reached the -alpha limit.
+        assert_array_equal(y[[0, 2, 3]], np.array([-alpha, 0.0, 1.0], dtype=x.dtype))
+        # At x == -alpha, retain the subnormal result rather than saturating.
+        expected = np.float32(alpha * math.expm1(-1.0))
+        assert_allclose(
+            y[1], expected, rtol=0, atol=np.finfo(x.dtype).smallest_subnormal
+        )
+
     @pytest.mark.parametrize("op_type", ["Celu", "Elu", "Selu"])
     def test_eval_exponential_activation_precision(self, op_type):
         x = np.array([-1e-7], dtype=np.float32)

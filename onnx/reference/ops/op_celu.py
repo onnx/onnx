@@ -18,6 +18,11 @@ def _vcelu1(x: np.ndarray, alpha: float = 1.0) -> np.ndarray:
         result = np.empty_like(scaled)
         result[~large] = alpha * np.expm1(scaled[~large])
         result[large] = -np.exp(scaled[large] + np.log(-float(alpha))) - alpha
+    elif alpha > 0:
+        # A quotient of -inf already gives the correct saturation at -alpha.
+        with np.errstate(over="ignore"):
+            scaled = negative_input / alpha
+        result = alpha * np.expm1(scaled)
     else:
         result = alpha * np.expm1(negative_input / alpha)
     return positive_input + result
