@@ -68,6 +68,8 @@ class SVMCommon:
         raise ValueError(f"Unexpected kernel={kernel!r}.")
 
     def run_reg(self, X: np.ndarray) -> np.ndarray:
+        if X.ndim == 1:
+            X = X.reshape((1, -1))
         if self.atts.n_supports > 0:
             # length of each support vector
             mode_ = "SVM_SVC"

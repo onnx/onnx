@@ -235,6 +235,8 @@ class SVMClassifier(OpRunAiOnnxMl):
         support_vectors=None,
         vectors_per_class=None,
     ):
+        if X.ndim == 1:
+            X = X.reshape((1, -1))
         svm = SVMCommon(
             coefficients=coefficients,
             kernel_params=kernel_params,
