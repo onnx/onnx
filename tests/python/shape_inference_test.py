@@ -5723,6 +5723,54 @@ class TestShapeInference(TestShapeInferenceHelper):
     def test_lstm_forward(self) -> None:
         self._lstm_forward(64, 32, 10, 4)
 
+    @pytest.mark.parametrize("op, gates", [("RNN", 1), ("GRU", 3), ("LSTM", 4)])
+    @pytest.mark.parametrize(
+        "version, layout", [(6, 0), (7, 0), (14, 0), (14, 1), (22, 0), (22, 1)]
+    )
+    def test_recurrent_output_shapes(
+        self, op: str, gates: int, version: int, layout: int
+    ) -> None:
+        # Opset 6 is the last version that requires opting in to the sequence
+        # output. The layout attribute was added in opset 14.
+        attrs = {}
+        if version < 7:
+            attrs["output_sequence"] = 1
+        if version >= 14:
+            attrs["layout"] = layout
+
+        x_shape = ("B", "T", 5) if layout else ("T", "B", 5)
+        y_shape = ("B", "T", 2, 4) if layout else ("T", 2, "B", 4)
+        state_shape = ("B", 2, 4) if layout else (2, "B", 4)
+        outputs = ["Y", "Y_h", "Y_c"] if op == "LSTM" else ["Y", "Y_h"]
+        node = make_node(
+            op,
+            ["X", "W", "R"],
+            outputs,
+            direction="bidirectional",
+            hidden_size=4,
+            **attrs,
+        )
+        graph = make_graph(
+            [node],
+            "test",
+            [
+                make_tensor_value_info("X", TensorProto.FLOAT, x_shape),
+                make_tensor_value_info("W", TensorProto.FLOAT, (2, gates * 4, 5)),
+                make_tensor_value_info("R", TensorProto.FLOAT, (2, gates * 4, 4)),
+            ],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info(
+                    name, TensorProto.FLOAT, y_shape if name == "Y" else state_shape
+                )
+                for name in outputs
+            ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
     def test_rnn_opset1_to_6_invalid_input_rank(self) -> None:
         # RNNShapeInference_opset1_to_6 must reject non-rank-3 input X and raise
         # InferenceError rather than accessing dim(0)/dim(1) out-of-bounds.
