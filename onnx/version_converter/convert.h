@@ -63,6 +63,7 @@
 #include "onnx/version_converter/adapters/scatter_10_11.h"
 #include "onnx/version_converter/adapters/scatter_16_15.h"
 #include "onnx/version_converter/adapters/scatter_18_17.h"
+#include "onnx/version_converter/adapters/slice_10_9.h"
 #include "onnx/version_converter/adapters/slice_9_10.h"
 #include "onnx/version_converter/adapters/softmax_12_13.h"
 #include "onnx/version_converter/adapters/softmax_13_12.h"
@@ -143,6 +144,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
     }
 
+    registerAdaptersThroughOpset12();
+    registerAdaptersFromOpset13();
+  }
+
+ private:
+  void registerAdaptersThroughOpset12() {
     /******** 1 -> 2 ********/
     // Missing in this group: GlobalLpPool, LpPool, Pad, Split
 
@@ -311,7 +318,22 @@ class DefaultVersionConverter : public BaseVersionConverter {
     /******** 10 -> 9 ********/
     registerAdapter("AveragePool", 10, 9, RemoveAttribute(kceil_mode, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(10), OpSetID(9)));
+    registerAdapter(std::make_unique<Slice_10_9>());
     registerAdapter(std::make_unique<TopK_10_9>());
+    // MaxPool-10 added ceil_mode and dilations.
+    registerAdapter("MaxPool", 10, 9, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (node->hasAttribute(kceil_mode)) {
+        ONNX_ASSERTM(node->i(kceil_mode) == 0, "MaxPool in opset 9 has no ceil_mode; it must be 0")
+        node->removeAttribute(kceil_mode);
+      }
+      if (node->hasAttribute(kdilations)) {
+        for (int64_t dilation : node->is(kdilations)) {
+          ONNX_ASSERTM(dilation == 1, "MaxPool in opset 9 has no dilations; every dilation must be 1, got ", dilation)
+        }
+        node->removeAttribute(kdilations);
+      }
+      return node;
+    });
 
     /******** 10 -> 11 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(10), OpSetID(11)));
@@ -425,7 +447,9 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMax", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
+  }
 
+  void registerAdaptersFromOpset13() {
     /******** 12 -> 13 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Abs", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(12), OpSetID(13)));
@@ -1200,10 +1224,49 @@ class DefaultVersionConverter : public BaseVersionConverter {
           "Keep opset 29 or decompose the mean into scatter sums and counts.")
       return node;
     });
+
+    /******** 29 -> 30 ********/
+    registerAdapter(std::make_unique<CompatibleAdapter>("BitCast", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("CastLike", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("ConstantOfShape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Identity", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("If", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Loop", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Pad", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Reshape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Scan", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Size", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(29), OpSetID(30)));
+
+    /******** 30 -> 29 ********/
+    // These ops gained FLOAT6E2M3/FLOAT6E3M2 in opset 30; opset 29 does not accept them.
+    const std::vector<TensorProto_DataType> fp6_types = {
+        TensorProto_DataType_FLOAT6E2M3, TensorProto_DataType_FLOAT6E3M2};
+    registerAdapter(std::make_unique<TypeRestriction>("BitCast", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("CastLike", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Constant", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("ConstantOfShape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Flatten", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Identity", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("If", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Loop", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Reshape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Scan", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Shape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Size", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Squeeze", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Transpose", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Unsqueeze", OpSetID(30), OpSetID(29), fp6_types));
+
     registerLinearAttentionAdapters();
   }
 
- private:
   void registerLinearAttentionAdapters() {
     registerAdapter("LinearAttention", 28, 29, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const auto& inputs = node->inputs();
