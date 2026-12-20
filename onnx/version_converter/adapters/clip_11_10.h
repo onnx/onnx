@@ -27,17 +27,24 @@ class Clip_11_10 final : public Adapter {
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
     // An omitted bound of a double Clip-11 is the double limit, while the
     // Clip-6 attribute default is the float limit, which clips finite values.
-    if (node->inputs()[0]->elemType() == TensorProto_DataType_DOUBLE) {
-      for (size_t index : {size_t{1}, size_t{2}}) {
-        ONNX_ASSERTM(
-            node->inputs().size() > index && node->inputs()[index]->node()->kind() != kUndefined,
-            "Clip on double data can be converted to opset 10 only when both min and max are given, because the "
-            "opset 10 defaults are float limits")
-      }
+    auto elem_type = node->inputs()[0]->elemType();
+    if (elem_type == TensorProto_DataType_UNDEFINED) {
+      elem_type = node->output()->elemType();
     }
-    if (node->inputs()[0]->elemType() == TensorProto_DataType_FLOAT16) {
-      node->f_(kmin, -65504.0f);
-      node->f_(kmax, 65504.0f);
+    for (size_t index : {size_t{1}, size_t{2}}) {
+      if (node->inputs().size() > index && node->inputs()[index]->node()->kind() != kUndefined) {
+        continue;
+      }
+      ONNX_ASSERTM(
+          elem_type != TensorProto_DataType_UNDEFINED,
+          "Clip with an omitted bound requires a known data type to convert to opset 10")
+      ONNX_ASSERTM(
+          elem_type != TensorProto_DataType_DOUBLE,
+          "Clip on double data can be converted to opset 10 only when both min and max are given, because the "
+          "opset 10 defaults are float limits")
+      if (elem_type == TensorProto_DataType_FLOAT16) {
+        node->f_(index == 1 ? kmin : kmax, index == 1 ? -65504.0f : 65504.0f);
+      }
     }
     // Remove max before min so that the input index of min stays valid.
     if (node->inputs().size() > 2) {
