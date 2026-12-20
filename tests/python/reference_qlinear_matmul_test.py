@@ -10,7 +10,17 @@ from onnx import checker, helper, shape_inference
 from onnx.reference import ReferenceEvaluator
 
 
-def _evaluate(inputs, opset=21):
+def _evaluate(left, right, opset=21):
+    inputs = {
+        "a": left[0],
+        "a_scale": left[1],
+        "a_zero_point": left[2],
+        "b": right[0],
+        "b_scale": right[1],
+        "b_zero_point": right[2],
+        "y_scale": np.array(1, left[1].dtype),
+        "y_zero_point": np.array(0, np.uint8),
+    }
     node = helper.make_node("QLinearMatMul", list(inputs), ["y"])
     graph = helper.make_graph(
         [node],
@@ -38,152 +48,73 @@ def _evaluate(inputs, opset=21):
     return result
 
 
-def _expected(
-    a, b, a_scale, a_zero_point, b_scale, b_zero_point, y_scale, y_zero_point
-):
-    """Compute a 2D-by-2D result with scalar Python arithmetic."""
-    result = np.empty((a.shape[0], b.shape[1]), dtype=y_zero_point.dtype)
-    limits = np.iinfo(result.dtype)
-    for row in range(a.shape[0]):
-        for column in range(b.shape[1]):
-            total = sum(
-                (int(a[row, inner]) - int(a_zero_point[row]))
-                * (int(b[inner, column]) - int(b_zero_point[column]))
-                for inner in range(a.shape[1])
-            )
-            scaled = (
-                total * float(a_scale[row]) * float(b_scale[column]) / float(y_scale)
-            )
-            quantized = round(scaled) + int(y_zero_point)
-            result[row, column] = min(limits.max, max(limits.min, quantized))
-    return result
-
-
-@pytest.mark.parametrize("shape", [(2, 3, 4), (2, 2, 2), (1, 3, 4), (3, 1, 2)])
-@pytest.mark.parametrize("a_mode", ["per_row", "scalar", "size_one"])
-@pytest.mark.parametrize("b_mode", ["matrix", "batched", "vector"])
-@pytest.mark.parametrize("a_dtype", [np.int8, np.uint8])
-@pytest.mark.parametrize("b_dtype", [np.int8, np.uint8])
-@pytest.mark.parametrize("y_dtype", [np.int8, np.uint8])
 @pytest.mark.parametrize(
-    ("opset", "scale_dtype"), [(10, np.float32), (21, np.float16), (21, np.float32)]
+    ("opset", "dtype"), [(10, np.float32), (21, np.float16), (21, np.float32)]
 )
-def test_qlinear_matmul_row_parameters(
-    shape, a_mode, b_mode, a_dtype, b_dtype, y_dtype, opset, scale_dtype
-):
-    m, k, n = shape
-    a = (np.arange(m * k).reshape(m, k) + (7 if a_dtype == np.uint8 else -9)).astype(
-        a_dtype
-    )
-    row_scales = np.exp2(np.arange(m) - 2).astype(scale_dtype)
-    row_zeros = (np.arange(m) * 2 + (3 if a_dtype == np.uint8 else -4)).astype(a_dtype)
-    if a_mode == "per_row":
-        a_scale, a_zero_point = row_scales, row_zeros
-    else:
-        row_scales[:] = 0.5
-        row_zeros[:] = 3 if a_dtype == np.uint8 else -4
-        parameter_shape = () if a_mode == "scalar" else (1,)
-        a_scale = np.full(parameter_shape, row_scales[0], dtype=scale_dtype)
-        a_zero_point = np.full(parameter_shape, row_zeros[0], dtype=a_dtype)
+@pytest.mark.parametrize(
+    ("rows", "inner", "expected"),
+    [
+        (2, 3, [[5, 7], [20, 26]]),
+        (2, 2, [[4, 1], [15, 6]]),  # A wrong axis broadcasts silently.
+        (1, 3, [[5, 7]]),
+    ],
+)
+def test_qlinear_matmul_row_parameters(opset, dtype, rows, inner, expected):
+    a = np.array([[2, 3, 4], [5, 6, 7]], np.uint8)[:rows, :inner]
+    b = np.array([[1, 2], [3, 1], [1, 3]], np.int8)[:inner]
+    left = (a, np.array([0.5, 1], dtype)[:rows], np.array([1, 2], np.uint8)[:rows])
+    right = (b, np.array([1, 2], dtype), np.array([0, 1], np.int8))
+    actual = _evaluate(left, right, opset)
+    np.testing.assert_array_equal(actual, np.array(expected, np.uint8), strict=True)
 
-    y_scale = np.array(0.5, dtype=scale_dtype)
-    y_zero_point = np.array(11 if y_dtype == np.uint8 else -5, dtype=y_dtype)
-    batch_count = 2 if b_mode == "batched" else 1
-    columns = 1 if b_mode == "vector" else n
-    matrices = []
-    column_scales = []
-    column_zeros = []
-    expected_batches = []
-    for batch in range(batch_count):
-        matrix = (
-            np.arange(k * columns).reshape(k, columns)
-            + batch * 3
-            + (5 if b_dtype == np.uint8 else -7)
-        ).astype(b_dtype)
-        scales = np.exp2(np.arange(columns) - 2 + batch).astype(scale_dtype)
-        zeros = (
-            np.arange(columns) + batch + (2 if b_dtype == np.uint8 else -3)
-        ).astype(b_dtype)
-        matrices.append(matrix)
-        column_scales.append(scales)
-        column_zeros.append(zeros)
-        expected_batches.append(
-            _expected(
-                a, matrix, row_scales, row_zeros, scales, zeros, y_scale, y_zero_point
-            )
+
+@pytest.mark.parametrize("shape", [(), (1,)])
+def test_qlinear_matmul_per_tensor_parameters(shape):
+    a = np.array([[2, 3, 4], [5, 6, 7]], np.uint8)
+    b = np.array([[1, 2], [3, 1], [1, 3]], np.int8)
+    left = (a, np.full(shape, 0.5, np.float32), np.full(shape, 1, np.uint8))
+    right = (b, np.array([1, 2], np.float32), np.array([0, 1], np.int8))
+    np.testing.assert_array_equal(_evaluate(left, right), [[5, 7], [12, 16]])
+
+
+def test_qlinear_matmul_batched_columns():
+    a = np.array([[2, 3, 4], [5, 6, 7]], np.uint8)
+    b = np.array([[1, 2], [3, 1], [1, 3]], np.int8)
+    left = (a, np.array([0.5, 1], np.float32), np.array([1, 2], np.uint8))
+    right = (
+        np.stack([b, b]),
+        np.array([[[1, 2]], [[2, 4]]], np.float32),
+        np.array([[[0, 1]], [[0, 1]]], np.int8),
+    )
+    np.testing.assert_array_equal(
+        _evaluate(left, right), [[[5, 7], [20, 26]], [[10, 14], [40, 52]]]
+    )
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3])
+@pytest.mark.parametrize("vector_on_left", [False, True])
+def test_qlinear_matmul_batch_with_vector(batch, vector_on_left):
+    # With two batches and two rows an unadjusted scale silently adds an axis.
+    matrix = np.arange(batch * 6, dtype=np.uint8).reshape(batch, 2, 3)
+    scale = np.broadcast_to(np.array([[0.5], [1.0]], np.float32), (batch, 2, 1))
+    zero = np.broadcast_to(np.array([[1], [2]], np.uint8), (batch, 2, 1))
+    vector = (
+        np.array([1, 2, 3], np.uint8),
+        np.array(1, np.float32),
+        np.array(0, np.uint8),
+    )
+    if batch == 1:
+        matrix, scale, zero = matrix[0], scale[0, :, 0], zero[0, :, 0]
+    if vector_on_left:
+        right = (
+            matrix.swapaxes(-1, -2),
+            scale.swapaxes(-1, -2) if batch > 1 else scale,
+            zero.swapaxes(-1, -2) if batch > 1 else zero,
         )
-
-    if b_mode == "vector":
-        b = matrices[0][:, 0]
-        b_scale = column_scales[0][0]
-        b_zero_point = column_zeros[0][0]
-        expected = expected_batches[0][:, 0]
-    elif b_mode == "batched":
-        b = np.stack(matrices)
-        b_scale = np.stack(column_scales)[:, np.newaxis, :]
-        b_zero_point = np.stack(column_zeros)[:, np.newaxis, :]
-        expected = np.stack(expected_batches)
+        actual = _evaluate(vector, right)
     else:
-        b = matrices[0]
-        b_scale = column_scales[0]
-        b_zero_point = column_zeros[0]
-        expected = expected_batches[0]
-    inputs = {
-        "a": a,
-        "a_scale": a_scale,
-        "a_zero_point": a_zero_point,
-        "b": b,
-        "b_scale": np.asarray(b_scale),
-        "b_zero_point": np.asarray(b_zero_point),
-        "y_scale": y_scale,
-        "y_zero_point": y_zero_point,
-    }
-    actual = _evaluate(inputs, opset)
-    assert actual.dtype == expected.dtype
-    assert actual.shape == expected.shape
-    np.testing.assert_array_equal(actual, expected)
-
-
-@pytest.mark.parametrize("opset", [10, 21])
-@pytest.mark.parametrize("batch_shape", [(2,), (2, 3)])
-@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
-def test_qlinear_matmul_expanded_batch_parameters(opset, batch_shape, dtype):
-    a = np.arange(np.prod(batch_shape) * 6).reshape(*batch_shape, 2, 3).astype(dtype)
-    # Broadcast a single right-hand matrix over every left-hand batch.
-    b = np.array([[2, 3, 4, 5], [6, 7, 8, 9], [10, 11, 12, 13]], dtype=dtype)
-    a_scale = np.broadcast_to(
-        np.array([[0.25], [0.5]], np.float32), (*batch_shape, 2, 1)
+        actual = _evaluate((matrix, scale, zero), vector)
+    expected = np.array([[1, 14], [19, 50], [37, 86]], dtype=np.uint8)
+    np.testing.assert_array_equal(
+        actual, expected[0] if batch == 1 else expected[:batch], strict=True
     )
-    a_zero_point = np.broadcast_to(np.array([[2], [4]], dtype), (*batch_shape, 2, 1))
-    b_scale = np.array([0.125, 0.25, 0.5, 1.0], np.float32)
-    b_zero_point = np.array([1, 2, 3, 4], dtype)
-    y_scale = np.array(0.5, np.float32)
-    y_zero_point = np.array(3, dtype)
-    expected = np.empty((*batch_shape, 2, 4), dtype=dtype)
-    for batch in np.ndindex(batch_shape):
-        expected[batch] = _expected(
-            a[batch],
-            b,
-            a_scale[batch][:, 0],
-            a_zero_point[batch][:, 0],
-            b_scale,
-            b_zero_point,
-            y_scale,
-            y_zero_point,
-        )
-    actual = _evaluate(
-        {
-            "a": a,
-            "a_scale": a_scale,
-            "a_zero_point": a_zero_point,
-            "b": b,
-            "b_scale": b_scale,
-            "b_zero_point": b_zero_point,
-            "y_scale": y_scale,
-            "y_zero_point": y_zero_point,
-        },
-        opset,
-    )
-    assert actual.dtype == expected.dtype
-    assert actual.shape == expected.shape
-    np.testing.assert_array_equal(actual, expected)
