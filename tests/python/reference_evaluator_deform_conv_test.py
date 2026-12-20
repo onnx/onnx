@@ -189,6 +189,32 @@ class TestDeformConvLowPrecision(unittest.TestCase):
             atol=1e-4,
         )
 
+    def test_low_precision_offset_coordinate_precision(self) -> None:
+        # In bfloat16, 16 + 0.0625 rounds back to 16.0 (ULP at 16 is 0.125),
+        # dropping the fractional offset unless offset is promoted to float32
+        # before adding to integer spatial coordinates.
+        dtype = ml_dtypes.bfloat16
+        x = np.zeros((1, 1, 2, 18), dtype=dtype)
+        x[0, 0, 0, 17] = dtype(16.0)
+        w = np.ones((1, 1, 1, 1), dtype=dtype)
+        offset = np.zeros((1, 2, 2, 18), dtype=dtype)
+        offset[0, 1, 0, 16] = dtype(0.0625)
+
+        y = _run_deform_conv(
+            x,
+            w,
+            offset,
+            kernel_shape=[1, 1],
+            pads=[0, 0, 0, 0],
+        )
+
+        self.assertEqual(y.dtype, np.dtype(dtype))
+        np.testing.assert_allclose(
+            y[0, 0, 0, 16].astype(np.float32),
+            np.float32(1.0),
+            atol=1e-2,
+        )
+
     @parameterized.parameterized.expand(
         [
             ("float32", np.float32),

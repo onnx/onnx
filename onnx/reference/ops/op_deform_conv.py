@@ -82,6 +82,7 @@ def _deform_conv_implementation(
         if low_precision:
             X = X.astype(np.float32)
             W = W.astype(np.float32)
+            offset = offset.astype(np.float32)
             if B is not None:
                 B = B.astype(np.float32)
             mask = mask.astype(np.float32)
