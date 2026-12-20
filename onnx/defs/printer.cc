@@ -46,7 +46,7 @@ std::vector<Component> ParseRawComplexData(const TensorProto& tensor) {
   if (!values.empty()) {
     std::string bytes = tensor.raw_data();
     // raw_data is little-endian per the ONNX spec.
-    if (!is_processor_little_endian()) {
+    if constexpr (!is_processor_little_endian()) {
       constexpr auto kComponentSize = static_cast<std::string::difference_type>(sizeof(Component));
       for (auto first = bytes.begin(); first != bytes.end(); first += kComponentSize) {
         std::reverse(first, first + kComponentSize);
