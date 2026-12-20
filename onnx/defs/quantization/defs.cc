@@ -2,9 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <string>
-#include <unordered_map>
+#include <string_view>
+#include <utility>
 
 #include "onnx/defs/doc_strings.h"
 #include "onnx/defs/schema.h"
@@ -14,18 +17,30 @@ namespace ONNX_NAMESPACE {
 
 namespace {
 
-std::pair<int64_t, int64_t> DequantizePackedBlockSize(const std::string& format) {
-  static const std::unordered_map<std::string, std::pair<int64_t, int64_t>> block_sizes = {
-      {"gguf:q4_0", {32, 18}},     {"gguf:q4_1", {32, 20}},    {"gguf:q5_0", {32, 22}},     {"gguf:q5_1", {32, 24}},
-      {"gguf:q8_0", {32, 34}},     {"gguf:q8_1", {32, 36}},    {"gguf:q2_k", {256, 84}},    {"gguf:q3_k", {256, 110}},
-      {"gguf:q4_k", {256, 144}},   {"gguf:q5_k", {256, 176}},  {"gguf:q6_k", {256, 210}},   {"gguf:q8_k", {256, 292}},
-      {"gguf:iq2_xxs", {256, 66}}, {"gguf:iq2_xs", {256, 74}}, {"gguf:iq3_xxs", {256, 98}}, {"gguf:iq1_s", {256, 50}},
-      {"gguf:iq4_nl", {32, 18}},   {"gguf:iq3_s", {256, 110}}, {"gguf:iq2_s", {256, 82}},   {"gguf:iq4_xs", {256, 136}},
-      {"gguf:iq1_m", {256, 56}},   {"gguf:tq1_0", {256, 54}},  {"gguf:tq2_0", {256, 66}},   {"gguf:mxfp4", {32, 17}},
-      {"gguf:nvfp4", {64, 36}},    {"gguf:q1_0", {128, 18}},   {"gguf:q2_0", {64, 18}},
-  };
-  const auto it = block_sizes.find(format);
-  if (it == block_sizes.end()) {
+constexpr std::array<std::pair<std::string_view, std::pair<int64_t, int64_t>>, 27> kDequantizePackedBlockSizes = {{
+    {"gguf:iq1_m", {256, 56}},   {"gguf:iq1_s", {256, 50}},  {"gguf:iq2_s", {256, 82}},   {"gguf:iq2_xs", {256, 74}},
+    {"gguf:iq2_xxs", {256, 66}}, {"gguf:iq3_s", {256, 110}}, {"gguf:iq3_xxs", {256, 98}}, {"gguf:iq4_nl", {32, 18}},
+    {"gguf:iq4_xs", {256, 136}}, {"gguf:mxfp4", {32, 17}},   {"gguf:nvfp4", {64, 36}},    {"gguf:q1_0", {128, 18}},
+    {"gguf:q2_0", {64, 18}},     {"gguf:q2_k", {256, 84}},   {"gguf:q3_k", {256, 110}},   {"gguf:q4_0", {32, 18}},
+    {"gguf:q4_1", {32, 20}},     {"gguf:q4_k", {256, 144}},  {"gguf:q5_0", {32, 22}},     {"gguf:q5_1", {32, 24}},
+    {"gguf:q5_k", {256, 176}},   {"gguf:q6_k", {256, 210}},  {"gguf:q8_0", {32, 34}},     {"gguf:q8_1", {32, 36}},
+    {"gguf:q8_k", {256, 292}},   {"gguf:tq1_0", {256, 54}},  {"gguf:tq2_0", {256, 66}},
+}};
+
+static_assert(
+    std::is_sorted(
+        kDequantizePackedBlockSizes.begin(),
+        kDequantizePackedBlockSizes.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; }),
+    "kDequantizePackedBlockSizes must be sorted by format");
+
+std::pair<int64_t, int64_t> DequantizePackedBlockSize(std::string_view format) {
+  const auto* const end = kDequantizePackedBlockSizes.data() + kDequantizePackedBlockSizes.size();
+  const auto* const it =
+      std::lower_bound(kDequantizePackedBlockSizes.data(), end, format, [](const auto& entry, std::string_view key) {
+        return entry.first < key;
+      });
+  if (it == end || it->first != format) {
     fail_shape_inference("Unsupported quantization format: ", format);
   }
   return it->second;
