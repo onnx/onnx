@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -132,9 +133,8 @@ const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
   // Look the captured name up in the enclosing graphs, innermost first. A
   // graph that captures the name itself defers to the graphs around it.
   const std::string& name = value->uniqueName();
-  const auto& enclosing = EnclosingGraphScope::graphs();
-  for (auto scope = enclosing.rbegin(); scope != enclosing.rend(); ++scope) {
-    const Graph& outer = **scope;
+  for (const Graph* scope : std::views::reverse(EnclosingGraphScope::graphs())) {
+    const Graph& outer = *scope;
     for (const Value* input : outer.inputs()) {
       if (input->uniqueName() == name) {
         // A graph input, including an initializer that an input may override.
