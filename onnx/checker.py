@@ -286,6 +286,41 @@ def _subgraphs(attr: onnx.AttributeProto) -> list[onnx.GraphProto]:
     return [attr.g, *attr.graphs] if attr.HasField("g") else list(attr.graphs)
 
 
+def _referenced_attributes(nodes: Iterable[onnx.NodeProto]) -> set[str]:
+    # The names of the enclosing function's attributes that nodes, or nodes in
+    # their subgraphs, refer to.
+    names: set[str] = set()
+    pending = [nodes]
+    while pending:
+        for node in pending.pop():
+            for attr in node.attribute:
+                if attr.ref_attr_name:
+                    names.add(attr.ref_attr_name)
+                pending.extend(graph.node for graph in _subgraphs(attr))
+    return names
+
+
+def _referenced_graph_defaults(
+    function: onnx.FunctionProto,
+) -> dict[str, list[onnx.GraphProto]]:
+    # The graph-valued attribute defaults the function's body refers to, directly
+    # or through another default it refers to, by attribute name.
+    defaults = {
+        attr.name: graphs
+        for attr in function.attribute_proto
+        if (graphs := _subgraphs(attr))
+    }
+    referenced: dict[str, list[onnx.GraphProto]] = {}
+    names = _referenced_attributes(function.node)
+    while names:
+        name = names.pop()
+        if name in defaults and name not in referenced:
+            referenced[name] = defaults[name]
+            for graph in defaults[name]:
+                names |= _referenced_attributes(graph.node)
+    return referenced
+
+
 def _schema_kind(op_type: str, domain: str, opset_version: int | None) -> OperatorKind:
     if opset_version is None or not onnx.defs.has(op_type, opset_version, domain):
         return OperatorKind.UNKNOWN
@@ -310,7 +345,9 @@ def summarize_operators(model: onnx.ModelProto) -> OperatorSummary:
     :func:`onnx.defs.register_schema`), or an unknown operator. Nodes in
     subgraphs are included. The bodies of model-local functions the model calls
     are included once each, so a function counts as standard only if its body
-    is. Functions the model never calls are left out.
+    is. Functions the model never calls are left out. A graph-valued attribute
+    default of a function is included only if the function's body refers to the
+    attribute and some call leaves it unset.
 
     Classification reflects the schema registry of the current process. An
     operator whose schema is unavailable in the current build is unknown; for
@@ -330,7 +367,12 @@ def summarize_operators(model: onnx.ModelProto) -> OperatorSummary:
     counts: collections.Counter[tuple[str, str, str, int | None, OperatorKind]] = (
         collections.Counter()
     )
-    called: set[tuple[str, str, str]] = set()
+    # For each called function: its opset versions and the graph-valued
+    # attribute defaults its body refers to.
+    called: dict[
+        tuple[str, str, str], tuple[dict[str, int], dict[str, list[onnx.GraphProto]]]
+    ] = {}
+    traversed_defaults: set[tuple[tuple[str, str, str], str]] = set()
     # Each entry is a list of nodes and the opset versions they resolve against.
     pending: list[tuple[Iterable[onnx.NodeProto], dict[str, int]]] = [
         (model.graph.node, _opset_versions(model.opset_import))
@@ -345,15 +387,22 @@ def summarize_operators(model: onnx.ModelProto) -> OperatorSummary:
             if function is not None and opset_version is not None:
                 kind = OperatorKind.FUNCTION
                 if key not in called:
-                    called.add(key)
-                    function_opsets = _opset_versions(function.opset_import)
-                    pending.append((function.node, function_opsets))
-                    # Graph-valued attribute defaults run in the function's scope.
-                    pending.extend(
-                        (graph.node, function_opsets)
-                        for attr in function.attribute_proto
-                        for graph in _subgraphs(attr)
+                    called[key] = (
+                        _opset_versions(function.opset_import),
+                        _referenced_graph_defaults(function),
                     )
+                    pending.append((function.node, called[key][0]))
+                function_opsets, graph_defaults = called[key]
+                # A graph-valued default runs, in the function's scope, only for
+                # a call that leaves the attribute unset. An attribute that
+                # refers to an enclosing function's attribute may be unset too.
+                bound = {attr.name for attr in node.attribute if not attr.ref_attr_name}
+                for name, graphs in graph_defaults.items():
+                    if name not in bound and (key, name) not in traversed_defaults:
+                        traversed_defaults.add((key, name))
+                        pending.extend(
+                            (graph.node, function_opsets) for graph in graphs
+                        )
             else:
                 kind = _schema_kind(node.op_type, domain, opset_version)
             counts[(domain, node.op_type, node.overload, opset_version, kind)] += 1

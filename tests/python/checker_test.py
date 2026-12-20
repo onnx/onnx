@@ -2458,6 +2458,138 @@ class TestSummarizeOperators:
             ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 2),
         }
 
+    @staticmethod
+    def function_with_graph_default(*, body_refers: bool) -> onnx.FunctionProto:
+        # local.f has a graph-valued attribute "branch" whose default uses
+        # com.example.MyOp. If body_refers, the body runs "branch" in an If.
+        identity = onnx.parser.parse_graph("e () => (float[2] t) { t = Identity(a) }")
+        then_branch = (
+            helper.make_attribute_ref(
+                "then_branch", onnx.AttributeProto.GRAPH, ref_attr_name="branch"
+            )
+            if body_refers
+            else helper.make_attribute("then_branch", identity)
+        )
+        if_node = helper.make_node("If", ["cond"], ["b"], else_branch=identity)
+        if_node.attribute.append(then_branch)
+        default = onnx.parser.parse_graph(
+            "d () => (float[2] t) { t = com.example.MyOp(a) }"
+        )
+        return helper.make_function(
+            "local",
+            "f",
+            ["cond", "a"],
+            ["b"],
+            [if_node],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("com.example", 1),
+            ],
+            attribute_protos=[helper.make_attribute("branch", default)],
+        )
+
+    @staticmethod
+    def model_calling(
+        op_type: str,
+        calls: Sequence[Sequence[onnx.AttributeProto]],
+        functions: Sequence[onnx.FunctionProto],
+    ) -> ModelProto:
+        nodes = []
+        for i, attributes in enumerate(calls):
+            node = helper.make_node(op_type, ["cond", "x"], [f"y{i}"], domain="local")
+            node.attribute.extend(attributes)
+            nodes.append(node)
+        graph = helper.make_graph(nodes, "g", [], [])
+        return helper.make_model(
+            graph,
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("local", 1),
+            ],
+            functions=functions,
+        )
+
+    def test_function_graph_default_used(self) -> None:
+        function = self.function_with_graph_default(body_refers=True)
+        model = self.model_calling("f", [[]], [function])
+        summary = checker.summarize_operators(model)
+        # The default runs in the function's scope, with its opset imports.
+        assert self.kinds(summary) == {
+            ("", "Identity"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "If"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("com.example", "MyOp"): (checker.OperatorKind.UNKNOWN, 1, 1),
+            ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 1),
+        }
+        assert not summary.all_operators_defined
+
+    def test_function_graph_default_not_referenced(self) -> None:
+        function = self.function_with_graph_default(body_refers=False)
+        model = self.model_calling("f", [[]], [function])
+        summary = checker.summarize_operators(model)
+        assert self.kinds(summary) == {
+            ("", "Identity"): (checker.OperatorKind.STANDARD, 21, 2),
+            ("", "If"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 1),
+        }
+        assert summary.uses_only_standard_operators
+
+    def test_function_graph_default_overridden(self) -> None:
+        function = self.function_with_graph_default(body_refers=True)
+        branch = helper.make_attribute(
+            "branch", onnx.parser.parse_graph("c () => (float[2] t) { t = Relu(x) }")
+        )
+        model = self.model_calling("f", [[branch], [branch]], [function])
+        summary = checker.summarize_operators(model)
+        assert self.kinds(summary) == {
+            ("", "Identity"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "If"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "Relu"): (checker.OperatorKind.STANDARD, 21, 2),
+            ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 2),
+        }
+        assert summary.uses_only_standard_operators
+
+    def test_function_graph_default_unset_by_one_call(self) -> None:
+        function = self.function_with_graph_default(body_refers=True)
+        branch = helper.make_attribute(
+            "branch", onnx.parser.parse_graph("c () => (float[2] t) { t = Relu(x) }")
+        )
+        model = self.model_calling("f", [[branch], [], []], [function])
+        summary = checker.summarize_operators(model)
+        # The default is listed once, however many calls leave it unset.
+        assert self.kinds(summary) == {
+            ("", "Identity"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "If"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "Relu"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("com.example", "MyOp"): (checker.OperatorKind.UNKNOWN, 1, 1),
+            ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 3),
+        }
+
+    def test_function_graph_default_through_reference(self) -> None:
+        f = self.function_with_graph_default(body_refers=True)
+        call_f = helper.make_node("f", ["cond", "a"], ["b"], domain="local")
+        call_f.attribute.append(
+            helper.make_attribute_ref("branch", onnx.AttributeProto.GRAPH)
+        )
+        g = helper.make_function(
+            "local",
+            "g",
+            ["cond", "a"],
+            ["b"],
+            [call_f],
+            opset_imports=[helper.make_opsetid("local", 1)],
+            attributes=["branch"],
+        )
+        model = self.model_calling("g", [[]], [f, g])
+        summary = checker.summarize_operators(model)
+        # g leaves "branch" unset, so f's default runs.
+        assert self.kinds(summary) == {
+            ("", "Identity"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("", "If"): (checker.OperatorKind.STANDARD, 21, 1),
+            ("com.example", "MyOp"): (checker.OperatorKind.UNKNOWN, 1, 1),
+            ("local", "f"): (checker.OperatorKind.FUNCTION, 1, 1),
+            ("local", "g"): (checker.OperatorKind.FUNCTION, 1, 1),
+        }
+
     def test_sorted(self) -> None:
         model = onnx.parser.parse_model(
             """
