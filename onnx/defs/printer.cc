@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/safe_math.h"
@@ -92,7 +93,7 @@ std::vector<int32_t> UnpackSubByteData(const TensorProto& tensor, int bits, bool
         tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
     const uint64_t elements_per_entry = 8 / static_cast<uint64_t>(bits);
     const uint64_t required = (count / elements_per_entry) + (count % elements_per_entry != 0 ? 1 : 0);
-    if (static_cast<uint64_t>(tensor.int32_data_size()) != required) {
+    if (std::cmp_not_equal(tensor.int32_data_size(), required)) {
       fail_shape_inference(
           "Data size mismatch. Tensor: ",
           tensor.name(),

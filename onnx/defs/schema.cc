@@ -196,7 +196,7 @@ void OpSchema::Verify(const NodeProto& node) const {
 
   // Check the values of inputs / outputs
   for (int in_idx = 0; in_idx < node.input_size(); ++in_idx) {
-    if (in_idx >= static_cast<int>(inputs_.size())) {
+    if (std::cmp_greater_equal(in_idx, inputs_.size())) {
       if (!inputs_.empty() && Variadic == inputs_.back().GetOption()) {
         // The last input formal parameter should be variadic.
         break;
@@ -224,7 +224,7 @@ void OpSchema::Verify(const NodeProto& node) const {
   }
 
   for (int out_idx = 0; out_idx < node.output_size(); ++out_idx) {
-    if (out_idx >= static_cast<int>(outputs_.size())) {
+    if (std::cmp_greater_equal(out_idx, outputs_.size())) {
       if (!outputs_.empty() && Variadic == outputs_.back().GetOption()) {
         // The last output formal parameter should be variadic.
         break;
