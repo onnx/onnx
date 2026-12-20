@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 | [CI](/.github/workflows/main.yml) | Every PR, merge_group, push to main, daily (midnight UTC) | C++ and Python tests across Linux, Windows, macOS; Python 3.11–3.14 (including free-threading variants); doc generation; proto generation; node test generation; reports Python coverage and a separate GCC C++ coverage report to Codecov |
 | [Windows\_No\_Exception\_CI](/.github/workflows/win_no_exception_ci.yml) | Push and PR to main and rel-\* | C++ tests compiled without exceptions; selective schema loading |
 | [Lint / Enforce style](/.github/workflows/lint.yml) | Every PR | Required — runs lintrunner (ruff, mypy, clang-format, etc.) and verifies auto-generated files are up to date |
+| [Lint / Python type coverage](/.github/workflows/lint.yml) | Every PR | Non-blocking — compares public API annotations on the base and head commits with Pyrefly. The job summary shows overall and strict coverage (excluding types containing `Any`), with separate counts for backend tests. |
 | [Require label](/.github/workflows/check_pr_label.yml) | Every PR | Requires at least one `topic:` or `module:` label (skipped for Dependabot PRs) |
 | [DCO](/.github/workflows/dco_merge_group.yml) | merge\_group | Placeholder DCO job required to enable the GitHub merge queue |
 
@@ -56,4 +57,4 @@ SPDX-License-Identifier: Apache-2.0
 
 * **(2)** Minimum supported dependency versions are listed in `[project.dependencies]` in [pyproject.toml](/pyproject.toml).
 
-* **(3)** The [PEP 770](https://peps.python.org/pep-0770/) SBOM (`dist-info/sboms/sbom.cdx.json`) is embedded in any wheel build where `SKBUILD_METADATA_DIR` is set (including local `pip wheel` builds). Only the cibuildwheel release pipeline patches the SBOM to reflect the actual protobuf tarball version, URL, and SHA-256 used for that specific build; other wheel builds embed the template values from `sbom.cdx.json`.
+* **(3)** The [PEP 770](https://peps.python.org/pep-0770/) SBOM (`dist-info/sboms/sbom.cdx.json`) is embedded in any wheel build where `SKBUILD_METADATA_DIR` is set (including local `pip wheel` builds). Only the cibuildwheel release pipeline patches the SBOM to reflect the actual protobuf tarball version, URL, and SHA-256 used for that specific build; other wheel builds embed the template values from `sbom.cdx.json`. The embedded SBOM also records, as the `onnx:protobuf:library` property of the protobuf component, which protobuf runtime the extension links: `libprotobuf-lite` in release wheels (`ONNX_USE_LITE_PROTO=ON`), `libprotobuf` otherwise.

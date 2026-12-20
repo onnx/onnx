@@ -255,6 +255,7 @@ void DefaultVersionConverter::convert_graph(
         // Recursively convert any subgraph attributes
         for (const auto& attr : cur_op->attributeNames()) {
           if (cur_op->kindOf(attr) == AttributeKind::g) {
+            const EnclosingGraphScope scope(g.get());
             convert_graph(cur_op->g(attr), curr_id, next_id);
           }
         }
