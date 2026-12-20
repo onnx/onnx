@@ -24,7 +24,7 @@ Branch cuts for a new release are planned every 3 months. However, the times can
 | 1.21.0 | 25 February 2026 | 27 March 2026 | — |
 | 1.22.0 | 1 June 2026 | 15 June 2026 | — |
 | 1.23.0 | 1 September 2026 | 18 September 2026 | 29 September 2026 (1.23.1), 6 October 2026 (1.23.2) |
-| 1.24.0 (planned) | 1 December 2026 | 14 December 2026 | TBD |
+| 1.24.0 | 5 December 2026 | 18 December 2026 | TBD |
 | 1.25.0 (planned) | 1 February 2027 | 28 February 2027 | TBD |
 
 Dates for unpublished releases are targets and may change. Published release
@@ -65,12 +65,10 @@ Planned changes for future releases as listed in the table below are subject to 
 | 1.21 | 3.10-3.13, 3.13t, 3.14, 3.14t | 17 | 3.26 | v25.1 | manylinux_2_28 |
 | 1.22 | 3.10, 3.11, 3.12+ (abi3), 3.14t, 3.14 Pyodide | 17 | 3.24 | v25.1 | manylinux_2_28 |
 | 1.23 | 3.10, 3.11, 3.12+ (abi3), 3.14t, 3.14 Pyodide | 17 | 3.26 | v31.1 | manylinux_2_28 |
-| *1.24 (planned)* | 3.11, 3.12+ (abi3), 3.14t, 3.15t, 3.14 Pyodide | 17 | 3.26 | v31.1 | manylinux_2_28 |
+| 1.24 | 3.11, 3.12+ (abi3), 3.14t, 3.15t, 3.14 Pyodide | 17 | 3.26 | v31.1 | manylinux_2_28 |
 
 `abi3` wheels built for CPython 3.12 are intended for CPython 3.12 and later.
 Free-threaded builds are shown with the `t` suffix and require separate wheels.
-Planned compatibility reflects the current build configuration and may change
-before release.
 
 
 Releases
