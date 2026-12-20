@@ -23,6 +23,11 @@ class Softmax_13_12 final : public Adapter {
 
   void adapt_softmax_13_12(const std::shared_ptr<Graph>& graph, Node* node) const {
     ONNX_ASSERTM(node->inputs().size() >= 1, "Softmax node must have at least 1 input")
+    ONNX_ASSERTM(
+        node->inputs()[0]->elemType() != TensorProto_DataType_BFLOAT16 &&
+            node->output()->elemType() != TensorProto_DataType_BFLOAT16,
+        node->kind().toString(),
+        " in opset 12 does not support bfloat16")
 
     int64_t new_axis = getValidatedAxis(node, node->inputs()[0], -1);
     const auto input_rank = static_cast<int64_t>(node->inputs()[0]->sizes().size());
@@ -67,7 +72,10 @@ class Softmax_13_12 final : public Adapter {
       node->output()->wipeSizes();
       transpose_out->insertAfter(node);
       for (Use u : original_uses) {
-        u.user->replaceInputWith(node->output(), transpose_out->output());
+        // Nested graphs capture the original name, now owned by the final Transpose.
+        if (u.user->owningGraph() == graph.get()) {
+          u.user->replaceInputWith(node->output(), transpose_out->output());
+        }
       }
       for (size_t i = 0; i < graph->outputs().size(); i++) {
         if (graph->outputs()[i] == node->output()) {

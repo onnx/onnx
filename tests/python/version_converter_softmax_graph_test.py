@@ -160,6 +160,68 @@ def test_downgrade_allocates_unique_intermediate_output_name():
     assert [output.name for output in converted.graph.output] == ["Y"]
 
 
+@pytest.mark.parametrize("op", ["Softmax", "LogSoftmax", "Hardmax"])
+@pytest.mark.parametrize("attrs", [{}, {"axis": 0}])
+def test_downgrade_rejects_bfloat16(op, attrs):
+    original = helper.make_model(
+        helper.make_graph(
+            [helper.make_node(op, ["X"], ["Y"], **attrs)],
+            "bfloat16",
+            [value("X", [2, 3], TensorProto.BFLOAT16)],
+            [value("Y", [2, 3], TensorProto.BFLOAT16)],
+        ),
+        opset_imports=[helper.make_opsetid("", 13)],
+    )
+    checker.check_model(original, full_check=True)
+    with pytest.raises(RuntimeError, match="bfloat16"):
+        version_converter.convert_version(original, 12)
+
+
+@pytest.mark.parametrize("op", ["Softmax", "LogSoftmax", "Hardmax"])
+def test_downgrade_preserves_subgraph_capture(op):
+    def branch(name):
+        return helper.make_graph(
+            [helper.make_node("Identity", ["S"], [name])],
+            name,
+            [],
+            [value(name, [2, 3])],
+        )
+
+    original = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(op, ["X"], ["S"], axis=0),
+                helper.make_node(
+                    "If",
+                    ["cond"],
+                    ["Y"],
+                    then_branch=branch("then_out"),
+                    else_branch=branch("else_out"),
+                ),
+            ],
+            "capture",
+            [value("X", [2, 3]), value("cond", [], TensorProto.BOOL)],
+            [value("S", [2, 3]), value("Y", [2, 3])],
+        ),
+        opset_imports=[helper.make_opsetid("", 13)],
+    )
+    checker.check_model(original, full_check=True)
+    converted = version_converter.convert_version(original, 12)
+    checker.check_model(converted, full_check=True)
+    assert converted.graph.node[2].op_type == "Transpose"
+    assert converted.graph.node[2].output[0] == "S"
+    for cond in (True, False):
+        feeds = {
+            "X": np.arange(6, dtype=np.float32).reshape(2, 3),
+            "cond": np.array(cond),
+        }
+        expected = ReferenceEvaluator(original).run(None, feeds)
+        actual = ReferenceEvaluator(
+            converted, new_ops=[Softmax, LogSoftmax, Hardmax]
+        ).run(None, feeds)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("op", ["Shape", "Flatten", "Reshape"])
 def test_shape_operator_downgrade_rejects_bfloat16(op):
     inputs = ["X"]
@@ -205,6 +267,6 @@ def test_reject_invalid_axis_before_indexing_permutation(op, axis):
         opset_imports=[helper.make_opsetid("", 13)],
     )
     before = original.SerializeToString()
-    with pytest.raises(RuntimeError, match="axis is out of range"):
+    with pytest.raises(RuntimeError, match=r"'axis' must be in \[-rank, rank\)"):
         version_converter.convert_version(original, 12)
     assert original.SerializeToString() == before
