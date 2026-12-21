@@ -1500,6 +1500,43 @@ class TestReferenceEvaluator:
         expected = np.abs(x @ a + 0.67)
         assert_allclose(result, expected)
 
+    def test_local_functions_in_any_order(self):
+        # Model-local functions are not required to be listed before the
+        # functions calling them, here A calls B, and B calls C in a subgraph.
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            g (float[3] X, bool c) => (float[3] Y) {
+                Y = local.A (X, c)
+            }
+            <domain: "local", opset_import: ["" : 18, "local" : 1]>
+            A (x, c) => (y) {
+                t = local.B (x, c)
+                y = local.B (t, c)
+            }
+            <domain: "local", opset_import: ["" : 18, "local" : 1]>
+            B (x, c) => (y) {
+                y = If (c) <
+                    then_branch = then_b () => (float[3] o) { o = local.C (x) },
+                    else_branch = else_b () => (float[3] o) { o = Identity (x) }
+                >
+            }
+            <domain: "local", opset_import: ["" : 18]>
+            C (x) => (y) {
+                y = Neg (x)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([1, -2, 3], dtype=np.float32)
+        for functions in (model.functions[:], model.functions[::-1]):
+            del model.functions[:]
+            model.functions.extend(functions)
+            (y,) = ReferenceEvaluator(model).run(None, {"X": x, "c": np.array(True)})
+            assert_allclose(y, x)
+            (y,) = ReferenceEvaluator(model).run(None, {"X": x, "c": np.array(False)})
+            assert_allclose(y, x)
+
     def test_function_attribute_nested_graph(self):
         opset = onnx_opset_version()
         new_domain = "custom"
