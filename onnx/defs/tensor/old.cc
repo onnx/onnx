@@ -2432,7 +2432,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input axes has invalid data");
             }
 
-            if (unique_axes.find(axis) != unique_axes.end()) {
+            if (unique_axes.contains(axis)) {
               fail_shape_inference("'axes' has duplicates");
             }
 
@@ -3934,7 +3934,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           // validate 'axes' for duplicate entries
           std::unordered_set<int64_t> unique_values;
           for (const auto val : axes) {
-            if (unique_values.find(val) != unique_values.end()) {
+            if (unique_values.contains(val)) {
               fail_shape_inference("'axes' attribute must not contain any duplicates");
             }
             unique_values.insert(val);
@@ -5576,7 +5576,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input axes has invalid data");
             }
 
-            if (unique_axes.find(axis) != unique_axes.end()) {
+            if (unique_axes.contains(axis)) {
               fail_shape_inference("'axes' has duplicates");
             }
 

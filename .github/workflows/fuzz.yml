@@ -124,7 +124,7 @@ jobs:
 
       - name: Generate seed corpora
         run: |
-          mkdir -p corpus crashes/{checker,model_loader,parser,shape_inference,version_converter,compose,external_data,inliner,reference_evaluator,reference_ops,reference_ops_extra}
+          mkdir -p corpus crashes/{checker,model_loader,parser,shape_inference,version_converter,compose,external_data,inliner,helpers,reference_evaluator,reference_ops,reference_ops_extra}
           python onnx/fuzz/make_seed_corpus.py \
             corpus/version_converter.zip corpus/parser.zip \
             corpus/checker.zip corpus/shape_inference.zip corpus/compose.zip \
@@ -147,6 +147,8 @@ jobs:
           mkdir -p corpus/reference_evaluator
           # fuzz_reference_ops_extra.py builds its own models.
           mkdir -p corpus/reference_ops_extra
+          # fuzz_helpers.py builds its own inputs.
+          mkdir -p corpus/helpers
         env:
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
@@ -221,6 +223,12 @@ jobs:
 
       - name: Run fuzz_reference_ops_extra.py
         run: python onnx/fuzz/fuzz_reference_ops_extra.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/reference_ops_extra/ corpus/reference_ops_extra
+        env:
+          FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
+          LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
+
+      - name: Run fuzz_helpers.py
+        run: python onnx/fuzz/fuzz_helpers.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/helpers/ corpus/helpers
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}

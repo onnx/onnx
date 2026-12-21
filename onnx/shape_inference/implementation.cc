@@ -1166,7 +1166,7 @@ std::vector<const TypeProto*> GraphInferencerImpl::doInferencing(
       fail_shape_inference("Graph has ", g_->input_size(), " inputs but ", num_inputs, " were provided");
     }
     for (int i = 0; i < g_->input_size(); ++i) {
-      if (initializer_name_set.count(g_->input(i).name()) > 0) {
+      if (initializer_name_set.contains(g_->input(i).name())) {
         fail_shape_inference(
             "Cannot use the same name as both a subgraph initializer and subgraph input: ", g_->input(i).name());
       }
@@ -1184,9 +1184,9 @@ std::vector<const TypeProto*> GraphInferencerImpl::doInferencing(
           "The number of graph input cannot be smaller than the number of node input");
     } else if (num_inputs < g_->input_size()) {
       for (int i = 0; i < g_->input_size(); ++i) {
-        if (i < num_inputs && initializer_name_set.count(g_->input(i).name()) > 0) {
+        if (i < num_inputs && initializer_name_set.contains(g_->input(i).name())) {
           fail_shape_inference("Graph initializer names must appear after the actual inputs: ", g_->input(i).name());
-        } else if (i >= num_inputs && initializer_name_set.count(g_->input(i).name()) == 0) {
+        } else if (i >= num_inputs && !initializer_name_set.contains(g_->input(i).name())) {
           // Further check whether the additional input is in initializers
           fail_shape_inference("Cannot find missing input: ", g_->input(i).name(), "in initializers. ");
         }
