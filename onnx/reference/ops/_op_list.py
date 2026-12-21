@@ -217,7 +217,8 @@ __all__ = [
     "RoiAlign",
     "RotaryEmbedding",
     "Round",
-    "Scan",
+    "Scan_8",
+    "Scan_9",
     "ScatterElements",
     "ScatterND",
     "Selu",
@@ -493,7 +494,7 @@ from onnx.reference.ops.op_rnn import RNN_7, RNN_14
 from onnx.reference.ops.op_roi_align import RoiAlign
 from onnx.reference.ops.op_rotary_embedding import RotaryEmbedding
 from onnx.reference.ops.op_round import Round
-from onnx.reference.ops.op_scan import Scan
+from onnx.reference.ops.op_scan import Scan_8, Scan_9
 from onnx.reference.ops.op_scatter_elements import ScatterElements
 from onnx.reference.ops.op_scatternd import ScatterND
 from onnx.reference.ops.op_selu import Selu

@@ -9282,6 +9282,38 @@ class TestReferenceEvaluator:
         assert_allclose(got, expected)
         assert got.shape == (1, 1, 1)
 
+    def test_scan_8_batched_directions_and_lengths(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 8, opset_import: ["": 8]>
+            graph (int64[2] lengths, float[2] initial, float[2,3] x, float[2,3] y)
+                => (float[2] final, float[2,3] result) {
+                final, result = Scan (lengths, initial, x, y) <
+                    num_scan_inputs = 2, directions = [0, 1],
+                    body = scan_body (float state, float left, float right)
+                        => (float next, float value) {
+                        sum = Add (state, left)
+                        next = Add (sum, right)
+                        value = Identity (next)
+                    }
+                >
+            }
+            """
+        )
+        check_model(model)
+        final, result = ReferenceEvaluator(model).run(
+            None,
+            {
+                "lengths": np.array([3, 2], dtype=np.int64),
+                "initial": np.array([0, 1], dtype=np.float32),
+                "x": np.array([[1, 2, 3], [4, 5, 99]], dtype=np.float32),
+                "y": np.array([[10, 20, 30], [40, 50, 99]], dtype=np.float32),
+            },
+        )
+        # The second row reverses only [40, 50]. Neither 99 enters the state.
+        assert_array_equal(final, [66, 100])
+        assert_array_equal(result, [[31, 53, 66], [55, 100, 0]])
+
     def test_scan_zero_scan_outputs(self):
         # Regression test: a Scan node with K=0 scan outputs (only loop-state
         # variables threaded through, no per-iteration accumulated outputs) is
