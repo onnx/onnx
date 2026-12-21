@@ -19,6 +19,7 @@ for crashes, hangs, and sanitizer violations.
 | `fuzz_parser.py` | `parser.parse_model`, `parse_graph`, `parse_function`, `parse_node` | UTF-8 text (ONNX text format) |
 | `fuzz_reference_evaluator.py` | `reference.ReferenceEvaluator` (single-operator models for the default and `ai.onnx.ml` domains) | Raw bytes **and** structured model (toggle byte) |
 | `fuzz_reference_ops.py` | `ReferenceEvaluator` kernels for operators with structured operands (convolution, pooling, Resize, GridSample, recurrent, Attention, ML SVM and tree ensembles, …) | Structured bytes → well-formed single-node models |
+| `fuzz_reference_ops_extra.py` | `ReferenceEvaluator` kernels for the remaining operators with shape contracts (LinearAttention, RotaryEmbedding, AffineGrid, Gemm, normalization, DFT, Loop/If, training optimizers, functions, …) | Structured bytes → well-formed single-node models |
 | `fuzz_shape_inference.py` | `shape_inference.infer_shapes` | Raw bytes **and** structured model (toggle byte) |
 | `fuzz_version_converter.py` | `version_converter.convert_version` | Raw bytes **and** structured model (toggle byte) |
 | `make_seed_corpus.py` | *(seed generator, not a fuzzer)* | Produces seed zips for OSS-Fuzz |
@@ -42,8 +43,13 @@ The companion OSS-Fuzz project ([google/oss-fuzz#15382](https://github.com/googl
 clones this repository and runs each `fuzz_*.py` file via `compile_python_fuzzer`.
 The `build.sh` in that repo references these files from `$SRC/onnx/fuzz/` so that the
 harnesses are version-controlled here alongside the code they test.
-The current ONNX builder results are visible on the
-[OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+
+Anyone can check whether ONNX builds are passing on the
+[public OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+Maintainers can view crash reports and fuzzer statistics in the
+[ClusterFuzz dashboard](https://oss-fuzz.com/). Sign in with the Google Account listed
+for you under `primary_contact` or `auto_ccs` in the
+[ONNX OSS-Fuzz project configuration](https://github.com/google/oss-fuzz/blob/master/projects/onnx/project.yaml).
 
 ## Running a harness locally
 
@@ -60,6 +66,7 @@ python onnx/fuzz/fuzz_inliner.py -runs=1000
 python onnx/fuzz/fuzz_reference_evaluator.py -runs=1000
 python onnx/fuzz/fuzz_parser.py -runs=1000
 python onnx/fuzz/fuzz_reference_ops.py -runs=1000
+python onnx/fuzz/fuzz_reference_ops_extra.py -runs=1000
 python onnx/fuzz/fuzz_shape_inference.py -runs=1000
 python onnx/fuzz/fuzz_version_converter.py -runs=1000
 ```

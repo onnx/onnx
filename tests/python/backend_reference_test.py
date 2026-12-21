@@ -154,9 +154,6 @@ backend_test.exclude(
 # The following tests cannot pass because they consists in generating random number.
 backend_test.exclude("(test_bernoulli)")
 
-# The following tests fail due to discrepancies (small but still higher than 1e-7).
-backend_test.exclude("test_adam_multiple")  # 1e-2
-
 # Currently Pillow is not supported on Win32 and is required for the reference implementation of RegexFullMatch.
 if sys.platform == "win32":
     backend_test.exclude(
@@ -172,23 +169,11 @@ if version_utils.pillow_older_than("10.0"):
     backend_test.exclude("test_image_decoder_decode_jpeg2k_rgb")
 
 if version_utils.numpy_older_than("2.0"):
-    # assert_allclose does not support ml_dtypes types in numpy < 2.0
-    backend_test.exclude(r"test_cast.*(FLOAT8|BFLOAT16|FLOAT4|INT4)")
+    # The runner compares bfloat16 outputs in float32. The remaining
+    # ml_dtypes below still go through assert_allclose directly.
+    backend_test.exclude(r"test_cast.*(FLOAT8|FLOAT4|INT4)")
     backend_test.exclude(r"test_quantizelinear_e4m3fn")
     backend_test.exclude(r"test_quantizelinear_float4e2m1")
-    # float16 is a native NumPy dtype and works with assert_allclose in all NumPy versions;
-    # only bfloat16 (ml_dtypes) requires NumPy >= 2.0.
-    backend_test.exclude(r"test_range_bfloat16_type_positive_delta")
-    backend_test.exclude(r"test_range_bfloat16_type_positive_delta_expanded")
-    # Both the direct and expanded bfloat16 forms use ml_dtypes; the per-test
-    # tolerance for the expanded case applies only on NumPy >= 2.0.
-    backend_test.exclude(r"test_celu_bfloat16_cpu")
-    backend_test.exclude(r"test_celu_bfloat16_expanded_cpu")
-    backend_test.exclude(r"test_einsum_.*_bfloat16")
-    backend_test.exclude(
-        r"test_(compress_bfloat16|onehot_with_bfloat16_values|"
-        r"reversesequence_bfloat16|unique_bfloat16_sorted_without_axis)_cpu"
-    )
 
 # import all test cases at global scope to make them visible to python.unittest
 globals().update(backend_test.test_cases)
