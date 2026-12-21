@@ -124,12 +124,11 @@ class DFT_20(OpRun):
         self,
         x: np.ndarray,
         dft_length: int | None = None,
-        axis: int = -2,
+        axis: int | None = None,
         inverse: bool = False,
         onesided: bool = False,
     ) -> tuple[np.ndarray]:
-        # Convert to positive axis
-        axis = axis % len(x.shape)
+        axis = (-2 if axis is None else axis) % x.ndim
 
         # Set default dft_length based on operation type
         if dft_length is None:
