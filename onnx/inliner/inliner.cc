@@ -109,7 +109,7 @@ class NameGenerator : private internal::Visitor {
   // of existing names. Returns the newly created name.
   std::string CreateNew(const std::string& suggested) {
     std::string name = suggested;
-    while (existing_names_.count(name) > 0) {
+    while (existing_names_.contains(name)) {
       name = suggested + "_" + std::to_string(index_++);
     }
     existing_names_.insert(name);
@@ -371,7 +371,7 @@ class ComputeInputs : private internal::Visitor {
 
   bool IsLocalVar(const std::string& name) const {
     for (const auto& scope : namescopes) {
-      if (scope.count(name) > 0) {
+      if (scope.contains(name)) {
         return true;
       }
     }
@@ -652,7 +652,7 @@ struct InlinerImpl {
           actual_parameters.insert(x);
         // Append valueinfos of called function
         for (const auto& callee_vi : callee.value_info()) {
-          if (actual_parameters.count(callee_vi.name()) == 0) {
+          if (!actual_parameters.contains(callee_vi.name())) {
             *value_infos.Add() = callee_vi;
           }
         }
@@ -700,7 +700,7 @@ struct InlinerImpl {
   static void RemoveInlinedFunctions(ModelProto& model, const FunctionMap& inlined) {
     auto* local_functions = model.mutable_functions();
     for (auto it = local_functions->begin(); it != local_functions->end();) {
-      if (inlined.count(GetFunctionImplId(*it)) > 0)
+      if (inlined.contains(GetFunctionImplId(*it)))
         it = local_functions->erase(it);
       else
         ++it;
