@@ -481,6 +481,28 @@ class DefaultVersionConverter : public BaseVersionConverter {
       node->is_(kaxes, std::move(axes));
       return node;
     });
+    // TopK-11 added the largest and sorted attributes and integer data types.
+    registerAdapter("TopK", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      auto elem_type = node->inputs()[0]->elemType();
+      if (elem_type == TensorProto_DataType_UNDEFINED) {
+        // The values output shares the input type. The indices output is always int64.
+        elem_type = node->outputs()[0]->elemType();
+      }
+      ONNX_ASSERTM(
+          elem_type == TensorProto_DataType_UNDEFINED || elem_type == TensorProto_DataType_FLOAT16 ||
+              elem_type == TensorProto_DataType_FLOAT || elem_type == TensorProto_DataType_DOUBLE,
+          "TopK in opset 10 supports only float16, float and double data; got data type ",
+          elem_type)
+      for (const char* name : {"largest", "sorted"}) {
+        const Symbol attr(name);
+        if (node->hasAttribute(attr)) {
+          ONNX_ASSERTM(
+              node->i(attr) == 1, "TopK in opset 10 returns the largest values in sorted order; ", name, " must be 1")
+          node->removeAttribute(attr);
+        }
+      }
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(11), OpSetID(10)));
 
     /******** 11 -> 12 ********/
