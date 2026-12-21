@@ -40,6 +40,7 @@ from onnx.helper import (
     make_operatorsetid,
     make_opsetid,
     make_sequence_type_proto,
+    make_sparse_tensor,
     make_tensor,
     make_tensor_sequence_value_info,
     make_tensor_value_info,
@@ -1499,6 +1500,45 @@ class TestReferenceEvaluator:
         result = sess.run(None, {"X": x, "A": a})[0]
         expected = np.abs(x @ a + 0.67)
         assert_allclose(result, expected)
+
+    def test_sparse_initializer(self):
+        # A sparse initializer is a tensor stored in sparse format, the nodes
+        # consuming it receive the dense tensor.
+        values = make_tensor("W", TensorProto.FLOAT, [2], [5.0, 7.0])
+        sparse = make_sparse_tensor(
+            values, make_tensor("W_indices", TensorProto.INT64, [2], [1, 5]), [2, 3]
+        )
+        graph = make_graph(
+            [make_node("Add", ["X", "W"], ["Y"])],
+            "g",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [2, 3])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [2, 3])],
+            sparse_initializer=[sparse],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        check_model(model)
+        x = np.ones((2, 3), dtype=np.float32)
+        (y,) = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_allclose(y, np.array([[1, 6, 1], [1, 1, 8]], dtype=np.float32))
+
+    @pytest.mark.parametrize("opset", [11, 13])
+    def test_constant_sparse_value(self, opset):
+        # Indices may also be given as coordinates, one row per value.
+        values = make_tensor("values", TensorProto.FLOAT, [2], [5.0, 7.0])
+        indices = make_tensor("indices", TensorProto.INT64, [2, 2], [0, 1, 1, 2])
+        node = make_node(
+            "Constant",
+            [],
+            ["Y"],
+            sparse_value=make_sparse_tensor(values, indices, [2, 3]),
+        )
+        graph = make_graph(
+            [node], "g", [], [make_tensor_value_info("Y", TensorProto.FLOAT, [2, 3])]
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", opset)])
+        check_model(model)
+        (y,) = ReferenceEvaluator(model).run(None, {})
+        assert_allclose(y, np.array([[0, 5, 0], [0, 0, 7]], dtype=np.float32))
 
     def test_function_attribute_nested_graph(self):
         opset = onnx_opset_version()
