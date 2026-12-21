@@ -33,6 +33,7 @@
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
+#include "onnx/version_converter/adapters/gather_11_10.h"
 #include "onnx/version_converter/adapters/gemm_11_10.h"
 #include "onnx/version_converter/adapters/gemm_29_28.h"
 #include "onnx/version_converter/adapters/gemm_6_7.h"
@@ -419,6 +420,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Gather_11_10>());
     registerAdapter(std::make_unique<Gemm_11_10>());
     // Hardmax-11 accepts a negative axis; Hardmax-1 does not.
     registerAdapter("Hardmax", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
@@ -478,6 +480,28 @@ class DefaultVersionConverter : public BaseVersionConverter {
       std::sort(axes.begin(), axes.end());
       axes.erase(std::unique(axes.begin(), axes.end()), axes.end());
       node->is_(kaxes, std::move(axes));
+      return node;
+    });
+    // TopK-11 added the largest and sorted attributes and integer data types.
+    registerAdapter("TopK", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      auto elem_type = node->inputs()[0]->elemType();
+      if (elem_type == TensorProto_DataType_UNDEFINED) {
+        // The values output shares the input type. The indices output is always int64.
+        elem_type = node->outputs()[0]->elemType();
+      }
+      ONNX_ASSERTM(
+          elem_type == TensorProto_DataType_UNDEFINED || elem_type == TensorProto_DataType_FLOAT16 ||
+              elem_type == TensorProto_DataType_FLOAT || elem_type == TensorProto_DataType_DOUBLE,
+          "TopK in opset 10 supports only float16, float and double data; got data type ",
+          elem_type)
+      for (const char* name : {"largest", "sorted"}) {
+        const Symbol attr(name);
+        if (node->hasAttribute(attr)) {
+          ONNX_ASSERTM(
+              node->i(attr) == 1, "TopK in opset 10 returns the largest values in sorted order; ", name, " must be 1")
+          node->removeAttribute(attr);
+        }
+      }
       return node;
     });
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(11), OpSetID(10)));
