@@ -595,6 +595,31 @@ TEST(GraphInferencerImplTest, OuterScopeMapLifetimeTest) {
   infer_and_check(owned_graph, owned_context);
 }
 
+TEST(GraphInferencerImplTest, EmptyInputTypeProtoLeavesSubgraphInputUntyped) {
+  GraphProto graph;
+  graph.add_input()->set_name("in");
+  auto* node = graph.add_node();
+  node->set_op_type("Identity");
+  node->add_input("in");
+  node->add_output("out");
+  graph.add_output()->set_name("out");
+
+  std::unordered_map<std::string, int> opset_imports{{ONNX_DOMAIN, 25}};
+  shape_inference::GraphInferenceContext::OuterScopeValueTypesMap outer_scope;
+  shape_inference::GraphInferenceContext graph_context(outer_scope, opset_imports);
+  shape_inference::GraphInferencerImpl graph_inferencer(graph, graph_context);
+
+  // Passing a non-null empty TypeProto (VALUE_NOT_SET) must not attach a spurious
+  // empty TypeProto to an untyped subgraph input or output.
+  TypeProto empty_type;
+  const auto output_types = graph_inferencer.doInferencing({&empty_type}, {nullptr});
+  ASSERT_EQ(output_types.size(), 1);
+  ASSERT_NE(output_types[0], nullptr);
+  EXPECT_EQ(output_types[0]->value_case(), TypeProto::VALUE_NOT_SET);
+  EXPECT_FALSE(graph.input(0).has_type());
+  EXPECT_FALSE(graph.output(0).has_type());
+}
+
 static void ParseAndInfer(ModelProto& model, const char* modelStr) {
   OnnxParser parser(modelStr);
   auto status = parser.Parse(model);
