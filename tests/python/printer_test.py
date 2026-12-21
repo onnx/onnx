@@ -365,6 +365,21 @@ class TestBasicFunctions:
         assert printer.to_text(reparsed) == text
         assert reparsed.attribute[0].name == "bad-attr"
 
+    def test_function_value_info_roundtrip(self) -> None:
+        function = parser.parse_function(
+            """
+            <domain: "local", opset_import: ["" : 18]>
+            F (float[N] x) => (float[N] y) <float[N] t> {
+                t = Neg (x)
+                y = Abs (t)
+            }
+            """
+        )
+        assert [vi.name for vi in function.value_info] == ["x", "y", "t"]
+        text = printer.to_text(function)
+        assert "<float[N] x, float[N] y, float[N] t>" in text
+        assert parser.parse_function(text) == function
+
     def test_untyped_attr_ref_roundtrip(self) -> None:
         node = parser.parse_node("Y = Constant<value_int = @ref_val>()")
         text = printer.to_text(node)
