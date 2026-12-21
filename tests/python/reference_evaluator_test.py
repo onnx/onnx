@@ -1500,6 +1500,29 @@ class TestReferenceEvaluator:
         expected = np.abs(x @ a + 0.67)
         assert_allclose(result, expected)
 
+    def test_function_attribute_omitted_by_caller(self):
+        # An attribute without default value that the caller does not set is
+        # omitted in the body, so the operator default applies (see IR.md).
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            g (float[2, 3] X) => (float[2, 3] Y, float[2, 3] Z) {
+                axis = Constant <value_int: int = 1> ()
+                Y = local.Cum (X, axis)
+                Z = local.Cum <rev = 1> (X, axis)
+            }
+            <domain: "local", opset_import: ["" : 18]>
+            Cum <rev> (X, axis) => (Y) {
+                Y = CumSum <reverse: int = @rev> (X, axis)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
+        y, z = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_allclose(y, np.cumsum(x, axis=1))
+        assert_allclose(z, np.cumsum(x[:, ::-1], axis=1)[:, ::-1])
+
     def test_function_attribute_nested_graph(self):
         opset = onnx_opset_version()
         new_domain = "custom"

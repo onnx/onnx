@@ -656,7 +656,7 @@ class ReferenceEvaluator:
                     )
             inputs = [results[i] for i in node.input]
             linked_attributes = {}
-            if node.has_linked_attribute and attributes:
+            if node.has_linked_attribute and attributes is not None:
                 linked_attributes["linked_attributes"] = attributes
             if node.need_context():
                 outputs = node.run(
