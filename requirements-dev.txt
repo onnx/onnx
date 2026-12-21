@@ -1,7 +1,7 @@
 build
 numpy>=1.26
 packaging
-protobuf>=6.33.1
+protobuf>=6.33.5
 pytest
 pytest-cov
 pytest-xdist
