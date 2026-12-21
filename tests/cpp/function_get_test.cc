@@ -11,22 +11,15 @@
 namespace ONNX_NAMESPACE::Test {
 
 TEST(FunctionAPITest, GetFunctionOpWithVersion) {
-  const auto* const schema = OpSchemaRegistry::Schema("MeanVarianceNormalization", 9, "");
-  EXPECT_TRUE(schema);
+  const auto* const schema = OpSchemaRegistry::Schema("Selu", 6, "");
+  ASSERT_TRUE(schema);
   EXPECT_TRUE(schema->HasFunction());
   const auto* const func = schema->GetFunction();
-  EXPECT_EQ(func->name(), "MeanVarianceNormalization");
+  ASSERT_TRUE(func);
+  EXPECT_EQ(func->name(), "Selu");
 }
 
 TEST(FunctionAPITest, GetMeanVarianceNormalizationFunctionWithVersion) {
-  for (const int version : {13, 17, 18, 28}) {
-    const auto* const schema = OpSchemaRegistry::Schema("MeanVarianceNormalization", version, "");
-    ASSERT_TRUE(schema);
-    EXPECT_TRUE(schema->HasFunction());
-    EXPECT_FALSE(schema->HasContextDependentFunction());
-    EXPECT_EQ(schema->GetFunction()->name(), "MeanVarianceNormalization");
-  }
-
   NodeProto node;
   node.set_op_type("MeanVarianceNormalization");
   node.add_input("X");
@@ -34,6 +27,17 @@ TEST(FunctionAPITest, GetMeanVarianceNormalizationFunctionWithVersion) {
   TypeProto input_type;
   input_type.mutable_tensor_type()->set_elem_type(TensorProto_DataType_FLOAT);
   FunctionBodyBuildContextImpl ctx(node, {input_type});
+
+  // MeanVarianceNormalization-9 and -13 build their function bodies for the input type.
+  for (const int version : {9, 13, 17, 18, 28}) {
+    const auto* const schema = OpSchemaRegistry::Schema("MeanVarianceNormalization", version, "");
+    ASSERT_TRUE(schema);
+    EXPECT_FALSE(schema->HasFunction());
+    EXPECT_TRUE(schema->HasContextDependentFunction());
+    FunctionProto function;
+    EXPECT_TRUE(schema->BuildContextDependentFunction(ctx, function, version));
+    EXPECT_EQ(function.name(), "MeanVarianceNormalization");
+  }
 
   const auto* const schema = OpSchemaRegistry::Schema("MeanVarianceNormalization", 29, "");
   ASSERT_TRUE(schema);

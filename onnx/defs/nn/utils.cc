@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include "onnx/defs/doc_strings.h"
 
@@ -13,23 +14,76 @@ namespace ONNX_NAMESPACE::defs::nn::utils {
 
 const std::vector<int64_t> kMeanVarianceNormalizationDefaultAxes = {0, 2, 3};
 
+// Returns the element type of the input X, or UNDEFINED if it is not known.
+static int32_t GetMeanVarianceNormalizationInputType(const FunctionBodyBuildContext& ctx) {
+  const auto* const input_type = ctx.getInputType(0);
+  if ((input_type == nullptr) || !input_type->has_tensor_type()) {
+    return TensorProto_DataType_UNDEFINED;
+  }
+  return input_type->tensor_type().elem_type();
+}
+
+// float16 and bfloat16 inputs are computed in float. Other inputs are computed in their own type.
+static int32_t GetMeanVarianceNormalizationComputeType(int32_t elem_type) {
+  return elem_type == TensorProto_DataType_FLOAT16 || elem_type == TensorProto_DataType_BFLOAT16
+      ? TensorProto_DataType_FLOAT
+      : elem_type;
+}
+
+static std::vector<int64_t> GetDefaultAxes(const OpSchema& schema) {
+  const auto& axes = schema.attributes().at("axes").default_value.ints();
+  return {axes.begin(), axes.end()};
+}
+
+// Opset 18 and later: adds the `axes` Constant that the ReduceMean nodes take as input.
+// If the node omits `axes`, the body uses the schema default instead of a reference to `axes`:
+// the inliner binds only the attributes set on the node, so it would drop the reference and leave
+// the Constant without a value.
+static void AddMeanVarianceNormalizationAxes(
+    FunctionBuilder& builder,
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    int functionOpsetVersion) {
+  if (functionOpsetVersion < 18) {
+    return;
+  }
+  if (ctx.getAttribute("axes") != nullptr) {
+    builder.Add("axes = Constant <value_ints: ints = @axes>()");
+  } else {
+    builder.Add("axes = Constant()", "value_ints", GetDefaultAxes(schema));
+  }
+}
+
+// Adds `output = ReduceMean (input)` over `axes`. Before opset 18, `axes` is a ReduceMean attribute.
+// If the node omits it, the schema default is used for the same reason as in
+// AddMeanVarianceNormalizationAxes: without `axes`, ReduceMean would reduce over all axes.
+static void AddMeanVarianceNormalizationReduceMean(
+    FunctionBuilder& builder,
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    int functionOpsetVersion,
+    const std::string& output,
+    const std::string& input) {
+  if (functionOpsetVersion >= 18) {
+    builder.Add((output + " = ReduceMean (" + input + ", axes)").c_str());
+  } else if (ctx.getAttribute("axes") != nullptr) {
+    builder.Add((output + " = ReduceMean <axes : ints = @axes> (" + input + ")").c_str());
+  } else {
+    builder.Add((output + " = ReduceMean (" + input + ")").c_str(), "axes", GetDefaultAxes(schema));
+  }
+}
+
 static bool BuildMeanVarianceNormalizationFunctionBody(
     const FunctionBodyBuildContext& ctx,
     const OpSchema& schema,
     FunctionProto& functionProto,
     int functionOpsetVersion) {
   ONNX_ASSERT(functionOpsetVersion == 13 || functionOpsetVersion == 18)
-  const auto* const input_type = ctx.getInputType(0);
-  if ((input_type == nullptr) || !input_type->has_tensor_type()) {
-    return false;
-  }
-  const int32_t elem_type = input_type->tensor_type().elem_type();
+  const int32_t elem_type = GetMeanVarianceNormalizationInputType(ctx);
   if (elem_type == TensorProto_DataType_UNDEFINED) {
     return false;
   }
-  const int32_t compute_type = elem_type == TensorProto_DataType_FLOAT16 || elem_type == TensorProto_DataType_BFLOAT16
-      ? TensorProto_DataType_FLOAT
-      : elem_type;
+  const int32_t compute_type = GetMeanVarianceNormalizationComputeType(elem_type);
 
   FunctionBuilder builder(functionProto);
   builder.Add("XCompute = Cast (X)", "to", static_cast<int64_t>(compute_type))
@@ -42,23 +96,67 @@ static bool BuildMeanVarianceNormalizationFunctionBody(
   builder.Add("Exponent = Cast (ExponentFloat)", "to", static_cast<int64_t>(compute_type))
       .Add("Epsilon = Cast (EpsilonFloat)", "to", static_cast<int64_t>(compute_type));
 
-  if (functionOpsetVersion == 13) {
-    builder.Add("X_RM = ReduceMean <axes : ints = @axes> (XCompute)")
-        .Add("X_variance = Sub (XCompute, X_RM)")
-        .Add("X_variance_squared = Pow (X_variance, Exponent)")
-        .Add("Variance = ReduceMean <axes : ints = @axes> (X_variance_squared)");
-  } else {
-    builder.Add("axes = Constant <value_ints: ints = @axes>()")
-        .Add("X_RM = ReduceMean (XCompute, axes)")
-        .Add("X_variance = Sub (XCompute, X_RM)")
-        .Add("X_variance_squared = Pow (X_variance, Exponent)")
-        .Add("Variance = ReduceMean (X_variance_squared, axes)");
-  }
+  AddMeanVarianceNormalizationAxes(builder, ctx, schema, functionOpsetVersion);
+  AddMeanVarianceNormalizationReduceMean(builder, ctx, schema, functionOpsetVersion, "X_RM", "XCompute");
+  builder.Add("X_variance = Sub (XCompute, X_RM)").Add("X_variance_squared = Pow (X_variance, Exponent)");
+  AddMeanVarianceNormalizationReduceMean(builder, ctx, schema, functionOpsetVersion, "Variance", "X_variance_squared");
 
   builder.Add("STD = Sqrt (Variance)")
       .Add("Processed_STD = Add (STD, Epsilon)")
       .Add("YCompute = Div (X_variance, Processed_STD)")
       .Add("Y = Cast (YCompute)", "to", static_cast<int64_t>(elem_type));
+
+  schema.BuildFunction(functionProto);
+  return true;
+}
+
+// MeanVarianceNormalization-9 and -13 compute
+//   Y = (X - E[X]) / (Sqrt(E[X^2] - E[X]^2) + 1e-9).
+// Their function bodies used to be static and used float constants, so they type-checked only for
+// float inputs. CastLike is not available before opset 15, so the body is built for the input type:
+// double is computed in double, and float16 and bfloat16 are computed in float and the result is cast
+// back (1e-9 is 0 in float16). For float inputs, the body has the same nodes as the static body.
+static bool BuildOldMeanVarianceNormalizationFunctionBody(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto,
+    int functionOpsetVersion) {
+  ONNX_ASSERT(functionOpsetVersion == 9 || functionOpsetVersion == 13 || functionOpsetVersion == 18)
+  const int32_t elem_type = GetMeanVarianceNormalizationInputType(ctx);
+  if (elem_type == TensorProto_DataType_UNDEFINED) {
+    return false;
+  }
+  const int32_t compute_type = GetMeanVarianceNormalizationComputeType(elem_type);
+  const bool cast_input = compute_type != elem_type;
+  const std::string x = cast_input ? "XCompute" : "X";
+
+  FunctionBuilder builder(functionProto);
+  if (cast_input) {
+    builder.Add("XCompute = Cast (X)", "to", static_cast<int64_t>(compute_type));
+  }
+  if (compute_type == TensorProto_DataType_FLOAT) {
+    builder.Add("Exponent = Constant <value = float {2.0}>()").Add("Epsilon = Constant <value = float {1e-9}>()");
+  } else {
+    builder.Add("ExponentFloat = Constant <value = float {2.0}>()")
+        .Add("EpsilonFloat = Constant <value = float {1e-9}>()")
+        .Add("Exponent = Cast (ExponentFloat)", "to", static_cast<int64_t>(compute_type))
+        .Add("Epsilon = Cast (EpsilonFloat)", "to", static_cast<int64_t>(compute_type));
+  }
+
+  AddMeanVarianceNormalizationAxes(builder, ctx, schema, functionOpsetVersion);
+  AddMeanVarianceNormalizationReduceMean(builder, ctx, schema, functionOpsetVersion, "X_RM", x);
+  builder.Add("EX_squared = Pow (X_RM, Exponent)").Add(("X_squared = Pow (" + x + ", Exponent)").c_str());
+  AddMeanVarianceNormalizationReduceMean(builder, ctx, schema, functionOpsetVersion, "E_Xsquared", "X_squared");
+  builder.Add("Variance = Sub (E_Xsquared, EX_squared)")
+      .Add("STD = Sqrt (Variance)")
+      .Add(("X_variance = Sub (" + x + ", X_RM)").c_str())
+      .Add("Processed_STD = Add (STD, Epsilon)");
+  if (cast_input) {
+    builder.Add("YCompute = Div (X_variance, Processed_STD)")
+        .Add("Y = Cast (YCompute)", "to", static_cast<int64_t>(elem_type));
+  } else {
+    builder.Add("Y = Div (X_variance, Processed_STD)");
+  }
 
   schema.BuildFunction(functionProto);
   return true;
@@ -76,6 +174,27 @@ bool BuildMeanVarianceNormalizationFunctionBody_opset18(
     const OpSchema& schema,
     FunctionProto& functionProto) {
   return BuildMeanVarianceNormalizationFunctionBody(ctx, schema, functionProto, 18);
+}
+
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset9(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto) {
+  return BuildOldMeanVarianceNormalizationFunctionBody(ctx, schema, functionProto, 9);
+}
+
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset13(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto) {
+  return BuildOldMeanVarianceNormalizationFunctionBody(ctx, schema, functionProto, 13);
+}
+
+bool BuildOldMeanVarianceNormalizationFunctionBody_opset18(
+    const FunctionBodyBuildContext& ctx,
+    const OpSchema& schema,
+    FunctionProto& functionProto) {
+  return BuildOldMeanVarianceNormalizationFunctionBody(ctx, schema, functionProto, 18);
 }
 
 std::vector<int64_t> getConvPoolStrides(InferenceContext& ctx, size_t n_input_dims) {
