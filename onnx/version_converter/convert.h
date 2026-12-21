@@ -103,9 +103,11 @@ class DefaultVersionConverter : public BaseVersionConverter {
       int64_t step) const {
     bool up = step == 1;
     const auto version_it = op_domain_map.find("");
+    // NOLINTBEGIN(readability-container-contains)
     return version_it != op_domain_map.end() &&
         ((version_it->second.find(curr_version) != version_it->second.end() && !up) ||
          (version_it->second.find(curr_version + step) != version_it->second.end() && up));
+    // NOLINTEND(readability-container-contains)
   }
 
   void debug(std::string_view str) const {
