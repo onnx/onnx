@@ -1675,9 +1675,9 @@ void DetectCycleDFS(
     }
     auto it = call_graph.find(func);
     if (it != call_graph.end()) {
-      stack.push_back({func, it->second.begin(), it->second.end()});
+      stack.push_back({.func = func, .cur = it->second.begin(), .end = it->second.end()});
     } else {
-      stack.push_back({func, {}, {}});
+      stack.push_back({.func = func, .cur = {}, .end = {}});
     }
   };
 
@@ -1867,7 +1867,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
     check_function_default_has_value(function, attr);
-    if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
+    if (!attributes.emplace(attr.name(), FunctionAttribute{.default_value = &attr}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }
   }
