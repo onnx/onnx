@@ -207,7 +207,7 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
 bool DataTypeUtils::IsValidDataTypeString(const std::string& type_str) {
   TypesWrapper& t = TypesWrapper::GetTypesWrapper();
   const auto& allowedSet = t.GetAllowedDataTypes();
-  return (allowedSet.find(type_str) != allowedSet.end());
+  return allowedSet.contains(type_str);
 }
 
 int32_t DataTypeUtils::FromDataTypeString(const std::string& type_str) {
