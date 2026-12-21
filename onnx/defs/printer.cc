@@ -815,6 +815,18 @@ void ProtoPrinter::print(const FunctionProto& fn) {
   printIdSet("(", ", ", ")", fn.input());
   output_ << " => ";
   printIdSet("(", ", ", ")", fn.output());
+  if (fn.value_info_size() > 0) {
+    // Types of inputs, outputs and intermediate values, in the same syntax
+    // the parser accepts after the outputs.
+    output_ << "\n<";
+    const char* sep = "";
+    for (const auto& vi : fn.value_info()) {
+      output_ << sep;
+      print(vi);
+      sep = ", ";
+    }
+    output_ << ">";
+  }
   output_ << "\n";
   print(fn.node());
 }
