@@ -64,6 +64,35 @@ class TestChecker:
 
         checker.check_node(node)
 
+    @pytest.mark.parametrize(
+        "attr_type",
+        [
+            onnx.AttributeProto.TENSOR,
+            onnx.AttributeProto.GRAPH,
+            onnx.AttributeProto.SPARSE_TENSOR,
+            onnx.AttributeProto.TYPE_PROTO,
+        ],
+    )
+    def test_check_node_message_attribute_requires_value(self, attr_type: int) -> None:
+        # A custom op has no schema to check for the missing value.
+        node = helper.make_node("Op", ["x"], ["y"], domain="custom")
+        node.attribute.add(name="value", type=attr_type)
+        ctx = checker.C.CheckerContext()
+        ctx.ir_version = 10
+        ctx.opset_imports = {"custom": 1}
+        with pytest.raises(checker.ValidationError, match="has no value"):
+            checker.check_node(node, ctx)
+
+    def test_missing_tensor_in_main_graph_is_not_a_function_reference(self) -> None:
+        node = helper.make_node("Constant", [], ["y"])
+        node.attribute.append(
+            helper.make_attribute_ref(
+                "value", onnx.AttributeProto.TENSOR, ref_attr_name="weight"
+            )
+        )
+        with pytest.raises(checker.ValidationError, match="has no value"):
+            checker.check_node(node)
+
     def test_check_node_input_marked_optional(self) -> None:
         # GivenTensorFill's input is marked optional, hence it is used in this test.
         node = helper.make_node("GivenTensorFill", [], ["Y"], name="test")
