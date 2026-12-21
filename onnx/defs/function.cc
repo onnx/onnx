@@ -4,6 +4,7 @@
 
 #include "onnx/defs/function.h"
 
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -58,18 +59,27 @@ void FunctionExpandHelper(
   // For undefined attributes of the function node
   // add default values obtained from the function schema.
   // get the domain version for function schema
-  int domain_version = -1;
+  bool has_domain_version = false;
+  int64_t domain_version = 0;
   for (const auto& opset_import : func.opset_import()) {
     if (opset_import.domain() == node.domain()) {
-      domain_version = static_cast<int>(opset_import.version());
+      has_domain_version = true;
+      domain_version = opset_import.version();
     }
   }
-  if (domain_version == -1) {
+  if (!has_domain_version) {
     ONNX_THROW("No opset import registered for domain '" + node.domain() + "' in function proto");
+  }
+  // Schemas are looked up by int version; reject versions that would wrap.
+  if (domain_version < 0 || domain_version > std::numeric_limits<int>::max()) {
+    ONNX_THROW(
+        "Opset import version " + std::to_string(domain_version) + " for domain '" + node.domain() +
+        "' in function proto is out of supported range");
   }
 
   const OpSchemaRegistry* schema_registry = OpSchemaRegistry::Instance();
-  const auto* const schema = schema_registry->GetSchema(node.op_type(), domain_version, node.domain());
+  const auto* const schema =
+      schema_registry->GetSchema(node.op_type(), static_cast<int>(domain_version), node.domain());
   if (schema == nullptr) {
     ONNX_THROW(
         "No schema registered for op '" + node.op_type() + "' in domain '" + node.domain() + "' at version " +
@@ -78,7 +88,7 @@ void FunctionExpandHelper(
   const auto& default_attrs = schema->attributes();
 
   for (const auto& [attr_name, attr] : default_attrs) {
-    if (!attr_map.count(attr_name)) {
+    if (!attr_map.contains(attr_name)) {
       attr_map[attr_name] = attr.default_value;
     }
   }
@@ -105,7 +115,7 @@ void FunctionExpandHelper(
     new_node->clear_attribute();
     for (const auto& attr : function_node.attribute()) {
       if (attr.has_ref_attr_name()) {
-        if (attr_map.count(attr.ref_attr_name())) {
+        if (attr_map.contains(attr.ref_attr_name())) {
           AttributeProto* new_attr = new_node->add_attribute();
           new_attr->CopyFrom(attr_map[attr.ref_attr_name()]);
           new_attr->set_name(attr.name());

@@ -56,6 +56,50 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         mode = "strict_downgrade" if strict_check else "downgrade"
         self._test_op_conversion(op, *args, **kwargs, mode=mode)
 
+    @pytest.mark.parametrize("ceil_mode", [None, 0])
+    def test_average_pool_10_to_9(self, ceil_mode) -> None:
+        attrs = {
+            "kernel_shape": [2, 2],
+            "strides": [2, 2],
+            **({} if ceil_mode is None else {"ceil_mode": ceil_mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("AveragePool", ["input"], ["output"], **attrs)],
+            "average_pool",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "ceil_mode"
+            for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_average_pool_10_to_9_rejects_ceil_mode(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            average_pool (float[1, 1, 4, 4] input) => (float[1, 1, 2, 2] output) {
+                output = AveragePool
+                    <kernel_shape = [2, 2], strides = [2, 2], ceil_mode = 1>
+                    (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="ceil_mode must have value 0"):
+            onnx.version_converter.convert_version(model, 9)
+
     def test_Pack(self) -> None:
         self._test_op_downgrade(
             "Pack",
@@ -347,6 +391,37 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                     output = Pad (data, pads)
                 }}
             """,
+        )
+
+    # Downgrades across a version whose only schema change widened the type
+    # constraint; the element type used here is allowed at both versions.
+    @pytest.mark.parametrize(
+        ("op", "to_opset"),
+        [("Add", 13), ("Sub", 13), ("Div", 13), ("Relu", 13), ("Erf", 12)],
+    )
+    def test_type_widening_downgrade(self, op: str, to_opset: int) -> None:
+        n_inputs = 1 if op in {"Relu", "Erf"} else 2
+        self._test_op_downgrade(op, to_opset, [[3, 4, 5]] * n_inputs, [[3, 4, 5]])
+
+    def test_CumSum(self) -> None:
+        self._test_op_downgrade(
+            "CumSum",
+            13,
+            [[3, 4, 5], []],
+            [[3, 4, 5]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+        )
+
+    def test_GlobalMaxPool(self) -> None:
+        self._test_op_downgrade("GlobalMaxPool", 21, [[1, 3, 4, 4]], [[1, 3, 1, 1]])
+
+    def test_NegativeLogLikelihoodLoss(self) -> None:
+        self._test_op_downgrade(
+            "NegativeLogLikelihoodLoss",
+            12,
+            [[2, 3, 4], [2, 4]],
+            [[]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
         )
 
     def test_dft20_no_axis(self) -> None:
@@ -855,6 +930,18 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
                 """,
         )
 
+    def test_Reshape(self) -> None:
+        self._test_op_downgrade(
+            "Reshape",
+            12,
+            [[3, 4, 5], [3]],
+            [[3, 10, 2]],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+            initializer=[
+                helper.make_tensor("b", onnx.TensorProto.INT64, [3], [3, 10, 2])
+            ],
+        )
+
     def test_depth_to_space(self) -> None:
         self._test_op_downgrade(
             "DepthToSpace",
@@ -863,6 +950,46 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             [[1, 2, 6, 6]],
             attrs={"blocksize": 2, "mode": "CRD"},
         )
+
+    @pytest.mark.parametrize("mode", [None, "DCR"])
+    def test_depth_to_space_11_to_10(self, mode) -> None:
+        attrs = {
+            "blocksize": 2,
+            **({} if mode is None else {"mode": mode}),
+        }
+        graph = helper.make_graph(
+            [helper.make_node("DepthToSpace", ["input"], ["output"], **attrs)],
+            "depth_to_space",
+            [
+                helper.make_tensor_value_info(
+                    "input", onnx.TensorProto.FLOAT, [1, 4, 2, 2]
+                )
+            ],
+            [
+                helper.make_tensor_value_info(
+                    "output", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                )
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 11)])
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert all(
+            attribute.name != "mode" for attribute in converted.graph.node[0].attribute
+        )
+
+    def test_depth_to_space_11_to_10_rejects_crd(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            depth_to_space (float[1, 4, 2, 2] input) => (float[1, 1, 4, 4] output) {
+                output = DepthToSpace <blocksize = 2, mode = "CRD"> (input)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="mode must have value DCR"):
+            onnx.version_converter.convert_version(model, 10)
 
     def test_space_to_depth_dcr(self) -> None:
         self._test_op_downgrade(
@@ -886,3 +1013,423 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         onnx.checker.check_model(model)
         with pytest.raises(RuntimeError, match="mode must have value DCR"):
             onnx.version_converter.convert_version(model, 27)
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            'mode = "nearest", coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"',
+            'mode = "linear", coordinate_transformation_mode = "asymmetric"',
+        ],
+    )
+    def test_resize_11_to_10(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        resize = converted.graph.node[-1]
+        assert len(resize.input) == 2
+        assert [attribute.name for attribute in resize.attribute] == ["mode"]
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [
+            (
+                'mode = "cubic", coordinate_transformation_mode = "asymmetric"',
+                "nearest and linear",
+            ),
+            ('mode = "linear"', "asymmetric"),
+            (
+                'mode = "nearest", coordinate_transformation_mode = "asymmetric"',
+                "floor",
+            ),
+        ],
+    )
+    def test_resize_11_to_10_unsupported_attributes_fail(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {{
+                roi = Constant <value = float[8] {{0, 0, 0, 0, 1, 1, 1, 1}}> ()
+                scales = Constant <value = float[4] {{1, 1, 2, 2}}> ()
+                y = Resize <{attrs}> (x, roi, scales)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_sizes_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            resize (float[1, 1, 2, 2] x) => (float[1, 1, 4, 4] y) {
+                roi = Constant <value = float[8] {0, 0, 0, 0, 1, 1, 1, 1}> ()
+                scales = Constant <value = float[0] {}> ()
+                sizes = Constant <value = int64[4] {1, 1, 4, 4}> ()
+                y = Resize <coordinate_transformation_mode = "asymmetric", nearest_mode = "floor"> (x, roi, scales, sizes)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="sizes"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_resize_11_to_10_keeps_custom_domain_roi_producer(self) -> None:
+        roi = helper.make_node(
+            "Constant",
+            [],
+            ["roi", "extra"],
+            domain="custom",
+            value=onnx.numpy_helper.from_array(np.zeros(8, dtype=np.float32)),
+        )
+        scales = helper.make_node(
+            "Constant",
+            [],
+            ["scales"],
+            value=helper.make_tensor(
+                "scales", onnx.TensorProto.FLOAT, [4], [1, 1, 2, 2]
+            ),
+        )
+        resize = helper.make_node(
+            "Resize",
+            ["x", "roi", "scales"],
+            ["y"],
+            coordinate_transformation_mode="asymmetric",
+            nearest_mode="floor",
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [roi, scales, resize],
+                "resize",
+                [
+                    helper.make_tensor_value_info(
+                        "x", onnx.TensorProto.FLOAT, [1, 1, 2, 2]
+                    )
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "y", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                    ),
+                    helper.make_tensor_value_info(
+                        "extra", onnx.TensorProto.FLOAT, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 11),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        assert [(node.op_type, node.domain) for node in converted.graph.node] == [
+            ("Constant", "custom"),
+            ("Constant", ""),
+            ("Resize", ""),
+        ]
+
+    def test_topk_10_to_9(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            topk (float[2, 3] x) => (float[2, 2] values, int64[2, 2] indices) {
+                k = Constant <value = int64[1] {2}> ()
+                values, indices = TopK (x, k)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["TopK"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.array([[3, 1, 2], [0, 5, 4]], dtype=np.float32)
+        for got, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(got, expected)
+
+    def test_topk_10_to_9_dynamic_k_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            topk (float[2, 3] x, int64[1] k) => (float[2, N] values, int64[2, N] indices) {
+                values, indices = TopK (x, k)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_topk_10_to_9_custom_domain_constant_fails(self) -> None:
+        k = helper.make_node(
+            "Constant",
+            [],
+            ["k"],
+            domain="custom",
+            value=helper.make_tensor("k", onnx.TensorProto.INT64, [1], [2]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [k, helper.make_node("TopK", ["x", "k"], ["values", "indices"])],
+                "topk",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+                [
+                    helper.make_tensor_value_info(
+                        "values", onnx.TensorProto.FLOAT, None
+                    ),
+                    helper.make_tensor_value_info(
+                        "indices", onnx.TensorProto.INT64, None
+                    ),
+                ],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_non_max_suppression_11_to_10(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            nms (float[1, 3, 4] boxes, float[1, 1, 3] scores) => (int64[N, 3] selected) {
+                max_boxes = Constant <value = int64[1] {2}> ()
+                selected = NonMaxSuppression (boxes, scores, max_boxes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize("extra", [[], ["axes"], ["axes", "steps"]])
+    def test_slice_10_to_9(self, extra) -> None:
+        constants = {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1], "steps": [1, 1]}
+        names = ["starts", "ends", *extra]
+        nodes = [
+            helper.make_node(
+                "Constant",
+                [],
+                [name],
+                value=helper.make_tensor(
+                    name, onnx.TensorProto.INT64, [2], constants[name]
+                ),
+            )
+            for name in names
+        ]
+        nodes.append(helper.make_node("Slice", ["x", *names], ["y"]))
+        graph = helper.make_graph(
+            nodes,
+            "slice",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Slice"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_slice_10_to_9_steps_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x) => (float[1, 2] y) {
+                starts = Constant <value = int64[2] {1, 0}> ()
+                ends = Constant <value = int64[2] {3, 4}> ()
+                axes = Constant <value = int64[2] {0, 1}> ()
+                steps = Constant <value = int64[2] {2, 2}> ()
+                y = Slice (x, starts, ends, axes, steps)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="every step must be 1"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_dynamic_starts_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x, int64[2] starts) => (float[M, N] y) {
+                ends = Constant <value = int64[2] {3, 3}> ()
+                y = Slice (x, starts, ends)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_negative_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[2, 3] x) => (float[2, 2] y) {
+                starts = Constant <value = int64[1] {1}> ()
+                ends = Constant <value = int64[1] {3}> ()
+                axes = Constant <value = int64[1] {-1}> ()
+                y = Slice (x, starts, ends, axes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        axes = next(a for a in converted.graph.node[0].attribute if a.name == "axes")
+        assert list(axes.ints) == [1]
+
+    def test_slice_10_to_9_custom_domain_constant_fails(self) -> None:
+        starts = helper.make_node(
+            "Constant",
+            [],
+            ["starts"],
+            domain="custom",
+            value=helper.make_tensor("starts", onnx.TensorProto.INT64, [1], [1]),
+        )
+        ends = helper.make_node(
+            "Constant",
+            [],
+            ["ends"],
+            value=helper.make_tensor("ends", onnx.TensorProto.INT64, [1], [3]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    starts,
+                    ends,
+                    helper.make_node("Slice", ["x", "starts", "ends"], ["y"]),
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_unloaded_external_steps_fails(self, tmp_path) -> None:
+        initializers = [
+            onnx.numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+            for name, values in (
+                ("starts", [0]),
+                ("ends", [4]),
+                ("axes", [0]),
+                ("steps", [2]),
+            )
+        ]
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Slice", ["x", "starts", "ends", "axes", "steps"], ["y"]
+                    )
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2])],
+                initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 9)
+
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    def test_slice_10_to_9_initializers(self, shared) -> None:
+        values = {"starts": [1, 1], "ends": [3, 3], "axes": [0, -1], "steps": [1, 1]}
+        initializers = [
+            helper.make_tensor(name, onnx.TensorProto.INT64, [2], value)
+            for name, value in values.items()
+        ]
+        nodes = [helper.make_node("Slice", ["x", *values], ["y"])]
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])]
+        # Another node or a graph output keeps starts and axes alive.
+        kept = {"starts", "axes"} if shared else set()
+        for name in sorted(kept):
+            output = name
+            if shared == "node":
+                output = f"{name}_copy"
+                nodes.append(helper.make_node("Identity", [name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, onnx.TensorProto.INT64, [2])
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        slice_node = next(n for n in converted.graph.node if n.op_type == "Slice")
+        assert list(slice_node.input) == ["x"]
+        assert {
+            a.name: helper.get_attribute_value(a) for a in slice_node.attribute
+        } == {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1]}
+        assert {t.name for t in converted.graph.initializer} == kept
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)
+
+    @pytest.mark.parametrize("attrs", ["", ", ceil_mode = 0", ", dilations = [1, 1]"])
+    def test_max_pool_10_to_9(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 4, 4] x) => (float[1, 1, 2, 2] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2]{attrs}> (x)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {attribute.name for attribute in converted.graph.node[0].attribute} == {
+            "kernel_shape",
+            "strides",
+        }
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [("ceil_mode = 1", "ceil_mode"), ("dilations = [2, 2]", "dilation")],
+    )
+    def test_max_pool_10_to_9_unsupported_fails(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 5, 5] x) => (float[1, 1, N, M] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2], {attrs}> (x)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 9)
