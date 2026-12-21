@@ -11,6 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 | Workflow | When it runs | What it does |
 |---|---|---|
 | [CI](/.github/workflows/main.yml) | Every PR, merge_group, push to main, daily (midnight UTC) | C++ and Python tests across Linux, Windows, macOS; Python 3.11–3.14 (including free-threading variants); doc generation; proto generation; node test generation; reports Python coverage and a separate GCC C++ coverage report to Codecov |
+| [CI / Compare ReferenceEvaluator with ONNX Runtime](/.github/workflows/main.yml) | Every PR, merge_group, push to main, daily, manual | Runs the Python reference evaluator tests against the ONNX Runtime CPU wheel on Ubuntu. Reports the number of completed `ai.onnx.ml` comparisons and fails if none run. |
 | [Windows\_No\_Exception\_CI](/.github/workflows/win_no_exception_ci.yml) | Push and PR to main and rel-\* | C++ tests compiled without exceptions; selective schema loading |
 | [Lint / Enforce style](/.github/workflows/lint.yml) | Every PR | Required — runs lintrunner (ruff, mypy, clang-format, etc.) and verifies auto-generated files are up to date |
 | [Lint / Python type coverage](/.github/workflows/lint.yml) | Every PR | Non-blocking — compares public API annotations on the base and head commits with Pyrefly. The job summary shows overall and strict coverage (excluding types containing `Any`), with separate counts for backend tests. |

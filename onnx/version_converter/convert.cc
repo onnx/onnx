@@ -45,13 +45,16 @@ struct CapturedTensorScope {
 // the outer value's metadata even after model-level shape inference.
 void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const CapturedTensorScope* outer_scope) {
   assertNonNull(graph);
-  CapturedTensorScope scope{outer_scope, {}};
+  CapturedTensorScope scope{.parent = outer_scope, .values = {}};
   for (const auto& initializer : graph->initializers()) {
     scope.values[initializer.name()] = {
-        initializer.elem_type(), true, {initializer.sizes().begin(), initializer.sizes().end()}};
+        .elem_type = initializer.elem_type(),
+        .has_sizes = true,
+        .sizes = {initializer.sizes().begin(), initializer.sizes().end()}};
   }
   for (auto* input : graph->inputs()) {
-    scope.values[input->uniqueName()] = {input->elemType(), input->has_sizes(), input->sizes()};
+    scope.values[input->uniqueName()] = {
+        .elem_type = input->elemType(), .has_sizes = input->has_sizes(), .sizes = input->sizes()};
   }
   for (auto* node : graph->nodes()) {
     for (auto* output : node->outputs()) {
@@ -66,7 +69,8 @@ void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const Cap
           }
         }
       }
-      scope.values[output->uniqueName()] = {output->elemType(), output->has_sizes(), output->sizes()};
+      scope.values[output->uniqueName()] = {
+          .elem_type = output->elemType(), .has_sizes = output->has_sizes(), .sizes = output->sizes()};
     }
   }
   for (auto* node : graph->nodes()) {
