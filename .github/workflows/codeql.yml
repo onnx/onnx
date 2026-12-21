@@ -85,3 +85,21 @@ jobs:
       uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
         category: "/language:${{matrix.language}}"
+        upload: failure-only
+        output: sarif-results
+
+    # paths-ignore does not filter traced C/C++ builds, so third-party code that
+    # CMake FetchContent downloads into .setuptools-cmake-build/_deps (googletest,
+    # protobuf, ...) is still analyzed. Drop those results before uploading.
+    - name: Filter out results from vendored dependencies
+      uses: advanced-security/filter-sarif@2da736ff05ef065cb2894ac6892e47b5eac2c3c0 # v1.1
+      with:
+        patterns: "-.setuptools-cmake-build/**"
+        input: sarif-results/${{ matrix.language }}.sarif
+        output: sarif-results/${{ matrix.language }}.sarif
+
+    - name: Upload CodeQL results
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: sarif-results/${{ matrix.language }}.sarif
+        category: "/language:${{matrix.language}}"
