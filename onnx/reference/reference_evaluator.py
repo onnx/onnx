@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from collections.abc import Sequence  # noqa: TC003 - keep run() annotations resolvable at runtime
 from io import BytesIO
 from typing import Any
 
@@ -46,7 +47,8 @@ class ReferenceEvaluator:
             :class:`OpRun <onnx.reference.op_run.OpRun>`, every class
             must define the static attribute `domain`, there may be
             multiple implementations for the same operator, the first
-            one in the list is used.
+            one in the list is used. Overrides also apply recursively
+            inside schema-defined functions.
         check_shape_annotations: if True, every input and computed value is
             checked, as it becomes available, against its declared static
             shape annotation (see `docs/ShapeAnnotationSemantics.md
@@ -216,13 +218,15 @@ class ReferenceEvaluator:
             self.container_ = None
 
         if isinstance(proto, str):
-            with open(proto, "rb") as f:
-                proto = onnx.load(f)
+            with open(proto, "rb") as model_file:
+                proto = onnx.load(model_file)
         elif isinstance(proto, bytes):
             proto = onnx.load(BytesIO(proto))
         self.proto_ = proto
         self.functions_: dict[tuple[str, str], ReferenceEvaluator] = {}
         self.attributes_: list[str] = []
+        self.onnx_graph_: GraphProto | None
+        self.all_types_: dict[str, TypeProto] | None
         if isinstance(proto, ModelProto):
             self.onnx_graph_ = proto.graph
             self.opsets_ = {d.domain: d.version for d in proto.opset_import}
@@ -342,32 +346,32 @@ class ReferenceEvaluator:
             print(pattern % tuple(new_args))  # noqa: T201
 
     @property
-    def input_names(self):
+    def input_names(self) -> list[str]:
         """Returns the input names."""
         return self.input_names_
 
     @property
-    def input_types(self):
+    def input_types(self) -> list[TypeProto] | None:
         """Returns the input types if any specified."""
         return self.input_types_
 
     @property
-    def output_names(self):
+    def output_names(self) -> list[str]:
         """Returns the output names."""
         return self.output_names_
 
     @property
-    def output_types(self):
+    def output_types(self) -> list[TypeProto] | None:
         """Returns the output types."""
         return self.output_types_
 
     @property
-    def opsets(self):
+    def opsets(self) -> dict[str, int]:
         """Returns the opsets."""
         return self.opsets_
 
     @property
-    def has_linked_attribute(self):
+    def has_linked_attribute(self) -> bool:
         """Checks if the graph has a linked attribute (= an attribute whose value is defined
         by a function attribute.
         """
@@ -432,10 +436,14 @@ class ReferenceEvaluator:
         for node in self.nodes_:
             try:
                 cl = self._load_impl(node)
-            except op_run.RuntimeContextError as e:
-                # A node has a context dependent implementation.
-                # Shape inference must be run to get the input types.
-                if self.all_types_:
+            except op_run.RuntimeContextError:
+                # Resolve context-dependent functions now if input types are known,
+                # or defer construction until their inputs are available at runtime.
+                if any(att.ref_attr_name for att in node.attribute):
+
+                    def cl(*args, parent=self):
+                        return op_run.OpFunctionContextDependant(*args, parent=parent)
+                elif self.all_types_:
                     it = [self.get_result_types(i, exc=False) for i in node.input]
                     if None in it:
                         # One input does not exist. It must be done while executing the graph.
@@ -446,11 +454,10 @@ class ReferenceEvaluator:
                     else:
                         cl = self._load_impl(node, it)
                 else:
-                    raise op_run.RuntimeContextError(
-                        f"No implementation was found for node type {node.op_type!r} from domain {node.domain!r}. "
-                        f"If this node has a context dependent implementation, you should run function infer_shapes "
-                        f"before calling ReferenceEvaluator."
-                    ) from e
+
+                    def cl(*args, parent=self):
+                        return op_run.OpFunctionContextDependant(*args, parent=parent)
+
             try:
                 inst = cl(node, run_params)
             except TypeError as e:
@@ -461,7 +468,7 @@ class ReferenceEvaluator:
             self.rt_nodes_.append(inst)
 
     def _load_impl(  # noqa: PLR0911
-        self, node: NodeProto, input_types: TypeProto | None = None
+        self, node: NodeProto, input_types: list[TypeProto] | None = None
     ) -> Any:
         """Loads the implementation for a specified runtime."""
         if node.domain not in self.opsets:
@@ -485,13 +492,16 @@ class ReferenceEvaluator:
         if node.domain == "":
             from onnx.reference.ops import load_op  # noqa: PLC0415
 
+            def evaluator_cls(proto: FunctionProto) -> ReferenceEvaluator:
+                return self.__class__(proto, new_ops=list(self.new_ops_.values()))
+
             try:
                 return load_op(
                     node.domain,
                     node.op_type,
                     version,
                     expand=expand,
-                    evaluator_cls=self.__class__,
+                    evaluator_cls=evaluator_cls,
                 )
             except op_run.RuntimeContextError:
                 if input_types is None:
@@ -503,7 +513,7 @@ class ReferenceEvaluator:
                     node=node,
                     input_types=input_types,
                     expand=expand,
-                    evaluator_cls=self.__class__,
+                    evaluator_cls=evaluator_cls,
                 )
 
         if expand:
@@ -559,7 +569,7 @@ class ReferenceEvaluator:
 
     def run(
         self,
-        output_names,
+        output_names: Sequence[str] | None,
         feed_inputs: dict[str, Any],
         attributes: dict[str, Any] | None = None,
         intermediate: bool = False,
@@ -608,6 +618,7 @@ class ReferenceEvaluator:
         # executing this same top-level run) reuse the bindings passed
         # via `_bindings` instead, so that a symbolic dimension shared
         # across scopes is checked consistently.
+        bindings: SymbolBindings | None
         if _bindings is not None:
             bindings = _bindings
         else:
@@ -663,6 +674,10 @@ class ReferenceEvaluator:
             else:
                 outputs = node.run(*inputs, **linked_attributes)
             for name, value in zip(node.output, outputs, strict=False):
+                if name == "":
+                    # An omitted output: keep results[""] as None, which is what
+                    # nodes with an omitted optional input read.
+                    continue
                 self._log(2, " + %s: %s", name, value)  # type: ignore[arg-type]
                 results[name] = value
                 if bindings is not None and self.all_types_:
