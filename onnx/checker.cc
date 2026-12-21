@@ -751,8 +751,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::FLOAT4E2M1:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 8 4-bit elements.
-          const int64_t expected_int32s = (nelem / 8) + (nelem % 8 != 0);
+          // Each int32_data entry stores one byte = two 4-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 2) + (nelem % 2 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -769,8 +769,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::INT2:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 16 2-bit elements.
-          const int64_t expected_int32s = (nelem / 16) + (nelem % 16 != 0);
+          // Each int32_data entry stores one byte = four 2-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 4) + (nelem % 4 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -1675,9 +1675,9 @@ void DetectCycleDFS(
     }
     auto it = call_graph.find(func);
     if (it != call_graph.end()) {
-      stack.push_back({func, it->second.begin(), it->second.end()});
+      stack.push_back({.func = func, .cur = it->second.begin(), .end = it->second.end()});
     } else {
-      stack.push_back({func, {}, {}});
+      stack.push_back({.func = func, .cur = {}, .end = {}});
     }
   };
 
@@ -1867,7 +1867,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
     check_function_default_has_value(function, attr);
-    if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
+    if (!attributes.emplace(attr.name(), FunctionAttribute{.default_value = &attr}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }
   }
