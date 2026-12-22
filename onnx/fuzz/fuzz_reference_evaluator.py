@@ -19,9 +19,8 @@ inference. A fuzzer-controlled toggle byte at the tail selects the input path:
 The reference evaluator is not hardened against invalid operands: it raises
 ordinary Python exceptions such as ValueError, TypeError or IndexError for
 inputs an operator does not accept. Those are expected and are ignored, so a
-report means an exception escaped a layer that should have converted it, or a
-hang, out-of-memory condition or interpreter-level fault. Tensor sizes are kept
-small to bound the cost of each run.
+report means a hang, an out-of-memory condition or an interpreter-level fault.
+Tensor sizes are kept small to bound the cost of each run.
 """
 
 from __future__ import annotations
@@ -168,7 +167,8 @@ def _make_attribute(fdp, name, attr_type, first=None) -> Any:
         )
     else:
         return None
-    return helper.make_attribute(name, value)
+    # The type of an empty list cannot be inferred from its value.
+    return helper.make_attribute(name, value, attr_type=int(attr_type))
 
 
 def _build_node_model(fdp):
