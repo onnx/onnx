@@ -212,11 +212,6 @@ function(add_onnx_compile_options target)
       endif()
     endif()
   endforeach()
-  # Prevent "undefined symbol: _ZNSt10filesystem7__cxx114path14_M_split_cmptsEv"
-  # (std::filesystem::__cxx11::path::_M_split_cmpts()) on gcc 8
-  if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
-    target_link_libraries(${target} PRIVATE "-lstdc++fs")
-  endif()
 
   if(ONNX_USE_ASAN)
     if(TARGET Sanitizer::address)

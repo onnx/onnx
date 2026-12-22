@@ -3882,6 +3882,21 @@ class TestReferenceEvaluator:
         got1 = ref1.run(None, feeds)
         assert_allclose(got1[0], expected)
 
+    @pytest.mark.parametrize("inputs", [["x"], ["x", "", ""]])
+    def test_dft_default_axis(self, inputs):
+        x = np.arange(24, dtype=np.float32).reshape(2, 3, 4, 1)
+        graph = make_graph(
+            [make_node("DFT", inputs, ["y"])],
+            "dft",
+            [make_tensor_value_info("x", TensorProto.FLOAT, x.shape)],
+            [make_tensor_value_info("y", TensorProto.FLOAT, (2, 3, 4, 2))],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 20)])
+        check_model(model, full_check=True)
+        (actual,) = ReferenceEvaluator(model).run(None, {"x": x})
+        expected = np.fft.fft(x[..., 0], axis=-1)
+        assert_allclose(actual, np.stack((expected.real, expected.imag), axis=-1))
+
     def test_stft(self):
         signal = make_tensor_value_info("signal", TensorProto.FLOAT, [None, None, None])
         frame_step = make_tensor_value_info("frame_step", TensorProto.INT64, [None])
