@@ -697,6 +697,40 @@ agraph (float[1, 196608] m) => (float[?, ?, ?] z)
   RunReshapeShapeInfTest(modelStr, expectedShape);
 }
 
+TEST(ShapeInferenceTest, ReshapeTestWithShapeAsExternalInitializer) {
+  const char* modelStr = R"ONNX(
+<ir_version: 8, opset_import: [ "" : 15]>
+agraph (float[1, 196608] m) => (z)
+<int64[3] shape = ["location": "missing.bin"]>
+{
+    z = Reshape(m, shape)
+}
+)ONNX";
+  ModelProto model;
+  OnnxParser parser(modelStr);
+  const auto status = parser.Parse(model);
+  ASSERT_TRUE(status.IsOK()) << status.ErrorMessage();
+
+  for (const bool data_prop : {false, true}) {
+    // The value cannot be read, which is an error by default.
+    ModelProto rejected = model;
+    const ShapeInferenceOptions default_options{true, 1, data_prop};
+    EXPECT_THROW(shape_inference::InferShapes(rejected, OpSchemaRegistry::Instance(), default_options), InferenceError);
+
+    // Without the value, the rank is still known from the shape of the initializer.
+    ModelProto inferred = model;
+    const ShapeInferenceOptions options{true, 1, data_prop, /*ignore_external_data_val=*/true};
+    shape_inference::InferShapes(inferred, OpSchemaRegistry::Instance(), options);
+    const auto& type = inferred.graph().output(0).type().tensor_type();
+    EXPECT_EQ(type.elem_type(), TensorProto_DataType_FLOAT);
+    ASSERT_TRUE(type.has_shape());
+    ASSERT_EQ(type.shape().dim_size(), 3);
+    for (const auto& dim : type.shape().dim()) {
+      EXPECT_FALSE(dim.has_dim_value());
+    }
+  }
+}
+
 TEST(ShapeInferenceTest, CheckShapesAndTypesTest) {
 #ifndef ONNX_NO_EXCEPTIONS
   // Tensor element types mismatch should cause an exception.

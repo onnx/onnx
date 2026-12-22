@@ -2292,7 +2292,7 @@ void check_model(
   check_model(model, ctx);
 
   if (full_check) {
-    ShapeInferenceOptions options{true, 1, false};
+    ShapeInferenceOptions options{true, 1, false, !check_external_data_files};
     ONNX_NAMESPACE::shape_inference::InferShapes(model, ctx.get_schema_registry(), options);
   }
 }
@@ -2309,7 +2309,7 @@ void check_model(
   ctx.set_check_external_data_files(check_external_data_files);
   check_model(model, ctx);
   if (full_check) {
-    ShapeInferenceOptions options{true, 1, false};
+    ShapeInferenceOptions options{true, 1, false, !check_external_data_files};
     // Do not update the model in place by the check from shape inference
     // because checker should not modify the original model
     ModelProto copy = model;

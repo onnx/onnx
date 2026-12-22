@@ -1029,6 +1029,19 @@ class TestCheckExternalDataWithoutFiles:
             model_file.write(helper.make_model(graph).SerializeToString())
         return model_filename
 
+    @staticmethod
+    def parse_model(text: str) -> ModelProto:
+        return parser.parse_model(
+            f'<ir_version: 10, opset_import: ["" : 18, "local" : 1]> {text}'
+        )
+
+    def save_model(self, model: ModelProto) -> str:
+        """Saves a model as is, without the external data it refers to."""
+        model_filename = os.path.join(self.temp_dir, "model.onnx")
+        with open(model_filename, "wb") as model_file:
+            model_file.write(model.SerializeToString())
+        return model_filename
+
     @pytest.mark.parametrize(
         "external_data",
         [
@@ -1324,6 +1337,97 @@ class TestCheckExternalDataWithoutFiles:
         )
         model = onnx.load(model_filename, load_external_data=False)
         checker.check_model(model, check_external_data_files=check_files)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            """
+            agraph (float[4, 6] x) => (float[a, b] y)
+            <int64[2] repeats = ["location": "data.bin"]>
+            { y = Tile (x, repeats) }
+            """,
+            """
+            agraph (float[4, 6] x) => (float[a, b] y) {
+                repeats = Constant <value = int64[2] value = ["location": "data.bin"]> ()
+                y = Tile (x, repeats)
+            }
+            """,
+            """
+            agraph (float[4, 6] x, bool cond) => (float[a, b] y) {
+                y = If (cond) <
+                    then_branch = then_graph () => (float[c, d] then_y)
+                    <int64[2] repeats = ["location": "data.bin"]>
+                    { then_y = Tile (x, repeats) },
+                    else_branch = else_graph () => (float[4, 6] else_y)
+                    { else_y = Identity (x) }
+                >
+            }
+            """,
+            """
+            agraph (float[4, 6] x) => (float[a, b] y)
+            <int64[2] repeats = ["location": "data.bin"]>
+            { y = local.tile (x, repeats) }
+            <domain: "local", opset_import: ["" : 18]>
+            tile (x, repeats) => (y) { y = Tile (x, repeats) }
+            """,
+            """
+            agraph (float[4, 6] x) => (float[a, b] y) { y = local.tile (x) }
+            <domain: "local", opset_import: ["" : 18]>
+            tile (x) => (y) {
+                repeats = Constant <value = int64[2] value = ["location": "data.bin"]> ()
+                y = Tile (x, repeats)
+            }
+            """,
+        ],
+        ids=["initializer", "constant", "subgraph", "function_input", "function_body"],
+    )
+    def test_full_check_treats_external_value_as_unknown(self, text: str) -> None:
+        model_filename = self.save_model(self.parse_model(text))
+        checker.check_model(
+            model_filename, full_check=True, check_external_data_files=False
+        )
+
+    def test_full_check_treats_in_memory_sentinel_value_as_unknown(self) -> None:
+        model = self.parse_model("""
+            agraph (float[4, 6] x) => (float[a, b] y)
+            <int64[2] repeats = ["location": "#data.bin"]>
+            { y = Tile (x, repeats) }
+        """)
+        checker.check_model(model, full_check=True, check_external_data_files=False)
+
+    @pytest.mark.parametrize(
+        ("repeats", "output", "match"),
+        [
+            ("int64[2]", "float[a, b, c]", "differ in rank"),
+            ("float[2]", "float[a, b]", "unsupported type"),
+        ],
+        ids=["output_rank", "repeats_type"],
+    )
+    def test_full_check_without_external_value_finds_errors(
+        self, repeats: str, output: str, match: str
+    ) -> None:
+        model = self.parse_model(f"""
+            agraph (float[4, 6] x) => ({output} y)
+            <{repeats} repeats = ["location": "data.bin"]>
+            {{ y = Tile (x, repeats) }}
+        """)
+        with pytest.raises(shape_inference.InferenceError, match=match):
+            checker.check_model(
+                self.save_model(model), full_check=True, check_external_data_files=False
+            )
+
+    def test_full_check_with_files_needs_external_value(self) -> None:
+        model = self.parse_model("""
+            agraph (float[4, 6] x) => (float[a, b] y)
+            <int64[2] repeats = ["location": "data.bin"]>
+            { y = Tile (x, repeats) }
+        """)
+        with open(os.path.join(self.temp_dir, "data.bin"), "wb") as data_file:
+            data_file.write(np.array([1, 2], dtype=np.int64).tobytes())
+        with pytest.raises(
+            shape_inference.InferenceError, match="Cannot parse data from external"
+        ):
+            checker.check_model(self.save_model(model), full_check=True)
 
 
 class TestCheckExternalSparseIndicesWithoutFiles:
