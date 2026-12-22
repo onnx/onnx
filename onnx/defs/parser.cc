@@ -21,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/common.h"
@@ -962,8 +963,20 @@ Common::Status OnnxParser::Parse(AttributeProto& attr, std::string& name) {
             attr.add_strings(nextval.s());
             attr.set_type(AttributeProto_AttributeType_STRINGS);
             break;
-          default:
+          case AttributeProto_AttributeType_TENSOR:
+            attr.set_type(AttributeProto_AttributeType_TENSORS);
+            *attr.add_tensors() = std::move(*nextval.mutable_t());
             break;
+          case AttributeProto_AttributeType_GRAPH:
+            attr.set_type(AttributeProto_AttributeType_GRAPHS);
+            *attr.add_graphs() = std::move(*nextval.mutable_g());
+            break;
+          case AttributeProto_AttributeType_TYPE_PROTO:
+            attr.set_type(AttributeProto_AttributeType_TYPE_PROTOS);
+            *attr.add_type_protos() = std::move(*nextval.mutable_tp());
+            break;
+          default:
+            return ParseError("Unsupported value in list attribute.");
         }
       } while (Matches(','));
     } else {

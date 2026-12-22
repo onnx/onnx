@@ -30,6 +30,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  reference-onnxruntime:
+    name: Compare ReferenceEvaluator with ONNX Runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install ONNX and ONNX Runtime
+        run: python -m pip install -e ".[reference]" -r requirements-release_test.txt onnxruntime==1.32.0
+      - name: Run reference evaluator comparisons
+        env:
+          # Keep these limits in sync with the ONNX Runtime wheel above.
+          ORT_MAX_IR_SUPPORTED_VERSION: '14'
+          ORT_MAX_ONNX_OPSET_SUPPORTED_VERSION: '28'
+          ORT_MAX_ML_OPSET_SUPPORTED_VERSION: '5'
+          ORT_ML_COMPARISON_LOG: ${{ runner.temp }}/ort-ml-comparisons.txt
+        run: |
+          python -m pytest -rs tests/python/reference_evaluator{,_ml}_test.py
+          if [[ ! -s "$ORT_ML_COMPARISON_LOG" ]]; then
+            echo "::error::No ai.onnx.ml comparisons ran. Check the ONNX Runtime version and supported IR and opsets."
+            exit 1
+          fi
+          echo "Completed $(wc -l < "$ORT_ML_COMPARISON_LOG") ai.onnx.ml comparisons with ONNX Runtime." >> "$GITHUB_STEP_SUMMARY"
+
   test:
     name: Test ${{ matrix.os }}, ${{ matrix.python_version }}, ${{ matrix.protobuf_type }}, debug=${{ matrix.debug_build }}, unity_build=${{ matrix.unity_build }}, onnx_ml=${{ matrix.onnx_ml }}, autogen=${{ matrix.autogenerate_files }}${{ matrix.job_name_suffix }}
     strategy:
