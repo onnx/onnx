@@ -599,12 +599,13 @@ TEST(GraphInferencerImplTest, EmptyInputTypeProtoLeavesSubgraphInputUntyped) {
   GraphProto graph;
   graph.add_input()->set_name("in");
   auto* node = graph.add_node();
-  node->set_op_type("Identity");
+  node->set_domain("test.custom");
+  node->set_op_type("UnknownOp");
   node->add_input("in");
   node->add_output("out");
   graph.add_output()->set_name("out");
 
-  std::unordered_map<std::string, int> opset_imports{{ONNX_DOMAIN, 25}};
+  std::unordered_map<std::string, int> opset_imports{{ONNX_DOMAIN, 25}, {"test.custom", 1}};
   shape_inference::GraphInferenceContext::OuterScopeValueTypesMap outer_scope;
   shape_inference::GraphInferenceContext graph_context(outer_scope, opset_imports);
   shape_inference::GraphInferencerImpl graph_inferencer(graph, graph_context);
