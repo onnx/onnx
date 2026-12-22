@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops._scatter import scatter_mean
+from onnx.reference.ops._scatter import scatter_accumulator, scatter_mean
 
 
 def scatter_elements(data, indices, updates, axis=0, reduction=None):
@@ -57,13 +57,13 @@ def scatter_elements(data, indices, updates, axis=0, reduction=None):
     if axis < 0:
         axis = data.ndim + axis
 
-    scattered = np.copy(data)
+    scattered = scatter_accumulator(data, reduction)
     for update_index in np.ndindex(indices.shape):
         output_index = list(update_index)
         output_index[axis] = indices[update_index]
         output_index = tuple(output_index)
         scattered[output_index] = f(scattered[output_index], updates[update_index])
-    return scattered
+    return scattered.astype(data.dtype, copy=False)
 
 
 class ScatterElements(OpRun):
