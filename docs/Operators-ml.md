@@ -342,6 +342,100 @@ This version of the operator has been available since version 1 of the 'ai.onnx.
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>1d_inputs</summary>
+
+```python
+node = make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[2, 3],
+)
+x0 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+x1 = np.array([4.0, 5.0], dtype=np.float32)
+# 1-D inputs are treated as shape [1, C] and concatenated along axis 1.
+y = np.concatenate(
+    [x0.reshape(1, -1)[:, :2], np.pad(x1.reshape(1, -1), ((0, 0), (0, 1)))],
+    axis=1,
+).astype(np.float32)
+expect(
+    node,
+    inputs=[x0, x1],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer_1d",
+)
+```
+
+</details>
+
+
+<details>
+<summary>feature_vectorizer</summary>
+
+```python
+node = make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1", "X2"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[2, 2, 3],
+)
+x0 = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+x1 = np.array([[7.0, 8.0], [9.0, 10.0]], dtype=np.float32)
+x2 = np.array([[11.0, 12.0], [13.0, 14.0]], dtype=np.float32)
+# Truncate x0 to 2 features, keep x1 at 2, and zero-pad x2 to 3.
+y = np.concatenate(
+    [
+        x0[:, :2],
+        x1,
+        np.pad(x2, ((0, 0), (0, 1))),
+    ],
+    axis=1,
+).astype(np.float32)
+expect(
+    node,
+    inputs=[x0, x1, x2],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer",
+)
+```
+
+</details>
+
+
+<details>
+<summary>int64</summary>
+
+```python
+node = make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[2, 2],
+)
+x0 = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.int64)
+x1 = np.array([[7], [8]], dtype=np.int64)
+# Outputs are always float32 even when inputs have an integer type.
+y = np.concatenate(
+    [x0[:, :2], np.pad(x1, ((0, 0), (0, 1)))],
+    axis=1,
+).astype(np.float32)
+expect(
+    node,
+    inputs=[x0, x1],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer_int64",
+)
+```
+
+</details>
+
+
 ### <a name="ai.onnx.ml.Imputer"></a><a name="ai.onnx.ml.imputer">**ai.onnx.ml.Imputer**</a>
 
   Replaces inputs that equal one value with another, leaving all other elements alone.<br>
