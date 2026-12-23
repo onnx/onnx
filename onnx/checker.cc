@@ -2369,7 +2369,7 @@ static std::filesystem::path verify_path_containment(
   if (!base_str.empty() && base_str.back() != std::filesystem::path::preferred_separator) {
     base_str += std::filesystem::path::preferred_separator;
   }
-  if (canonical_data.native().find(base_str) != 0 && canonical_data != canonical_base) { // NOSONAR
+  if (!canonical_data.native().starts_with(base_str) && canonical_data != canonical_base) { // NOSONAR
     fail_check_with_code(
         error_code::kExternalDataLocationInvalid,
         "Tensor ",

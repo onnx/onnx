@@ -53,7 +53,7 @@ Checks: >-
   -modernize-use-constraints,
   -modernize-use-integer-sign-comparison,
   -modernize-use-ranges,
-  -modernize-use-starts-ends-with,
+  modernize-use-starts-ends-with,
   -modernize-use-std-format,
   -modernize-use-std-numbers,
   -modernize-use-std-print,
@@ -80,7 +80,7 @@ Checks: >-
 
 # Checks that only fire on C++20 or later (modernize-use-constraints,
 # modernize-use-integer-sign-comparison, modernize-use-ranges,
-# modernize-use-starts-ends-with, readability-container-contains,
+# readability-container-contains,
 # readability-redundant-typename) stay disabled
 # for now and are enabled in follow-up changes, one check per change.
 
