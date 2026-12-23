@@ -88,7 +88,7 @@ void FunctionExpandHelper(
   const auto& default_attrs = schema->attributes();
 
   for (const auto& [attr_name, attr] : default_attrs) {
-    if (!attr_map.count(attr_name)) {
+    if (!attr_map.contains(attr_name)) {
       attr_map[attr_name] = attr.default_value;
     }
   }
@@ -115,7 +115,7 @@ void FunctionExpandHelper(
     new_node->clear_attribute();
     for (const auto& attr : function_node.attribute()) {
       if (attr.has_ref_attr_name()) {
-        if (attr_map.count(attr.ref_attr_name())) {
+        if (attr_map.contains(attr.ref_attr_name())) {
           AttributeProto* new_attr = new_node->add_attribute();
           new_attr->CopyFrom(attr_map[attr.ref_attr_name()]);
           new_attr->set_name(attr.name());
