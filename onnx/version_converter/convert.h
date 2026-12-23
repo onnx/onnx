@@ -30,6 +30,7 @@
 #include "onnx/version_converter/adapters/cast_28_27.h"
 #include "onnx/version_converter/adapters/cast_9_8.h"
 #include "onnx/version_converter/adapters/clip_10_11.h"
+#include "onnx/version_converter/adapters/clip_11_10.h"
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
@@ -42,6 +43,7 @@
 #include "onnx/version_converter/adapters/group_normalization_20_21.h"
 #include "onnx/version_converter/adapters/group_normalization_21_20.h"
 #include "onnx/version_converter/adapters/hamming_window.h"
+#include "onnx/version_converter/adapters/if_11_10.h"
 #include "onnx/version_converter/adapters/maxpool_8_7.h"
 #include "onnx/version_converter/adapters/mean_variance_normalization_29_28.h"
 #include "onnx/version_converter/adapters/nd_indices_29_28.h"
@@ -49,6 +51,7 @@
 #include "onnx/version_converter/adapters/onehot_11_10.h"
 #include "onnx/version_converter/adapters/optional_ops.h"
 #include "onnx/version_converter/adapters/pad_10_11.h"
+#include "onnx/version_converter/adapters/pad_11_10.h"
 #include "onnx/version_converter/adapters/pad_18_17.h"
 #include "onnx/version_converter/adapters/pad_19_18.h"
 #include "onnx/version_converter/adapters/q_dq_21_20.h"
@@ -399,6 +402,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMin", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Clip_11_10>());
     // Compress-11 accepts a negative axis; Compress-9 does not.
     registerAdapter("Compress", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       if (node->hasAttribute(kaxis)) {
@@ -432,16 +436,22 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
       return node;
     });
+    registerAdapter(std::make_unique<If_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
     // Loop-11 allows a loop without loop-carried dependencies; Loop-1, which opset 10 uses, requires at least one.
     registerAdapter("Loop", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       ONNX_ASSERTM(node->inputs().size() >= 3, "Loop in opset 10 requires at least one loop-carried dependency")
       return node;
     });
+    // LpPool-11 only clarified the documentation of auto_pad and strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("LpPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
+    // MaxUnpool-11 only documented the default of strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("MaxUnpool", OpSetID(11), OpSetID(10)));
     // NonMaxSuppression-11 only clarified that boxes with IoU strictly greater than iou_threshold are suppressed.
     registerAdapter(std::make_unique<CompatibleAdapter>("NonMaxSuppression", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<OneHot_11_10>());
+    registerAdapter(std::make_unique<Pad_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL2", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSum", OpSetID(11), OpSetID(10)));
@@ -456,6 +466,17 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Scan_11_10>());
     registerAdapter(std::make_unique<Slice_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
+    // Split-11 accepts a negative axis; Split-2 does not.
+    registerAdapter("Split", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Split with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
     // Squeeze-11 accepts negative axes; Squeeze-1 does not.
     registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       if (!node->hasAttribute(kaxes)) {
@@ -526,6 +547,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("ArgMin", 12, 11, RemoveAttribute(kselect_last_index, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(12), OpSetID(11)));
     registerAdapter(std::make_unique<TypeRestriction>("Clip", OpSetID(12), OpSetID(11), int_unallowed_types));
+    registerAdapter("GatherND", 12, 11, RemoveAttribute(Symbol("batch_dims"), 0));
     registerAdapter(std::make_unique<TypeRestriction>("Min", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("Max", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));

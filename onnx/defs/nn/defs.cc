@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/assertions.h"
@@ -145,7 +146,7 @@ ONNX_API void convPoolShapeInference(
           }
           residual %= stride;
         }
-        if (i >= static_cast<int>(effective_kernel_shape.size())) {
+        if (std::cmp_greater_equal(i, effective_kernel_shape.size())) {
           fail_shape_inference("kernel shape should have ", input_dims_size, " values in ", ctx.getDisplayName(), ".");
         }
         int64_t total_pad = residual == 0 ? checkedSubtract(effective_kernel_shape[i], stride)

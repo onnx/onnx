@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -196,15 +197,16 @@ void DefaultVersionConverter::convert_graph(
   // Identify index of the default domain ("" or "ai.onnx") in g.opset_versions.
   // ImportModelProto preserves domain strings verbatim from the proto, so both
   // spellings must be matched here (ConvertVersion also accepts both).
-  int domain_index = -1;
-  for (int i = 0; i < static_cast<int>(g->opset_versions_mutable().size()); i++) {
-    const std::string& dom = g->opset_versions_mutable()[i].domain();
+  std::optional<size_t> domain_index;
+  const auto& opset_versions = g->opset_versions_mutable();
+  for (size_t i = 0; i < opset_versions.size(); ++i) {
+    const std::string& dom = opset_versions[i].domain();
     if (dom.empty() || dom == "ai.onnx") {
       domain_index = i;
       break;
     }
   }
-  ONNX_ASSERTM(domain_index >= 0, "Graph has no default-domain (\"\" or \"ai.onnx\") opset entry")
+  ONNX_ASSERTM(domain_index.has_value(), "Graph has no default-domain (\"\" or \"ai.onnx\") opset entry")
   while (curr_version != target_version.version()) {
     debug(
         "curr_version: " + ONNX_NAMESPACE::to_string(curr_version) +
@@ -268,7 +270,7 @@ void DefaultVersionConverter::convert_graph(
     }
     // Update model version
     curr_version += step;
-    g->opset_versions_mutable()[static_cast<size_t>(domain_index)].incrementVersion(step);
+    g->opset_versions_mutable()[*domain_index].incrementVersion(step);
   }
 }
 

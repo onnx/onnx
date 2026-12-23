@@ -13835,24 +13835,22 @@ class TestShapeInference(TestShapeInferenceHelper):
                 attributes["axis"] = axis
             nodes = [make_node("DFT", ["input", ""], ["output"], **attributes)]
             value_infos = []
+        elif axis is not None:
+            nodes = [
+                make_node(
+                    "Constant",
+                    [],
+                    ["axis"],
+                    value=make_tensor("axis", TensorProto.INT64, (), (axis,)),
+                ),
+                make_node("DFT", ["input", "", "axis"], ["output"], **attributes),
+            ]
+            value_infos = [make_tensor_value_info("axis", TensorProto.INT64, ())]
         else:
-            assert version >= 20
-            if axis is not None:
-                nodes = [
-                    make_node(
-                        "Constant",
-                        [],
-                        ["axis"],
-                        value=make_tensor("axis", TensorProto.INT64, (), (axis,)),
-                    ),
-                    make_node("DFT", ["input", "", "axis"], ["output"], **attributes),
-                ]
-                value_infos = [make_tensor_value_info("axis", TensorProto.INT64, ())]
-            else:
-                nodes = [
-                    make_node("DFT", ["input", "", ""], ["output"], **attributes),
-                ]
-                value_infos = []
+            nodes = [
+                make_node("DFT", ["input", "", ""], ["output"], **attributes),
+            ]
+            value_infos = []
 
         # Construct the graph
         graph = self._make_graph(
@@ -13938,55 +13936,51 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_node("DFT", ["input", "dft_length"], ["output"], **attributes),
             ]
             value_infos = [make_tensor_value_info("dft_length", TensorProto.INT64, ())]
+        elif axis is not None:
+            nodes = [
+                make_node(
+                    "Constant",
+                    [],
+                    ["axis"],
+                    value=make_tensor("axis", TensorProto.INT64, (), (axis,)),
+                ),
+                make_node(
+                    "Constant",
+                    [],
+                    ["dft_length"],
+                    value=make_tensor(
+                        "dft_length", TensorProto.INT64, (), (dft_length,)
+                    ),
+                ),
+                make_node(
+                    "DFT",
+                    ["input", "dft_length", "axis"],
+                    ["output"],
+                    **attributes,
+                ),
+            ]
+            value_infos = [
+                make_tensor_value_info("dft_length", TensorProto.INT64, ()),
+                make_tensor_value_info("axis", TensorProto.INT64, ()),
+            ]
         else:
-            assert version >= 20
-            if axis is not None:
-                nodes = [
-                    make_node(
-                        "Constant",
-                        [],
-                        ["axis"],
-                        value=make_tensor("axis", TensorProto.INT64, (), (axis,)),
+            nodes = [
+                make_node(
+                    "Constant",
+                    [],
+                    ["dft_length"],
+                    value=make_tensor(
+                        "dft_length", TensorProto.INT64, (), (dft_length,)
                     ),
-                    make_node(
-                        "Constant",
-                        [],
-                        ["dft_length"],
-                        value=make_tensor(
-                            "dft_length", TensorProto.INT64, (), (dft_length,)
-                        ),
-                    ),
-                    make_node(
-                        "DFT",
-                        ["input", "dft_length", "axis"],
-                        ["output"],
-                        **attributes,
-                    ),
-                ]
-                value_infos = [
-                    make_tensor_value_info("dft_length", TensorProto.INT64, ()),
-                    make_tensor_value_info("axis", TensorProto.INT64, ()),
-                ]
-            else:
-                nodes = [
-                    make_node(
-                        "Constant",
-                        [],
-                        ["dft_length"],
-                        value=make_tensor(
-                            "dft_length", TensorProto.INT64, (), (dft_length,)
-                        ),
-                    ),
-                    make_node(
-                        "DFT",
-                        ["input", "dft_length", ""],
-                        ["output"],
-                        **attributes,
-                    ),
-                ]
-                value_infos = [
-                    make_tensor_value_info("dft_length", TensorProto.INT64, ())
-                ]
+                ),
+                make_node(
+                    "DFT",
+                    ["input", "dft_length", ""],
+                    ["output"],
+                    **attributes,
+                ),
+            ]
+            value_infos = [make_tensor_value_info("dft_length", TensorProto.INT64, ())]
 
         # Construct the graph
         graph = self._make_graph(
