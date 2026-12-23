@@ -456,6 +456,17 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Scan_11_10>());
     registerAdapter(std::make_unique<Slice_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
+    // Split-11 accepts a negative axis; Split-2 does not.
+    registerAdapter("Split", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Split with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
     // Squeeze-11 accepts negative axes; Squeeze-1 does not.
     registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       if (!node->hasAttribute(kaxes)) {
