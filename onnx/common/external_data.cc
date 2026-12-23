@@ -229,6 +229,8 @@ using NtCreateFileFn = NTSTATUS(NTAPI*)(
     PVOID,
     ULONG);
 using RtlNtStatusToDosErrorFn = ULONG(NTAPI*)(NTSTATUS);
+// STATUS_FILE_IS_A_DIRECTORY; ntstatus.h conflicts with windows.h.
+constexpr NTSTATUS kStatusFileIsADirectory = static_cast<NTSTATUS>(0xC00000BAL);
 
 static NtCreateFileFn get_nt_create_file() {
   static const auto nt_create_file =
@@ -245,6 +247,41 @@ static ULONG nt_status_to_dos_error(NTSTATUS status) {
   return convert == nullptr ? ERROR_GEN_FAILURE : convert(status);
 }
 
+// Opens one path component relative to root. Returns the NTSTATUS and leaves
+// error reporting to the caller.
+static NTSTATUS nt_open_relative(
+    HANDLE root,
+    const std::wstring& name,
+    ACCESS_MASK access,
+    ULONG disposition,
+    ULONG options,
+    ULONG share_access,
+    HANDLE* handle) {
+  UNICODE_STRING unicode_name{};
+  unicode_name.Buffer = const_cast<PWSTR>(name.data());
+  unicode_name.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  unicode_name.MaximumLength = unicode_name.Length;
+  OBJECT_ATTRIBUTES attributes{};
+  attributes.Length = sizeof(attributes);
+  attributes.RootDirectory = root;
+  attributes.ObjectName = &unicode_name;
+  attributes.Attributes = OBJ_CASE_INSENSITIVE;
+  IO_STATUS_BLOCK io_status{};
+  *handle = INVALID_HANDLE_VALUE;
+  return get_nt_create_file()(
+      handle,
+      access,
+      &attributes,
+      &io_status,
+      nullptr,
+      FILE_ATTRIBUTE_NORMAL,
+      share_access,
+      disposition,
+      options,
+      nullptr,
+      0);
+}
+
 static HANDLE open_windows_component(
     HANDLE root,
     const std::filesystem::path& component,
@@ -257,29 +294,8 @@ static HANDLE open_windows_component(
   if (name.size() > std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) {
     fail_check("External data path component is too long for tensor ", tensor_name, ".");
   }
-  UNICODE_STRING unicode_name{};
-  unicode_name.Buffer = const_cast<PWSTR>(name.data());
-  unicode_name.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
-  unicode_name.MaximumLength = unicode_name.Length;
-  OBJECT_ATTRIBUTES attributes{};
-  attributes.Length = sizeof(attributes);
-  attributes.RootDirectory = root;
-  attributes.ObjectName = &unicode_name;
-  attributes.Attributes = OBJ_CASE_INSENSITIVE;
-  IO_STATUS_BLOCK io_status{};
   HANDLE handle = INVALID_HANDLE_VALUE;
-  const NTSTATUS status = get_nt_create_file()(
-      &handle,
-      access,
-      &attributes,
-      &io_status,
-      nullptr,
-      FILE_ATTRIBUTE_NORMAL,
-      share_access,
-      disposition,
-      options,
-      nullptr,
-      0);
+  const NTSTATUS status = nt_open_relative(root, name, access, disposition, options, share_access, &handle);
   if (status < 0 || handle == INVALID_HANDLE_VALUE) {
     const ULONG error = nt_status_to_dos_error(status);
     fail_check_with_code(
@@ -316,13 +332,26 @@ validate_windows_handle(HANDLE handle, const std::string& tensor_name, bool expe
   return info;
 }
 
+// The main model is opened through links. A reparse attribute that remains on
+// the opened file belongs to a reparse point that the file system resolves
+// transparently, such as a cloud-file placeholder or a deduplicated file, so it
+// is accepted here, unlike for external data.
+static void validate_windows_model_handle(HANDLE handle, const std::string& location) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(handle, &info)) {
+    fail_check("Cannot query model file information: ", location);
+  }
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || GetFileType(handle) != FILE_TYPE_DISK) {
+    fail_check("Model path is not a regular file: ", location);
+  }
+}
+
 static HANDLE open_windows_leaf(
     HANDLE base_handle,
     const std::vector<std::filesystem::path>& components,
     ACCESS_MASK access,
     ULONG disposition,
-    const std::string& tensor_name,
-    bool open_reparse_point = true) {
+    const std::string& tensor_name) {
   std::vector<HANDLE> directories;
   ONNX_NAMESPACE::ScopeExit close_directories([&]() noexcept {
     for (HANDLE handle : directories) {
@@ -350,7 +379,7 @@ static HANDLE open_windows_leaf(
       components.back(),
       access,
       disposition,
-      FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | (open_reparse_point ? FILE_OPEN_REPARSE_POINT : 0),
+      FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       tensor_name);
 }
@@ -518,6 +547,103 @@ int64_t ExternalDataContext::open(const std::string& location, const std::string
     fail_check("Tensor ", tensor_name, " external data: fstat failed.");
   }
   validate_posix_file(fd_stat, tensor_name);
+  return guard.release();
+#endif
+}
+
+static std::filesystem::path model_filename(const std::string& location) {
+  // Native opens stop at the first NUL and would open a different file.
+  if (location.find('\0') != std::string::npos) {
+    fail_check("Model filename must not contain a NUL character.");
+  }
+  const auto path = utf8_to_path(location);
+  if (path.empty() || path.has_parent_path() || path.has_root_name() || path == "." || path == "..") {
+    fail_check("Model filename must be a single filename: ", location);
+  }
+  return path;
+}
+
+int64_t ExternalDataContext::open_model_file(const std::string& location) const {
+  return open_model_file_impl(location, ModelFileOpenMode::kRead);
+}
+
+int64_t ExternalDataContext::open_existing_model_file_for_write(const std::string& location) const {
+  return open_model_file_impl(location, ModelFileOpenMode::kWriteExisting);
+}
+
+int64_t ExternalDataContext::create_model_file(const std::string& location) const {
+  return open_model_file_impl(location, ModelFileOpenMode::kCreateNew);
+}
+
+int64_t ExternalDataContext::open_model_file_impl(const std::string& location, ModelFileOpenMode mode) const {
+  const auto filename = model_filename(location);
+  const bool read_only = mode == ModelFileOpenMode::kRead;
+#ifdef _WIN32
+  // The caller's main model may be a symlink; sidecars remain relative to the
+  // supplied directory. External data itself never follows links.
+  const auto& name = filename.native();
+  if (name.size() > std::numeric_limits<USHORT>::max() / sizeof(wchar_t)) {
+    fail_check("Model filename is too long: ", location);
+  }
+  const ULONG disposition = mode == ModelFileOpenMode::kCreateNew ? FILE_CREATE : FILE_OPEN;
+  HANDLE raw_handle = INVALID_HANDLE_VALUE;
+  // Handle validation needs metadata access even for write-only model streams.
+  const NTSTATUS status = nt_open_relative(
+      impl_->base_handle,
+      name,
+      (read_only ? GENERIC_READ : GENERIC_WRITE) | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      disposition,
+      FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
+          (mode == ModelFileOpenMode::kCreateNew ? FILE_OPEN_REPARSE_POINT : 0),
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      &raw_handle);
+  if (status < 0 || raw_handle == INVALID_HANDLE_VALUE) {
+    if (status == kStatusFileIsADirectory) {
+      fail_check("Model path is not a regular file: ", location);
+    }
+    const ULONG error = nt_status_to_dos_error(status);
+    // Keep the missing-file code: callers use it to tell a missing model from
+    // other open failures. check_model(path) reports a missing model itself.
+    fail_check_with_code(
+        error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? error_code::kExternalDataFileMissing
+                                                                       : error_code::kExternalDataLocationInvalid,
+        "Cannot open model file: ",
+        location);
+  }
+  ScopedHandle guard(raw_handle);
+  validate_windows_model_handle(raw_handle, location);
+  HANDLE released = guard.release();
+  const int flags = read_only ? (_O_RDONLY | _O_BINARY) : (_O_WRONLY | _O_BINARY); // typos: ignore
+  const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(released), flags);
+  if (fd < 0) {
+    CloseHandle(released);
+    fail_check("Cannot convert model file handle to fd.");
+  }
+  return static_cast<int64_t>(fd);
+#else
+  // Neither reading nor writing a FIFO should block before type validation.
+  int flags = (read_only ? O_RDONLY : O_WRONLY) | O_NONBLOCK;
+  if (mode == ModelFileOpenMode::kCreateNew) {
+    flags |= O_CREAT | O_EXCL;
+  }
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
+  const int fd = (flags & O_CREAT) != 0 ? openat(impl_->base_fd, filename.c_str(), flags, 0666)
+                                        : openat(impl_->base_fd, filename.c_str(), flags);
+  if (fd < 0) {
+    // Keep the missing-file code: callers use it to tell a missing model from
+    // other open failures. check_model(path) reports a missing model itself.
+    fail_check_with_code(
+        errno == ENOENT ? error_code::kExternalDataFileMissing : error_code::kExternalDataLocationInvalid,
+        "Cannot open model file: ",
+        location);
+  }
+  ScopedFd guard(fd);
+  struct stat fd_stat{};
+  if (fstat(fd, &fd_stat) != 0 || !S_ISREG(fd_stat.st_mode)) {
+    fail_check("Model path is not a regular file: ", location);
+  }
   return guard.release();
 #endif
 }
