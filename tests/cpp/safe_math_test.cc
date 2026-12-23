@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include <array>
 #include <cstdint>
 #include <limits>
 
@@ -9,6 +10,44 @@
 #include "onnx/common/safe_math.h"
 
 namespace ONNX_NAMESPACE::Test {
+
+namespace {
+
+constexpr bool CheckSafeMathConstexpr() {
+  int64_t result = 0;
+  if (checked_add_overflow(3, 4, &result) || result != 7) {
+    return false;
+  }
+  if (checked_sub_overflow(10, 3, &result) || result != 7) {
+    return false;
+  }
+  if (checked_mul_overflow(6, 7, &result) || result != 42) {
+    return false;
+  }
+  if (!checked_mul_overflow(std::numeric_limits<int64_t>::min(), -1, &result)) {
+    return false;
+  }
+  constexpr auto ignore_error = [](const char*) {};
+  constexpr std::array<int64_t, 0> empty_dims{};
+  if (safe_dim_product(empty_dims, ignore_error) != 1) {
+    return false;
+  }
+  constexpr std::array<int64_t, 3> zero_dims{2, 0, 4};
+  if (safe_dim_product(zero_dims, ignore_error) != 0) {
+    return false;
+  }
+  if (safe_cast_to_size(42, ignore_error) != 42u) {
+    return false;
+  }
+  return true;
+}
+
+static_assert(CheckSafeMathConstexpr());
+static_assert(noexcept(checked_add_overflow(0, 0, nullptr)));
+static_assert(noexcept(checked_sub_overflow(0, 0, nullptr)));
+static_assert(noexcept(checked_mul_overflow(0, 0, nullptr)));
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // checked_add_overflow
