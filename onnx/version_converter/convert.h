@@ -33,6 +33,8 @@
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
+#include "onnx/version_converter/adapters/gather_11_10.h"
+#include "onnx/version_converter/adapters/gemm_11_10.h"
 #include "onnx/version_converter/adapters/gemm_29_28.h"
 #include "onnx/version_converter/adapters/gemm_6_7.h"
 #include "onnx/version_converter/adapters/gemm_7_6.h"
@@ -66,6 +68,7 @@
 #include "onnx/version_converter/adapters/scatter_16_15.h"
 #include "onnx/version_converter/adapters/scatter_18_17.h"
 #include "onnx/version_converter/adapters/slice_10_9.h"
+#include "onnx/version_converter/adapters/slice_11_10.h"
 #include "onnx/version_converter/adapters/slice_9_10.h"
 #include "onnx/version_converter/adapters/softmax_12_13.h"
 #include "onnx/version_converter/adapters/softmax_13_12.h"
@@ -416,6 +419,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Gather_11_10>());
+    registerAdapter(std::make_unique<Gemm_11_10>());
     // Hardmax-11 accepts a negative axis; Hardmax-1 does not.
     registerAdapter("Hardmax", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const int64_t axis = getValidatedAxis(node, node->inputs()[0], 1);
@@ -433,6 +438,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
       ONNX_ASSERTM(node->inputs().size() >= 3, "Loop in opset 10 requires at least one loop-carried dependency")
       return node;
     });
+    // LpPool-11 only clarified the documentation of auto_pad and strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("LpPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
     // MaxUnpool-11 only documented the default of strides.
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxUnpool", OpSetID(11), OpSetID(10)));
@@ -451,7 +458,19 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSumSquare", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<Resize_11_10>());
     registerAdapter(std::make_unique<Scan_11_10>());
+    registerAdapter(std::make_unique<Slice_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
+    // Split-11 accepts a negative axis; Split-2 does not.
+    registerAdapter("Split", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Split with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
     // Squeeze-11 accepts negative axes; Squeeze-1 does not.
     registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       if (!node->hasAttribute(kaxes)) {
@@ -475,6 +494,28 @@ class DefaultVersionConverter : public BaseVersionConverter {
       std::sort(axes.begin(), axes.end());
       axes.erase(std::unique(axes.begin(), axes.end()), axes.end());
       node->is_(kaxes, std::move(axes));
+      return node;
+    });
+    // TopK-11 added the largest and sorted attributes and integer data types.
+    registerAdapter("TopK", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      auto elem_type = node->inputs()[0]->elemType();
+      if (elem_type == TensorProto_DataType_UNDEFINED) {
+        // The values output shares the input type. The indices output is always int64.
+        elem_type = node->outputs()[0]->elemType();
+      }
+      ONNX_ASSERTM(
+          elem_type == TensorProto_DataType_UNDEFINED || elem_type == TensorProto_DataType_FLOAT16 ||
+              elem_type == TensorProto_DataType_FLOAT || elem_type == TensorProto_DataType_DOUBLE,
+          "TopK in opset 10 supports only float16, float and double data; got data type ",
+          elem_type)
+      for (const char* name : {"largest", "sorted"}) {
+        const Symbol attr(name);
+        if (node->hasAttribute(attr)) {
+          ONNX_ASSERTM(
+              node->i(attr) == 1, "TopK in opset 10 returns the largest values in sorted order; ", name, " must be 1")
+          node->removeAttribute(attr);
+        }
+      }
       return node;
     });
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(11), OpSetID(10)));

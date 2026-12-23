@@ -3,13 +3,15 @@
   "@id": "https://github.com/onnx/onnx/blob/main/.vex/onnx.openvex.json",
   "author": "ONNX Project Contributors",
   "timestamp": "2026-10-11T00:00:00Z",
-  "version": 1,
+  "last_updated": "2026-12-21T16:16:40Z",
+  "version": 2,
   "statements": [
     {
       "vulnerability": {
         "name": "CVE-2026-0994",
         "aliases": [
-          "GHSA-7gcm-g887-7qv7"
+          "GHSA-7gcm-g887-7qv7",
+          "PYSEC-2026-1805"
         ]
       },
       "products": [

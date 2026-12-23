@@ -319,7 +319,7 @@ std::unique_ptr<Graph> graphProtoToGraph(const ONNX_NAMESPACE::GraphProto& gp, b
     // If ir_version >= 4, initializer does not have to be included in input
     // Create a Value from initializer by addInitializerNode if name does not exist in input
     // and save it into value_by_name_of for later use (node input)
-    if (ir_version >= 4 && value_by_name_of.count(init_name) == 0) {
+    if (ir_version >= 4 && !value_by_name_of.contains(init_name)) {
       value_by_name_of[std::move(init_name)] = g->addInitializerAndCreateValue(std::move(init));
     } else {
       // If ir_version < 4 or the initializer exists in input
@@ -374,13 +374,13 @@ std::unique_ptr<Graph> graphProtoToGraph(const ONNX_NAMESPACE::GraphProto& gp, b
       continue;
     }
     for (const auto& input : search->second) {
-      if (!value_by_name_of.count(input) && nested) {
+      if (!value_by_name_of.contains(input) && nested) {
         // Undefined reference to an input in a nested block. This may be a
         // captured value. Create a dummy node that we ignore later.
         createDummyValue(g, input, value_by_name_of);
       }
 
-      if (!value_by_name_of.count(input)) {
+      if (!value_by_name_of.contains(input)) {
         fail_convert("Input ", input, " is undefined!");
       }
       n->addInput(value_by_name_of.at(input));
@@ -707,7 +707,7 @@ static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g) {
       // only save it if
       //  - it has actual information worth saving
       //  - it's not already saved in the graph outputs value info
-      if (graph_outputs.find(output) != graph_outputs.end()) {
+      if (graph_outputs.contains(output)) {
         continue;
       }
       if (output->elemType() == TensorProto_DataType_UNDEFINED && output->sizes().empty()) {
