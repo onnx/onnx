@@ -2380,3 +2380,243 @@ class TestReferenceEvaluatorAiOnnxMl:
         oinf = ReferenceEvaluator(model)
         res = oinf.run(None, {"tokens": inputi})
         assert output.tolist() == res[0].tolist()
+
+    @staticmethod
+    def _check_zip_map_ort(graph, x, got, labels):
+        if not has_onnxruntime():
+            return
+
+        from onnxruntime import InferenceSession  # noqa: PLC0415
+
+        ort_model = make_model_gen_version(
+            graph,
+            opset_imports=[make_opsetid("", 18), make_opsetid("ai.onnx.ml", 1)],
+        )
+        if (
+            ort_model.ir_version > ORT_MAX_IR_SUPPORTED_VERSION
+            or ORT_MAX_ONNX_OPSET_SUPPORTED_VERSION < 18
+            or ORT_MAX_ML_OPSET_SUPPORTED_VERSION < 1
+        ):
+            return
+
+        ort_got = InferenceSession(
+            ort_model.SerializeToString(), providers=["CPUExecutionProvider"]
+        ).run(None, {"X": x})[0]
+        assert len(got) == len(ort_got)
+        for row, ort_row in zip(got, ort_got, strict=True):
+            # ONNX maps are unordered; compare key sets and exact float32 values.
+            assert set(row.keys()) == set(ort_row.keys())
+            for key in labels:
+                assert_allclose(row[key], ort_row[key], rtol=0, atol=0, equal_nan=True)
+
+        if log_path := os.getenv("ORT_ML_COMPARISON_LOG"):
+            with open(log_path, "a", encoding="utf-8") as log:
+                log.write(",".join(node.op_type for node in graph.node) + "\n")
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "labels, attrs, key_type, x",
+        [
+            (
+                ["warm", "cold", "medium"],
+                {"classlabels_strings": ["warm", "cold", "medium"]},
+                TensorProto.STRING,
+                np.array([[0.25, 0.5, 0.25], [0.9, 0.05, 0.05]], dtype=np.float32),
+            ),
+            (
+                ["froid", "été", ""],
+                {"classlabels_strings": ["froid", "été", ""]},
+                TensorProto.STRING,
+                np.array([[0.1, 0.6, 0.3], [np.nan, np.inf, -0.0]], dtype=np.float32),
+            ),
+            (
+                [2**63 - 1, 0, -(2**63)],
+                {
+                    "classlabels_int64s": [2**63 - 1, 0, -(2**63)],
+                    "classlabels_strings": [],
+                },
+                TensorProto.INT64,
+                np.array([[0.2, 0.3, 0.5], [1.0, 0.0, -np.inf]], dtype=np.float32),
+            ),
+        ],
+    )
+    def test_zip_map_2d(self, labels, attrs, key_type, x):
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [None, len(labels)])
+        map_type = onnx.helper.make_map_type_proto(
+            key_type, onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, ())
+        )
+        Z = onnx.helper.make_value_info(
+            "Z", onnx.helper.make_sequence_type_proto(map_type)
+        )
+        node = make_node("ZipMap", ["X"], ["Z"], domain="ai.onnx.ml")
+        for attr_name, attr_val in attrs.items():
+            attr_type = (
+                onnx.AttributeProto.STRINGS
+                if attr_name == "classlabels_strings"
+                else onnx.AttributeProto.INTS
+            )
+            node.attribute.append(
+                onnx.helper.make_attribute(attr_name, attr_val, attr_type=attr_type)
+            )
+        graph = make_graph([node], "zipmap", [X], [Z])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert isinstance(got, list)
+        assert len(got) == x.shape[0]
+        for row_idx, row in enumerate(got):
+            assert list(row.keys()) == labels
+            for col_idx, key in enumerate(labels):
+                assert isinstance(row[key], float)
+                assert_allclose(
+                    row[key], x[row_idx, col_idx], rtol=0, atol=0, equal_nan=True
+                )
+
+        self._check_zip_map_ort(graph, x, got, labels)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "labels, attr_name, key_type",
+        [
+            (["c", "a", "b"], "classlabels_strings", TensorProto.STRING),
+            ([5, 1, 9], "classlabels_int64s", TensorProto.INT64),
+        ],
+    )
+    def test_zip_map_1d(self, labels, attr_name, key_type):
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [len(labels)])
+        map_type = onnx.helper.make_map_type_proto(
+            key_type, onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, ())
+        )
+        Z = onnx.helper.make_value_info(
+            "Z", onnx.helper.make_sequence_type_proto(map_type)
+        )
+        node = make_node(
+            "ZipMap", ["X"], ["Z"], domain="ai.onnx.ml", **{attr_name: labels}
+        )
+        graph = make_graph([node], "zipmap_1d", [X], [Z])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+
+        x = np.array([0.2, 0.3, 0.5], dtype=np.float32)
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert len(got) == 1
+        assert list(got[0].keys()) == labels
+        for i, key in enumerate(labels):
+            assert isinstance(got[0][key], float)
+            assert_allclose(got[0][key], x[i], rtol=0, atol=0)
+
+        self._check_zip_map_ort(graph, x, got, labels)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "labels, attr_name, key_type",
+        [
+            (["a", "b"], "classlabels_strings", TensorProto.STRING),
+            ([10, 20], "classlabels_int64s", TensorProto.INT64),
+        ],
+    )
+    def test_zip_map_empty_batch(self, labels, attr_name, key_type):
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [None, len(labels)])
+        map_type = onnx.helper.make_map_type_proto(
+            key_type, onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, ())
+        )
+        Z = onnx.helper.make_value_info(
+            "Z", onnx.helper.make_sequence_type_proto(map_type)
+        )
+        node = make_node(
+            "ZipMap", ["X"], ["Z"], domain="ai.onnx.ml", **{attr_name: labels}
+        )
+        graph = make_graph([node], "zipmap_empty", [X], [Z])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+
+        x = np.empty((0, len(labels)), dtype=np.float32)
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert got == []
+        self._check_zip_map_ort(graph, x, got, labels)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "attrs, x, exc_type",
+        [
+            ({}, np.array([[0.5, 0.5]], dtype=np.float32), ValueError),
+            (
+                {"classlabels_strings": ["a", "b"], "classlabels_int64s": [0, 1]},
+                np.array([[0.5, 0.5]], dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": []},
+                np.empty((1, 0), dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array(0.5, dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([0.5], dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([[[0.5, 0.5]]], dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([[0.1, 0.2, 0.7]], dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_int64s": [0, 1]},
+                np.empty((0, 3), dtype=np.float32),
+                ValueError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([[0.5, 0.5]], dtype=np.float64),
+                TypeError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([[1, 2]], dtype=np.int64),
+                TypeError,
+            ),
+            (
+                {"classlabels_strings": ["a", "b"]},
+                np.array([[0.5, 0.5]], dtype=np.float16),
+                TypeError,
+            ),
+        ],
+    )
+    def test_zip_map_invalid(self, attrs, x, exc_type):
+        X = make_tensor_value_info("X", TensorProto.FLOAT, list(x.shape))
+        key_type = (
+            TensorProto.INT64
+            if "classlabels_int64s" in attrs and "classlabels_strings" not in attrs
+            else TensorProto.STRING
+        )
+        map_type = onnx.helper.make_map_type_proto(
+            key_type, onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, ())
+        )
+        Z = onnx.helper.make_value_info(
+            "Z", onnx.helper.make_sequence_type_proto(map_type)
+        )
+        node = make_node("ZipMap", ["X"], ["Z"], domain="ai.onnx.ml")
+        for attr_name, attr_val in attrs.items():
+            attr_type = (
+                onnx.AttributeProto.STRINGS
+                if attr_name == "classlabels_strings"
+                else onnx.AttributeProto.INTS
+            )
+            node.attribute.append(
+                onnx.helper.make_attribute(attr_name, attr_val, attr_type=attr_type)
+            )
+        graph = make_graph([node], "zipmap_invalid", [X], [Z])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        with pytest.raises(exc_type, match="ZipMap"):
+            ReferenceEvaluator(model).run(None, {"X": x})

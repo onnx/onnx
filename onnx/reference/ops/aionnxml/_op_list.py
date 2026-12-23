@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-
-# Operator ZipMap is not implemented. Its use should
-# be discouraged. It is just a different way to output
-# probabilities not consumed by any operator.
 from __future__ import annotations
 
 __all__ = [
@@ -23,6 +19,7 @@ __all__ = [
     "TreeEnsemble",
     "TreeEnsembleClassifier",
     "TreeEnsembleRegressor",
+    "ZipMap",
     "OpRunAiOnnxMl",
 ]
 
@@ -50,6 +47,7 @@ from onnx.reference.ops.aionnxml.op_tree_ensemble_classifier import (
     TreeEnsembleClassifier,
 )
 from onnx.reference.ops.aionnxml.op_tree_ensemble_regressor import TreeEnsembleRegressor
+from onnx.reference.ops.aionnxml.op_zip_map import ZipMap
 
 
 def _build_registered_operators() -> dict[str, dict[int | None, type[OpRun]]]:
