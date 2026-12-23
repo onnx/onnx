@@ -401,6 +401,10 @@ BuildSequenceMapBodyFunc(const FunctionBodyBuildContext& ctx, const OpSchema& sc
   for (int i = 1; i < ninputs; i++) {
     if (!ctx.hasInput(i))
       ONNX_THROW_EX(std::invalid_argument(MakeString("Input ", i, " expected but not provided")));
+    // Sequences are indexed in the loop body and tensors are passed as they are,
+    // so no correct body exists while the type of an input is unknown.
+    if (ctx.getInputType(i) == nullptr)
+      return false;
     *functionProto.add_input() = MakeString(input_1_name, "_", i);
   }
 
@@ -452,7 +456,7 @@ BuildSequenceMapBodyFunc(const FunctionBodyBuildContext& ctx, const OpSchema& sc
 
     for (int inputIndex = 0; inputIndex < ninputs; inputIndex++) {
       const auto* const input_type = ctx.getInputType(inputIndex);
-      if (input_type && input_type->has_sequence_type()) {
+      if (input_type->has_sequence_type()) {
         // If it's a sequence input, extract ``iter_count`` element
         NodeProto seq_at_node;
         seq_at_node.set_domain(ONNX_DOMAIN);

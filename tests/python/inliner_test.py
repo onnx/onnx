@@ -328,11 +328,11 @@ class TestInliner:
             <ir_version: 10, opset_import: [ "" : 21 ]>
             agraph (bool cond, float[2] X) => (float[2] Y, float[2] Z)
             {
-                one = Constant <value_int = 1> ()
+                one = Constant <value_ints = [1, 1]> ()
                 Y = CastLike (one, X)
                 Z = If (cond) <
                     then_branch = then_graph () => (float[2] out) {
-                        two = Constant <value_int = 2> ()
+                        two = Constant <value_ints = [2, 2]> ()
                         two_f = CastLike (two, X)
                         local = Mul (X, two_f)
                         out = CastLike (two, local)
@@ -347,7 +347,7 @@ class TestInliner:
         inlined = inliner.inline_selected_functions(
             model, [("", "CastLike")], inline_schema_functions=True
         )
-        checker.check_model(inlined)
+        checker.check_model(inlined, full_check=True)
 
         top_level_ops = [n.op_type for n in inlined.graph.node]
         assert "CastLike" not in top_level_ops
@@ -362,6 +362,39 @@ class TestInliner:
         actual = ReferenceEvaluator(inlined).run(None, feeds)
         for e, a in zip(expected, actual, strict=True):
             np.testing.assert_array_equal(e, a)
+
+    def test_sequence_map_with_unknown_additional_input_type(self):
+        # Whether to index an additional input depends on it being a sequence, so
+        # the call must be kept when its type is unknown.
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: [ "" : 21 ]>
+            agraph (bool cond, seq(float[2]) S) => (seq(float[2]) T)
+            {
+                T = If (cond) <
+                    then_branch = then_graph () => (seq(float[2]) out) {
+                        local = Identity (S)
+                        out = SequenceMap (S, local) <
+                            body = add (float[2] a, float[2] b) => (float[2] c) {
+                                c = Add (a, b)
+                            }
+                        >
+                    },
+                    else_branch = else_graph () => (seq(float[2]) out) {
+                        out = Identity (S)
+                    }
+                >
+            }
+        """
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [("", "SequenceMap")], inline_schema_functions=True
+        )
+        checker.check_model(inlined, full_check=True)
+        branch = next(
+            a.g for a in inlined.graph.node[0].attribute if a.name == "then_branch"
+        )
+        assert [n.op_type for n in branch.node] == ["Identity", "SequenceMap"]
 
     def test_sequence_map_inlining_rejects_missing_input_type(self):
         model = parser.parse_model(
