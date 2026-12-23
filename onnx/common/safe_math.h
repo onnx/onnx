@@ -16,7 +16,7 @@ namespace ONNX_NAMESPACE {
 // int64 bounds per sign combination (the classic CERT INT32-C style check,
 // generalized to 64 bits) before multiplying, so it never computes a product
 // that doesn't fit and never divides INT64_MIN by -1.
-inline bool checked_mul_overflow(int64_t a, int64_t b, int64_t* result) {
+constexpr bool checked_mul_overflow(int64_t a, int64_t b, int64_t* result) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
   return __builtin_mul_overflow(a, b, result);
 #else
@@ -37,10 +37,8 @@ inline bool checked_mul_overflow(int64_t a, int64_t b, int64_t* result) {
 
 // Returns true on overflow for all signed int64 values.
 // Uses unsigned addition (no UB) and detects overflow via sign-bit XOR.
-// The cast back to int64_t is implementation-defined in C++17 but gives
-// two's-complement on every MSVC target; mandated by the standard from C++20.
 // Overflow iff a and b have the same sign but the result has the opposite sign.
-inline bool checked_add_overflow(int64_t a, int64_t b, int64_t* result) {
+constexpr bool checked_add_overflow(int64_t a, int64_t b, int64_t* result) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
   return __builtin_add_overflow(a, b, result);
 #else
@@ -53,7 +51,7 @@ inline bool checked_add_overflow(int64_t a, int64_t b, int64_t* result) {
 // Returns true on overflow for all signed int64 values.
 // Uses unsigned subtraction (no UB) and detects overflow via sign-bit XOR.
 // Overflow iff a and b have different signs and the result has a different sign from a.
-inline bool checked_sub_overflow(int64_t a, int64_t b, int64_t* result) {
+constexpr bool checked_sub_overflow(int64_t a, int64_t b, int64_t* result) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
   return __builtin_sub_overflow(a, b, result);
 #else
@@ -66,7 +64,7 @@ inline bool checked_sub_overflow(int64_t a, int64_t b, int64_t* result) {
 // Safe product of dims over an iterator range. Calls on_error(const char*) on
 // negative dim or overflow. on_error must not return (i.e. must throw or abort).
 template <typename Iter, typename ErrorHandler>
-[[nodiscard]] inline int64_t safe_dim_product(Iter begin, Iter end, ErrorHandler on_error) {
+[[nodiscard]] constexpr int64_t safe_dim_product(Iter begin, Iter end, ErrorHandler on_error) {
   int64_t result = 1;
   for (auto it = begin; it != end; ++it) {
     auto dim = static_cast<int64_t>(*it);
@@ -84,7 +82,7 @@ template <typename Iter, typename ErrorHandler>
 
 // Container overload — delegates to the iterator-pair version.
 template <typename DimsContainer, typename ErrorHandler>
-[[nodiscard]] inline int64_t safe_dim_product(const DimsContainer& dims, ErrorHandler on_error) {
+[[nodiscard]] constexpr int64_t safe_dim_product(const DimsContainer& dims, ErrorHandler on_error) {
   return safe_dim_product(std::begin(dims), std::end(dims), on_error);
 }
 
@@ -92,7 +90,7 @@ template <typename DimsContainer, typename ErrorHandler>
 // size_t range (relevant for 32-bit platforms where size_t is 32 bits).
 // value must be non-negative (callers ensure this via prior overflow checks).
 template <typename ErrorHandler>
-[[nodiscard]] inline size_t safe_cast_to_size(int64_t value, ErrorHandler on_error) {
+[[nodiscard]] constexpr size_t safe_cast_to_size(int64_t value, ErrorHandler on_error) {
   if (static_cast<uint64_t>(value) > std::numeric_limits<size_t>::max()) {
     on_error("Value too large for this platform");
   }
