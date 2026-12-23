@@ -3,10 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
 from onnx.reference.ops import op_grid_sample
+
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
 
 
 def _deform_conv_implementation(
@@ -74,7 +77,20 @@ def _deform_conv_implementation(
 
         bh, bw = -pads[0], -pads[1]
 
-        res = np.zeros((n, oc, oh, ow), dtype=X.dtype)
+        out_dtype = X.dtype
+        low_precision = out_dtype in _LOW_PRECISION_FLOATS
+        if low_precision:
+            X = X.astype(np.float32)
+            W = W.astype(np.float32)
+            offset = offset.astype(np.float32)
+            if B is not None:
+                B = B.astype(np.float32)
+            mask = mask.astype(np.float32)
+
+        res = np.zeros(
+            (n, oc, oh, ow),
+            dtype=np.float32 if low_precision else out_dtype,
+        )
         if B is not None:
             res[:, :, :, :] = B.reshape((1, -1, 1, 1))
 
@@ -137,7 +153,7 @@ def _deform_conv_implementation(
                             )
                             res[batch_idx, oc_idx, i, j] += np.sum(conv_value)
 
-        return res
+        return res.astype(out_dtype) if low_precision else res
 
     raise RuntimeError(
         f"The convolution for X.shape={X.shape}, W.shape={W.shape}, "
