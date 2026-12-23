@@ -2143,7 +2143,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (ctx.getNumOutputs() == 0) {
             fail_shape_inference("Split must have at least one output");
           }
-          for (int i = 0; i < static_cast<int>(ctx.getNumOutputs()); ++i) {
+          for (size_t i = 0; i < ctx.getNumOutputs(); ++i) {
             propagateElemTypeFromInputToOutput(ctx, 0, i);
           }
           if (!hasNInputShapes(ctx, 1)) {
@@ -2194,9 +2194,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("The input is not evenly splittable");
             }
             int64_t chunk_size = split_dim_value / num_outputs;
-            for (int i = 0; i < static_cast<int>(ctx.getNumOutputs()); i++) {
-              split.push_back(chunk_size);
-            }
+            split.assign(ctx.getNumOutputs(), chunk_size);
           }
           for (size_t i = 0; i < ctx.getNumOutputs(); i++) {
             *ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape() = shape;
@@ -2241,7 +2239,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (ctx.getNumOutputs() == 0) {
             fail_shape_inference("Split must have at least one output");
           }
-          for (int i = 0; i < static_cast<int>(ctx.getNumOutputs()); ++i) {
+          for (size_t i = 0; i < ctx.getNumOutputs(); ++i) {
             propagateElemTypeFromInputToOutput(ctx, 0, i);
           }
           if (!hasNInputShapes(ctx, 1)) {
@@ -2299,10 +2297,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("The input is not evenly splittable");
             }
             int64_t chunk_size = split_dim_value / num_outputs;
-            split.reserve(ctx.getNumOutputs());
-            for (int i = 0; i < static_cast<int>(ctx.getNumOutputs()); i++) {
-              split.push_back(chunk_size);
-            }
+            split.assign(ctx.getNumOutputs(), chunk_size);
           }
           for (size_t i = 0; i < ctx.getNumOutputs(); i++) {
             *ctx.getOutputType(i)->mutable_tensor_type()->mutable_shape() = shape;
@@ -5423,8 +5418,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             // Negative axes were not explicitly discussed in the spec before opset-10.
             // Hence, they are officially not part of the spec, but some models/runtimes may use them.
             // So we perform simple rank inference in this case.
-            for (size_t i = 0; static_cast<int64_t>(i) < ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size();
-                 ++i) {
+            for (int i = 0; i < ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size(); ++i) {
               ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape()->add_dim();
             }
             return;
@@ -5432,11 +5426,10 @@ ONNX_OPERATOR_SET_SCHEMA(
 
           ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape();
 
-          for (size_t i = 0, j = 0;
-               static_cast<int64_t>(i) < ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size();
-               ++i) {
+          size_t j = 0;
+          for (int i = 0; i < ctx.getInputTypeOrFail(0).tensor_type().shape().dim_size(); ++i) {
             auto newdim = ctx.getOutputType(0)->mutable_tensor_type()->mutable_shape()->add_dim();
-            if (j < axes.size() && static_cast<size_t>(axes[j]) == i) {
+            if (j < axes.size() && axes[j] == i) {
               // There's a lot of potential behaviors. For now just
               // handle some simple cases.
               const auto& dim = ctx.getInputTypeOrFail(0).tensor_type().shape().dim(i);
@@ -5950,7 +5943,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           if (ctx.getNumOutputs() == 0) {
             fail_shape_inference("Split must have at least one output");
           }
-          for (int i = 0; i < static_cast<int>(ctx.getNumOutputs()); ++i) {
+          for (size_t i = 0; i < ctx.getNumOutputs(); ++i) {
             propagateElemTypeFromInputToOutput(ctx, 0, i);
           }
           if (!hasNInputShapes(ctx, 1)) {
