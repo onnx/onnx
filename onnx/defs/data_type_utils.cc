@@ -150,15 +150,15 @@ std::string DataTypeUtils::ToDataTypeString(int32_t tensor_data_type) {
 void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto) {
   auto s = StripWhitespace(type_str);
   type_proto.Clear();
-  if (s.substr(0, 3) == "seq") {
+  if (s.starts_with("seq")) {
     s = StripParens(s.substr(3));
     FromString(s, *type_proto.mutable_sequence_type()->mutable_elem_type());
     return;
-  } else if (s.substr(0, 8) == "optional") {
+  } else if (s.starts_with("optional")) {
     s = StripParens(s.substr(8));
     FromString(s, *type_proto.mutable_optional_type()->mutable_elem_type());
     return;
-  } else if (s.substr(0, 3) == "map") {
+  } else if (s.starts_with("map")) {
     s = StripParens(s.substr(3));
     const auto key_size = s.find(',');
     const auto key = StripWhitespace(s.substr(0, key_size));
@@ -169,7 +169,7 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
     FromString(s, *type_proto.mutable_map_type()->mutable_value_type());
     return;
   }
-  if (s.substr(0, 6) == "opaque") {
+  if (s.starts_with("opaque")) {
     auto* opaque_type = type_proto.mutable_opaque_type();
     s = StripParens(s.substr(6));
     if (!s.empty()) {
@@ -186,11 +186,11 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
     }
     return;
   }
-  if (s.substr(0, 13) == "sparse_tensor") {
+  if (s.starts_with("sparse_tensor")) {
     s = StripParens(s.substr(13));
     auto e = FromDataTypeString(std::string(s));
     type_proto.mutable_sparse_tensor_type()->set_elem_type(e);
-  } else if (s.substr(0, 6) == "tensor") {
+  } else if (s.starts_with("tensor")) {
     s = StripParens(s.substr(6));
     auto e = FromDataTypeString(std::string(s));
     type_proto.mutable_tensor_type()->set_elem_type(e);
@@ -207,7 +207,7 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
 bool DataTypeUtils::IsValidDataTypeString(const std::string& type_str) {
   TypesWrapper& t = TypesWrapper::GetTypesWrapper();
   const auto& allowedSet = t.GetAllowedDataTypes();
-  return (allowedSet.find(type_str) != allowedSet.end());
+  return allowedSet.contains(type_str);
 }
 
 int32_t DataTypeUtils::FromDataTypeString(const std::string& type_str) {

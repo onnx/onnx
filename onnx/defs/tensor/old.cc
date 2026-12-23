@@ -1097,7 +1097,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1245,7 +1245,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1393,7 +1393,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1541,7 +1541,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1616,7 +1616,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // inferred, set the corresponding  unresolvedZeros flag to true.
               unresolvedZeros[i] = true;
               if (dataInputTensorType.has_shape()) {
-                if (i >= static_cast<size_t>(dataInputTensorType.shape().dim_size())) {
+                if (std::cmp_greater_equal(i, dataInputTensorType.shape().dim_size())) {
                   fail_shape_inference("Invalid position of 0");
                 }
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
@@ -1658,7 +1658,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1709,7 +1709,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           const auto& dataInputTensorType = ctx.getInputTypeOrFail(0).tensor_type();
           std::vector<bool> unresolvedZeros(targetShape.size(), false);
           int64_t outputProduct = 1;
-          for (int i = 0; i < static_cast<int>(targetShape.size()); ++i) {
+          for (int i = 0; std::cmp_less(i, targetShape.size()); ++i) {
             // Add a new dimension to outputShape
             auto new_dim = outputShape->add_dim();
             if (targetShape[i] == -1) {
@@ -1768,7 +1768,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -2427,7 +2427,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input axes has invalid data");
             }
 
-            if (unique_axes.find(axis) != unique_axes.end()) {
+            if (unique_axes.contains(axis)) {
               fail_shape_inference("'axes' has duplicates");
             }
 
@@ -3929,7 +3929,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           // validate 'axes' for duplicate entries
           std::unordered_set<int64_t> unique_values;
           for (const auto val : axes) {
-            if (unique_values.find(val) != unique_values.end()) {
+            if (unique_values.contains(val)) {
               fail_shape_inference("'axes' attribute must not contain any duplicates");
             }
             unique_values.insert(val);
@@ -5569,7 +5569,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               fail_shape_inference("Input axes has invalid data");
             }
 
-            if (unique_axes.find(axis) != unique_axes.end()) {
+            if (unique_axes.contains(axis)) {
               fail_shape_inference("'axes' has duplicates");
             }
 
@@ -6438,7 +6438,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               for (int i = 0; i < dataInputTensorType.shape().dim_size(); ++i) {
                 if (dataInputTensorType.shape().dim(i).has_dim_value()) {
                   checked_mul_into(inputProduct, dataInputTensorType.shape().dim(i).dim_value());
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -7311,7 +7311,7 @@ ONNX_OPERATOR_SET_SCHEMA(
                           inputProduct, dataInputTensorType.shape().dim(i).dim_value(), &inputProduct)) {
                     fail_shape_inference("Dimension product overflow in Reshape");
                   }
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }

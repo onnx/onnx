@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-reference = ["Pillow>=12.2.0"]
+reference = ["Pillow>=13.0.0"]
 
 [project.urls]
 Homepage = "https://onnx.ai/"

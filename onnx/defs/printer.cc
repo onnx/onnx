@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/safe_math.h"
@@ -92,7 +93,7 @@ std::vector<int32_t> UnpackSubByteData(const TensorProto& tensor, int bits, bool
         tensor.dims(), [&](const char* msg) { fail_shape_inference(msg, " for tensor: ", tensor.name()); }));
     const uint64_t elements_per_entry = 8 / static_cast<uint64_t>(bits);
     const uint64_t required = (count / elements_per_entry) + (count % elements_per_entry != 0 ? 1 : 0);
-    if (static_cast<uint64_t>(tensor.int32_data_size()) != required) {
+    if (std::cmp_not_equal(tensor.int32_data_size(), required)) {
       fail_shape_inference(
           "Data size mismatch. Tensor: ",
           tensor.name(),
@@ -810,8 +811,23 @@ void ProtoPrinter::print(const FunctionProto& fn) {
   output_ << "\n>\n";
   printId(fn.name());
   output_ << " ";
-  if (fn.attribute_size() > 0)
-    printIdSet("<", ",", ">", fn.attribute());
+  if (fn.attribute_size() > 0 || fn.attribute_proto_size() > 0) {
+    // Attributes without a default value are printed as names, attributes
+    // with a default value (attribute_proto) as name: type = value.
+    output_ << "<";
+    const char* sep = "";
+    for (const auto& name : fn.attribute()) {
+      output_ << sep;
+      printId(name);
+      sep = ",";
+    }
+    for (const auto& attr : fn.attribute_proto()) {
+      output_ << sep;
+      print(attr);
+      sep = ",";
+    }
+    output_ << ">";
+  }
   printIdSet("(", ", ", ")", fn.input());
   output_ << " => ";
   printIdSet("(", ", ", ")", fn.output());
