@@ -30,6 +30,7 @@
 #include "onnx/version_converter/adapters/cast_28_27.h"
 #include "onnx/version_converter/adapters/cast_9_8.h"
 #include "onnx/version_converter/adapters/clip_10_11.h"
+#include "onnx/version_converter/adapters/clip_11_10.h"
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
@@ -401,6 +402,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMin", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Clip_11_10>());
     // Compress-11 accepts a negative axis; Compress-9 does not.
     registerAdapter("Compress", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       if (node->hasAttribute(kaxis)) {
