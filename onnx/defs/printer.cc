@@ -810,8 +810,23 @@ void ProtoPrinter::print(const FunctionProto& fn) {
   output_ << "\n>\n";
   printId(fn.name());
   output_ << " ";
-  if (fn.attribute_size() > 0)
-    printIdSet("<", ",", ">", fn.attribute());
+  if (fn.attribute_size() > 0 || fn.attribute_proto_size() > 0) {
+    // Attributes without a default value are printed as names, attributes
+    // with a default value (attribute_proto) as name: type = value.
+    output_ << "<";
+    const char* sep = "";
+    for (const auto& name : fn.attribute()) {
+      output_ << sep;
+      printId(name);
+      sep = ",";
+    }
+    for (const auto& attr : fn.attribute_proto()) {
+      output_ << sep;
+      print(attr);
+      sep = ",";
+    }
+    output_ << ">";
+  }
   printIdSet("(", ", ", ")", fn.input());
   output_ << " => ";
   printIdSet("(", ", ", ")", fn.output());

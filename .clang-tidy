@@ -51,7 +51,6 @@ Checks: >-
   -modernize-return-braced-init-list,
   -modernize-use-auto,
   -modernize-use-constraints,
-  -modernize-use-designated-initializers,
   -modernize-use-integer-sign-comparison,
   -modernize-use-ranges,
   -modernize-use-starts-ends-with,
@@ -80,9 +79,9 @@ Checks: >-
   -readability-use-concise-preprocessor-directives,
 
 # Checks that only fire on C++20 or later (modernize-use-constraints,
-# modernize-use-designated-initializers, modernize-use-integer-sign-comparison,
-# modernize-use-ranges, modernize-use-starts-ends-with,
-# readability-container-contains, readability-redundant-typename) stay disabled
+# modernize-use-integer-sign-comparison, modernize-use-ranges,
+# modernize-use-starts-ends-with, readability-container-contains,
+# readability-redundant-typename) stay disabled
 # for now and are enabled in follow-up changes, one check per change.
 
 # Lint ONNX headers; exclude generated *.pb.h, third_party, deps, and hidden build/env dirs.
