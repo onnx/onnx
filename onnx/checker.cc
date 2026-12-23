@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/file_utils.h"
@@ -427,7 +428,7 @@ static void check_external_data_size(
     available = requested;
   }
   const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-  if (expected_bytes > 0 && available < static_cast<std::uintmax_t>(expected_bytes)) {
+  if (expected_bytes > 0 && std::cmp_less(available, expected_bytes)) {
     if (file_size.has_value() || length.has_value()) {
       fail_check_with_code(
           error_code::kExternalDataOutOfRange,
@@ -617,7 +618,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored in raw_data field");
     }
     const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-    if (expected_bytes > 0 && static_cast<int64_t>(tensor.raw_data().size()) < expected_bytes) {
+    if (expected_bytes > 0 && std::cmp_less(tensor.raw_data().size(), expected_bytes)) {
       fail_check(
           "TensorProto (tensor name: ",
           tensor.name(),
@@ -1043,13 +1044,13 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
     switch (indices.dims().size()) {
       case 1:
         // Indices in linearized format
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") has ", indices.dims(0), " values, but NNZ is ", nnz);
         }
         break;
       case 2:
         // Check COO-style index. E.g., an index for a 3D tensor is a 3-tuple.
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") first dimension size does not equal NNZ.");
         }
         if (indices.dims(1) != dense_rank) {
@@ -1080,7 +1081,7 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
           break;
         }
       }
-      if (static_cast<uint64_t>(nnz) > static_cast<uint64_t>(dense_size)) {
+      if (std::cmp_greater(nnz, dense_size)) {
         fail_check(
             "Sparse tensor (",
             values.name(),
