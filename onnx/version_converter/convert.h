@@ -443,6 +443,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     // LpPool-11 only clarified the documentation of auto_pad and strides.
     registerAdapter(std::make_unique<CompatibleAdapter>("LpPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
+    // MaxUnpool-11 only documented the default of strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("MaxUnpool", OpSetID(11), OpSetID(10)));
     // NonMaxSuppression-11 only clarified that boxes with IoU strictly greater than iou_threshold are suppressed.
     registerAdapter(std::make_unique<CompatibleAdapter>("NonMaxSuppression", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<OneHot_11_10>());
