@@ -50,6 +50,7 @@
 #include "onnx/version_converter/adapters/onehot_11_10.h"
 #include "onnx/version_converter/adapters/optional_ops.h"
 #include "onnx/version_converter/adapters/pad_10_11.h"
+#include "onnx/version_converter/adapters/pad_11_10.h"
 #include "onnx/version_converter/adapters/pad_18_17.h"
 #include "onnx/version_converter/adapters/pad_19_18.h"
 #include "onnx/version_converter/adapters/q_dq_21_20.h"
@@ -448,6 +449,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     // NonMaxSuppression-11 only clarified that boxes with IoU strictly greater than iou_threshold are suppressed.
     registerAdapter(std::make_unique<CompatibleAdapter>("NonMaxSuppression", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<OneHot_11_10>());
+    registerAdapter(std::make_unique<Pad_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL2", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSum", OpSetID(11), OpSetID(10)));
