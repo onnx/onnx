@@ -43,7 +43,7 @@ ProtoParseResult ParseWholeProto(google::protobuf::io::ZeroCopyInputStream& inpu
   const void* remaining_data = nullptr;
   int remaining_size = 0;
   const bool has_remaining_data = input.Next(&remaining_data, &remaining_size);
-  return {parsed, has_remaining_data};
+  return {.parsed = parsed, .has_remaining_data = has_remaining_data};
 }
 } // namespace detail
 
@@ -71,7 +71,9 @@ void LoadProtoFromPath(const std::string& proto_path, T& proto) {
   // (such as /dev/stdin) is still read to its end.
   ScopedFd fd(open(proto_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
   const int fd_flags = fd.get() < 0 ? -1 : fcntl(fd.get(), F_GETFL);
-  if (fd_flags < 0 || fcntl(fd.get(), F_SETFL, fd_flags & ~O_NONBLOCK) != 0) {
+  const int blocking_flags =
+      static_cast<int>(static_cast<unsigned int>(fd_flags) & ~static_cast<unsigned int>(O_NONBLOCK));
+  if (fd_flags < 0 || fcntl(fd.get(), F_SETFL, blocking_flags) != 0) {
     fail_check("Unable to open proto file: ", proto_path, ". Please check if it is a valid proto. ");
   }
   struct stat file_stat{};

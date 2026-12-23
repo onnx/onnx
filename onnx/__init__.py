@@ -174,7 +174,12 @@ def _load_bytes(f: IO[bytes] | str | os.PathLike) -> bytes:
             # A blocking open of a FIFO waits until a writer appears, possibly
             # forever. Open without blocking, then restore blocking reads so a
             # pipe with a writer (such as /dev/stdin) is read to its end.
-            fd = os.open(f, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            fd = os.open(
+                f,
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+            )
             try:
                 os.set_blocking(fd, True)
             except BaseException:
