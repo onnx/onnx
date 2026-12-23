@@ -19,6 +19,7 @@
 #include "onnx/common/common.h"
 #include "onnx/common/constants.h"
 #include "onnx/common/file_utils.h"
+#include "onnx/common/path.h"
 #include "onnx/common/proto_util.h"
 #include "onnx/common/scoped_resource.h"
 #include "onnx/defs/data_type_utils.h"
@@ -911,17 +912,21 @@ void InferShapes(
   InferShapes(model, schema_registry, options, generated_shape_data_by_name);
   // Save the inferred model to the original model path
   // Use SerializeToString instead of SerializeToOstream due to LITE_PROTO
-  std::fstream output(save_path, std::ios::out | std::ios::trunc | std::ios::binary);
   std::string model_string;
   // Protobuf marks SerializeToString nodiscard, so check it explicitly.
   if (!model.SerializeToString(&model_string)) {
     fail_check("Unable to serialize the inferred model for the target path: ", save_path);
   }
-  ONNX_TRY {
-    output << model_string;
+  // Convert like LoadProtoFromPath does, so non-ASCII paths work on Windows.
+  std::fstream output(utf8_to_path(save_path), std::ios::out | std::ios::trunc | std::ios::binary);
+  // A stream that failed to open does not throw, so check its state explicitly.
+  if (!output.good()) {
+    fail_check("Unable to open the target path to save the inferred model: ", save_path);
   }
-  ONNX_CATCH(...) {
-    fail_check("Unable to save inferred model to the target path:", save_path);
+  output << model_string;
+  output.flush();
+  if (!output.good()) {
+    fail_check("Unable to save inferred model to the target path: ", save_path);
   }
 }
 

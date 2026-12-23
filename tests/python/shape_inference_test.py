@@ -15860,6 +15860,29 @@ class TestShapeInference(TestShapeInferenceHelper):
         ):
             onnx.shape_inference.infer_shapes(Path("model.onnx"))
 
+    def test_infer_shapes_path_unwritable_output_raises(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(
+            '<ir_version: 8, opset_import: ["" : 18]> g (float[2] X) => (Y) { Y = Identity(X) }'
+        )
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        with pytest.raises(onnx.checker.ValidationError, match="Unable to open"):
+            onnx.shape_inference.infer_shapes_path(
+                model_path, tmp_path / "missing_dir" / "out.onnx"
+            )
+
+    def test_infer_shapes_path_non_ascii(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(
+            '<ir_version: 8, opset_import: ["" : 18]> g (float[2] X) => (Y) { Y = Identity(X) }'
+        )
+        model_dir = tmp_path / "모델_模型_modèle"
+        model_dir.mkdir()
+        model_path = model_dir / "model.onnx"
+        output_path = model_dir / "추론.onnx"
+        onnx.save(model, model_path)
+        onnx.shape_inference.infer_shapes_path(model_path, output_path)
+        assert onnx.load(output_path) == onnx.shape_inference.infer_shapes(model)
+
     _OPSET_RANGE_MODEL = """
         <ir_version: 8, opset_import: ["" : 18, "local" : 1]>
         agraph (float[2, 3] X) => (Y, Z) {
