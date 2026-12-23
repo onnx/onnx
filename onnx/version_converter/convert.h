@@ -42,6 +42,7 @@
 #include "onnx/version_converter/adapters/group_normalization_20_21.h"
 #include "onnx/version_converter/adapters/group_normalization_21_20.h"
 #include "onnx/version_converter/adapters/hamming_window.h"
+#include "onnx/version_converter/adapters/if_11_10.h"
 #include "onnx/version_converter/adapters/maxpool_8_7.h"
 #include "onnx/version_converter/adapters/mean_variance_normalization_29_28.h"
 #include "onnx/version_converter/adapters/nd_indices_29_28.h"
@@ -432,6 +433,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
       return node;
     });
+    registerAdapter(std::make_unique<If_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
     // Loop-11 allows a loop without loop-carried dependencies; Loop-1, which opset 10 uses, requires at least one.
     registerAdapter("Loop", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
