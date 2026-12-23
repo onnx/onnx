@@ -61,6 +61,7 @@
 #include "onnx/version_converter/adapters/resize_10_11.h"
 #include "onnx/version_converter/adapters/resize_11_10.h"
 #include "onnx/version_converter/adapters/resize_12_13.h"
+#include "onnx/version_converter/adapters/resize_13_12.h"
 #include "onnx/version_converter/adapters/resize_18_17.h"
 #include "onnx/version_converter/adapters/scan_11_10.h"
 #include "onnx/version_converter/adapters/scan_8_9.h"
@@ -721,6 +722,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<AxesInputToAttribute>("ReduceSum", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Squeeze", OpSetID(13), OpSetID(12)));
     registerAdapter(std::make_unique<AxesInputToAttribute>("Unsqueeze", OpSetID(13), OpSetID(12)));
+    registerAdapter(std::make_unique<Resize_13_12>());
     registerAdapter(std::make_unique<Split_13_12>());
     registerAdapter(std::make_unique<Softmax_13_12>("Softmax"));
     registerAdapter(std::make_unique<Softmax_13_12>("LogSoftmax"));
