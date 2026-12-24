@@ -39,6 +39,7 @@ __all__ = [
     "AveragePool_11",
     "AveragePool_19",
     "BatchNormalization_6",
+    "BatchNormalization_7",
     "BatchNormalization_9",
     "BatchNormalization_14",
     "Bernoulli",
@@ -323,6 +324,7 @@ from onnx.reference.ops.op_average_pool import (
 )
 from onnx.reference.ops.op_batch_normalization import (
     BatchNormalization_6,
+    BatchNormalization_7,
     BatchNormalization_9,
     BatchNormalization_14,
 )
