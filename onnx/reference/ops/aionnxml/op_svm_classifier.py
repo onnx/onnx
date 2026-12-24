@@ -30,7 +30,7 @@ def multiclass_probability(k, R):
         Q[t, :t] = Q[:t, t]
 
         Q[t, t] += (R[t + 1 :, t] ** 2).sum()
-        Q[t, t + 1 :] = -R[t + 1 :, t] @ R[t, t + 1 :]
+        Q[t, t + 1 :] = -R[t + 1 :, t] * R[t, t + 1 :]
 
     for _ in range(max_iter):
         # stopping condition, recalculate QP,pQP for numerical accuracy

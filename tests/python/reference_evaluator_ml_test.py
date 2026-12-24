@@ -2240,6 +2240,57 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert_allclose(got[0], expected[0])
 
     @staticmethod
+    def _get_test_svm_classifier_multiclass_probability(probs):
+        # With zero coefficients every pairwise decision value is rho, and with
+        # prob_a=-1, prob_b=0 the pairwise probability is sigmoid(rho).
+        # rho[ij] = log(p_i / p_j) gives r_ij = p_i / (p_i + p_j), and the
+        # pairwise coupling (Wu, Lin and Weng, method 2, as in libsvm) must
+        # recover p up to its stopping tolerance.
+        k = len(probs)
+        pairs = list(itertools.combinations(range(k), 2))
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
+        In = make_tensor_value_info("I", TensorProto.INT64, [None])
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
+        node = make_node(
+            "SVMClassifier",
+            ["X"],
+            ["I", "Y"],
+            domain="ai.onnx.ml",
+            classlabels_ints=list(range(k)),
+            coefficients=[0.0] * ((k - 1) * k),
+            support_vectors=np.eye(k, 2).ravel().tolist(),
+            kernel_type="LINEAR",
+            prob_a=[-1.0] * len(pairs),
+            prob_b=[0.0] * len(pairs),
+            rho=[float(np.log(probs[i] / probs[j])) for i, j in pairs],
+            vectors_per_class=[1] * k,
+        )
+        graph = make_graph([node], "ml", [X], [In, Y])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model)
+        return model
+
+    @pytest.mark.parametrize(
+        "probs", [[0.6, 0.3, 0.1], [0.1, 0.2, 0.3, 0.4], [0.05, 0.5, 0.25, 0.2]]
+    )
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_svm_classifier_multiclass_probability(self, probs):
+        model = self._get_test_svm_classifier_multiclass_probability(probs)
+        x = np.array([[0.5, -1.0], [2.0, 3.0]], dtype=np.float32)
+        got = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_allclose(got[1], np.tile(probs, (2, 1)), atol=5e-3)
+
+    @pytest.mark.parametrize(
+        "probs", [[0.6, 0.3, 0.1], [0.1, 0.2, 0.3, 0.4], [0.05, 0.5, 0.25, 0.2]]
+    )
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.skipif(not has_onnxruntime(), reason="onnxruntime not installed")
+    def test_svm_classifier_multiclass_probability_onnxruntime(self, probs):
+        model = self._get_test_svm_classifier_multiclass_probability(probs)
+        x = np.array([[0.5, -1.0], [2.0, 3.0]], dtype=np.float32)
+        self._check_ort(model, {"X": x}, atol=1e-5)
+
+    @staticmethod
     def _get_test_svm_regressor_linear(post_transform, one_class=0):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None])
