@@ -1784,6 +1784,59 @@ class TestReferenceEvaluator:
         expected = 1 / (x + 0.5)
         assert_allclose(got, expected)
 
+    def test_custom_node_in_local_function(self):
+        class InvAlpha(OpRun):
+            op_domain = "custom"
+
+            def _run(self, x, alpha=None):
+                return (1 / (x + alpha),)
+
+        # Outer calls Inner, which forwards its attribute to the custom node.
+        model = parser.parse_model("""
+            <ir_version: 10, opset_import: ["" : 21, "local" : 1, "custom" : 1]>
+            g (float[N] X) => (float[N] Y) {
+                Y = local.Outer (X)
+            }
+            <domain: "local", opset_import: ["" : 21, "custom" : 1]>
+            Inner <alpha> (x) => (y) {
+                y = custom.InvAlpha <alpha: float = @alpha> (x)
+            }
+            <domain: "local", opset_import: ["" : 21, "local" : 1]>
+            Outer (x) => (y) {
+                y = local.Inner <alpha = 0.5> (x)
+            }
+        """)
+        x = np.array([0.5, 1.5, 3.5], dtype=np.float32)
+        got = ReferenceEvaluator(model, new_ops=[InvAlpha]).run(None, {"X": x})[0]
+        assert_allclose(got, np.array([1, 0.5, 0.25], dtype=np.float32))
+
+    def test_overwritten_node_in_local_function(self):
+        class Abs(OpRun):
+            op_domain = ""
+
+            def _run(self, x):
+                return (np.abs(x) + 100,)
+
+        model = parser.parse_model("""
+            <ir_version: 10, opset_import: ["" : 21, "local" : 1]>
+            g (float[N] X, bool cond) => (float[N] Y, float[N] Z, float[N] T) {
+                Y = Abs (X)
+                Z, T = local.Func (X, cond)
+            }
+            <domain: "local", opset_import: ["" : 21]>
+            Func (x, cond) => (z, t) {
+                z = Abs (x)
+                t = If (cond) <
+                    then_branch = then_graph () => (then_out) { then_out = Abs (x) },
+                    else_branch = else_graph () => (else_out) { else_out = Neg (x) }
+                >
+            }
+        """)
+        feeds = {"X": np.array([-1, 2], dtype=np.float32), "cond": np.array(True)}
+        expected = np.array([101, 102], dtype=np.float32)
+        for got in ReferenceEvaluator(model, new_ops=[Abs]).run(None, feeds):
+            assert_array_equal(got, expected)
+
     def test_custom_no_output_tuple(self):
         class InvAlpha(OpRun):
             op_domain = "custom"
