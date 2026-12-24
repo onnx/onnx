@@ -51,11 +51,25 @@ int64_t compute_output_dim_for_range(const TensorProto* start, const TensorProto
     return static_cast<int64_t>(n);
   }
 
-  int64_t n = static_cast<int64_t>(ceil((1.0 * (limit_data[0] - start_data[0])) / delta_data[0]));
-
-  n = std::max<int64_t>(n, 0);
-
-  return n;
+  const double start_value = static_cast<double>(start_data[0]);
+  const double limit_value = static_cast<double>(limit_data[0]);
+  const double delta_value = static_cast<double>(delta_data[0]);
+  if (!std::isfinite(start_value) || !std::isfinite(limit_value) || !std::isfinite(delta_value)) {
+    fail_shape_inference("Inputs to 'Range' op must be finite for shape inference");
+  }
+  if (delta_value == 0.0) {
+    fail_shape_inference("Input 'delta' of 'Range' must not be zero");
+  }
+  const double count = ceil((limit_value - start_value) / delta_value);
+  if (count <= 0.0) {
+    return 0;
+  }
+  // 9223372036854775808.0 is 2^63, the first double above int64_t's range;
+  // converting it (or inf, from an overflowing quotient) would be UB.
+  if (!std::isfinite(count) || count >= 9223372036854775808.0) {
+    fail_shape_inference("The output dimension of 'Range' exceeds int64");
+  }
+  return static_cast<int64_t>(count);
 }
 
 } // namespace ONNX_NAMESPACE
