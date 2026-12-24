@@ -798,7 +798,9 @@ bool OpSchema::BuildContextDependentFunction(
     FunctionProto& function_proto,
     int requested_opset_version) const {
   if (requested_opset_version == OpSchema::kUninitializedSinceVersion)
-    requested_opset_version = since_version_;
+    requested_opset_version = opset_version_to_function_builder_.empty()
+        ? since_version_
+        : std::max(since_version_, opset_version_to_function_builder_.begin()->first);
 
   auto it = opset_version_to_function_builder_.upper_bound(requested_opset_version);
   if (opset_version_to_function_builder_.empty() || it == opset_version_to_function_builder_.begin()) {
