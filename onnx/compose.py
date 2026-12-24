@@ -112,7 +112,8 @@ def merge_graphs(
         g2 (GraphProto): Second graph
         io_map (list of pairs of string): The pairs of names [(out0, in0), (out1, in1), ...]
                                           representing outputs of the first graph and inputs of the second
-                                          to be connected
+                                          to be connected. An output can feed multiple inputs, but
+                                          each input can have only one source.
         inputs (list of string): Optional list of inputs to be included in the combined graph
                                  By default, all inputs not present in the ``io_map`` argument will be
                                  included in the combined model
@@ -156,7 +157,6 @@ def merge_graphs(
 
     io_map_g1_outs = {io[0] for io in io_map}
     io_map_g2_ins = {io[1] for io in io_map}
-    reversed_io_map = {in_name: out_name for out_name, in_name in io_map}
     g1_outs = {o.name for o in g1.output}
     g2_ins = {i.name for i in g2.input}
 
@@ -194,12 +194,18 @@ def merge_graphs(
             e2 = utils.Extractor(helper.make_model(g2))
             g2 = e2.extract_model(g2_inputs, g2_outputs).graph
 
-    # Check that input/output names specified in the io_map argument are valid input/output names
+    # Each input must have a single source, even if a pair is repeated.
+    reversed_io_map: dict[str, str] = {}
     for g1_out_name, g2_in_name in io_map:
         if g1_out_name not in g1_outs:
             raise ValueError(f"Output {g1_out_name} is not present in g1")
         if g2_in_name not in g2_ins:
             raise ValueError(f"Input {g2_in_name} is not present in g2")
+        previous = reversed_io_map.setdefault(g2_in_name, g1_out_name)
+        if previous != g1_out_name:
+            raise ValueError(
+                f"Input {g2_in_name} in g2 is connected to both {previous} and {g1_out_name} in g1"
+            )
 
     # Check for name collision
     overlapping_names = check_overlapping_names(g1, g2, io_map)
@@ -328,7 +334,8 @@ def merge_models(
         m2 (ModelProto): Second model
         io_map (list of pairs of string): The pairs of names [(out0, in0), (out1, in1), ...]
                                           representing outputs of the first graph and inputs of the second
-                                          to be connected
+                                          to be connected. An output can feed multiple inputs, but
+                                          each input can have only one source.
         inputs (list of string): Optional list of inputs to be included in the combined graph
                                  By default, all inputs not present in the ``io_map`` argument will be
                                  included in the combined model

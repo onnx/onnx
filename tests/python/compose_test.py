@@ -174,6 +174,17 @@ class TestComposeFunctions:
         io_map = [("B00", "B01"), ("B00", "B11"), ("B00", "B21")]
         self._test_merge_models(M1_DEF, M2_DEF, io_map, check_expectations)
 
+    def test_merge_rejects_conflicting_input_mappings(self) -> None:
+        m1, m2 = _load_model(M1_DEF), _load_model(M2_DEF)
+        with pytest.raises(ValueError, match=r"Input B01 .* B00 and B10"):
+            compose.merge_models(m1, m2, io_map=[("B00", "B01"), ("B10", "B01")])
+
+    def test_merge_accepts_repeated_mapping(self) -> None:
+        g1, g2 = _load_model(M1_DEF).graph, _load_model(M2_DEF).graph
+        pair = ("B00", "B01")
+        expected = compose.merge_graphs(g1, g2, io_map=[pair])
+        assert compose.merge_graphs(g1, g2, io_map=[pair, pair]) == expected
+
     def test_case_connect_same_output_drop_outputs(self) -> None:
         """Tests a scenario where we merge two models by connecting a single output in the first model
         to all the inputs in the second, while dropping the rest of the outputs in the first model
