@@ -901,7 +901,7 @@ ONNX_OPERATOR_SET_SCHEMA(
                           inputProduct, dataInputTensorType.shape().dim(i).dim_value(), &inputProduct)) {
                     fail_shape_inference("Dimension product overflow in Reshape");
                   }
-                } else if (i >= static_cast<int>(unresolvedZeros.size()) || !unresolvedZeros[i]) {
+                } else if (std::cmp_greater_equal(i, unresolvedZeros.size()) || !unresolvedZeros[i]) {
                   inputProductValid = false;
                   break;
                 }
@@ -1214,7 +1214,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               if (num_outputs < 1) {
                 fail_shape_inference("Attribute `num_outputs` value cannot be lower than 1");
               }
-              if (num_outputs < static_cast<int64_t>(ctx.getNumOutputs())) {
+              if (std::cmp_less(num_outputs, ctx.getNumOutputs())) {
                 fail_shape_inference(
                     "The 'num_outputs' attribute (",
                     num_outputs,
@@ -1248,7 +1248,7 @@ ONNX_OPERATOR_SET_SCHEMA(
               // 'num_outputs' would let a large attribute value force a huge allocation.
               const auto num_node_outputs = static_cast<size_t>(ctx.getNumOutputs());
               split.assign(num_node_outputs, chunk_size);
-              if (static_cast<int64_t>(num_node_outputs) == num_outputs) {
+              if (std::cmp_equal(num_node_outputs, num_outputs)) {
                 split.back() = last_chunk_size;
               }
             } else {
