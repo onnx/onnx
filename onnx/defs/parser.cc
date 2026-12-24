@@ -546,7 +546,7 @@ Common::Status OnnxParser::ParseFunctionInputOutput(IdList& idlist, ValueInfoLis
       if (NextIsType()) {
         SavePos();
         (void)ParseOptionalIdentifier();
-        const char after = NextChar();
+        const int after = NextChar();
         RestorePos();
         // A bare type keyword followed immediately by ',' or ')' is an untyped
         // input/output name (e.g. `Fn (x) => (seq)`), not a `Type Name` pair.
