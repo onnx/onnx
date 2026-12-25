@@ -22,6 +22,14 @@ class Unique(OpRun):
             axis = None
         if axis is None:
             y, indices, inverse_indices, counts = np.unique(x, True, True, True)
+        elif x.dtype.hasobject:
+            # NumPy cannot compare slices of object-backed string tensors. Compare
+            # lexicographic string ranks instead, then gather the original slices.
+            _, ranks = np.unique(x, return_inverse=True)
+            _, indices, inverse_indices, counts = np.unique(
+                ranks.reshape(x.shape), True, True, True, axis=axis
+            )
+            y = np.take(x, indices, axis=axis)
         else:
             y, indices, inverse_indices, counts = np.unique(
                 x, True, True, True, axis=axis
