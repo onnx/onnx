@@ -9982,6 +9982,19 @@ class TestReferenceEvaluator:
             np.full(expected_shape, 0.5),
         )
 
+    def test_affine_grid_long_axis_with_align_corners(self) -> None:
+        # The spacing is smaller than the old fixed endpoint tolerance of 1e-4.
+        width = 20003
+        theta = np.eye(2, 3, dtype=np.float32)[None, ...]
+        size = np.array([1, 1, 2, width], dtype=np.int64)
+        node = make_node("AffineGrid", ["theta", "size"], ["grid"], align_corners=1)
+
+        (grid,) = ReferenceEvaluator(node).run(None, {"theta": theta, "size": size})
+
+        assert grid.shape == (1, 2, width, 2)
+        expected_x = 2 * np.arange(width) / (width - 1) - 1
+        assert_allclose(grid[0, 0, :, 0], expected_x, atol=1e-6, rtol=0)
+
     def test_affine_grid_preserves_double_precision(self) -> None:
         translation = 2**-40
         theta = np.array(
