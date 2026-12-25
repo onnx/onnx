@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import math
+
 import ml_dtypes
 import numpy as np
 
@@ -46,16 +48,12 @@ def _compute_negative_log_likelihood_loss(
     elif ignore_index is not None:
         gather_weight = np.where(target == ignore_index, 0, 1).astype(dtype=cdtype)
 
-    # if input is 4-d and above, make it 3-d
+    # NumPy cannot infer -1 when the batch dimension is zero.
+    D = math.prod(input_shape[2:])
     if len(input_shape) != 3:
-        x = x.reshape((N, C, -1))
-        target = target.reshape((N, -1))
+        x = x.reshape((N, C, D))
+        target = target.reshape((N, D))
 
-    # Get a dimension from the reshaped input.
-    # If the original input shape is [N, C, H, W],
-    # the D here should be H * W because we reshape
-    # [N, C, H, W] to [N, C, H * W].
-    D = x.shape[2]
     neg_gather_element_input = np.zeros((N, D), dtype=cdtype)
     for i in range(N):
         for d in range(D):

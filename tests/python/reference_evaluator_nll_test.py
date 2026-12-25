@@ -48,6 +48,22 @@ def _negative_log_likelihood_loss(
     return loss
 
 
+@pytest.mark.parametrize("shape", [(0, 3), (0, 3, 2, 4)])
+@pytest.mark.parametrize("reduction", ["none", "sum"])
+def test_negative_log_likelihood_loss_empty_batch(shape, reduction):
+    x = np.empty(shape, dtype=np.float32)
+    target = np.empty((shape[0], *shape[2:]), dtype=np.int64)
+
+    loss = _negative_log_likelihood_loss(x, target, reduction=reduction)
+
+    assert loss.dtype == x.dtype
+    if reduction == "none":
+        assert loss.shape == target.shape
+    else:
+        assert loss.shape == ()
+        assert loss == 0
+
+
 def _many_targets(n=2, c=5, d=36000):
     # 72000 targets. The input of class c is -(c + 1) / 2, so the loss of a
     # target is (target + 1) / 2, which is exact in float16 and bfloat16.
