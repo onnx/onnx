@@ -430,17 +430,17 @@ ONNX_ML_OPERATOR_SET_SCHEMA(
 
           // Shape/Rank inference begins
 
-          // establish the number of classes
+          // Intercepts are optional. A single intercept can represent both binary classes.
+          const auto label_count = using_strings ? label_strs.size() : label_ints.size();
           std::vector<float> intercepts;
-          getRepeatedAttribute(ctx, "intercepts", intercepts);
-          int class_count = static_cast<int>(intercepts.size());
-          if (intercepts.size() == 1 &&
-              ((using_strings && label_strs.size() == 2) || (!using_strings && label_ints.size() == 2))) {
+          const bool has_intercepts = getRepeatedAttribute(ctx, "intercepts", intercepts);
+          auto class_count = has_intercepts ? intercepts.size() : label_count;
+          if (intercepts.size() == 1 && label_count == 2) {
             class_count = 2;
           }
 
           TensorShapeProto_Dimension batch_size_dim, class_count_dim;
-          class_count_dim.set_dim_value(class_count);
+          class_count_dim.set_dim_value(static_cast<int64_t>(class_count));
 
           if (hasNInputShapes(ctx, 1)) {
             const auto& input_shape = ctx.getInputTypeOrFail(0).tensor_type().shape();

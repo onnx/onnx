@@ -9274,6 +9274,45 @@ class TestShapeInference(TestShapeInferenceHelper):
             ],
         )
 
+    @pytest.mark.skipif(
+        not ONNX_ML, reason="ONNX_ML required to test ai.onnx.ml operators"
+    )
+    @pytest.mark.parametrize(
+        ("labels", "label_type", "classes"),
+        [
+            ({"classlabels_ints": [0, 1]}, TensorProto.INT64, 2),
+            ({"classlabels_strings": ["a", "b", "c"]}, TensorProto.STRING, 3),
+        ],
+    )
+    def test_linearclassifier_without_intercepts(
+        self, labels: dict[str, Any], label_type: int, classes: int
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, ("N", 2))],
+            [
+                make_node(
+                    "LinearClassifier",
+                    ["x"],
+                    ["y", "z"],
+                    domain=ONNX_ML_DOMAIN,
+                    coefficients=[1.0, 0.0] * classes,
+                    **labels,
+                )
+            ],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", label_type, ("N",)),
+                make_tensor_value_info("z", TensorProto.FLOAT, ("N", classes)),
+            ],
+            opset_imports=[
+                make_opsetid(ONNX_ML_DOMAIN, 1),
+                make_opsetid(ONNX_DOMAIN, 11),
+            ],
+        )
+
     def test_roialign_symbolic(self) -> None:
         graph = self._make_graph(
             [
