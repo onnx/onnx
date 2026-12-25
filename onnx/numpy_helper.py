@@ -78,11 +78,8 @@ def _unpack_4bit(
         A numpy array of int8/uint8 reshaped to dims.
     """
     result = np.empty([data.size * 2], dtype=data.dtype)
-    array_low = data & np.uint8(0x0F)
-    array_high = data & np.uint8(0xF0)
-    array_high >>= np.uint8(4)
-    result[0::2] = array_low
-    result[1::2] = array_high
+    result[0::2] = data & np.uint8(0x0F)
+    result[1::2] = data >> np.uint8(4)
     expected_elements = math.prod(dims)
     if result.size == expected_elements + 1:
         # handle single-element padding due to odd number of elements
