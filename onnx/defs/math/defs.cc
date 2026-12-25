@@ -2099,7 +2099,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::numeric_types_for_math_reduction_ir4(),
             "Constrain input and output types to numeric tensors.")
         .TypeConstraint("T2", {types::Int32, types::Int64}, "axis tensor can be int32 or int64 only")
-        .TypeAndShapeInferenceFunction(ONNX_NAMESPACE::propagateShapeAndTypeFromFirstInput));
+        .TypeAndShapeInferenceFunction(defs::math::utils::CumulativeOpShapeInference));
 
 ONNX_OPERATOR_SET_SCHEMA(
     CumSum,
@@ -2151,7 +2151,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::numeric_types_for_math_reduction_ir4(),
             "Constrain input and output types to numeric tensors.")
         .TypeConstraint("T2", {types::Int32, types::Int64}, "axis tensor can be int32 or int64 only")
-        .TypeAndShapeInferenceFunction(ONNX_NAMESPACE::propagateShapeAndTypeFromFirstInput));
+        .TypeAndShapeInferenceFunction(defs::math::utils::CumulativeOpShapeInference));
 
 static void LogCumSumExpShapeInference(InferenceContext& ctx) {
   propagateShapeAndTypeFromFirstInput(ctx);
