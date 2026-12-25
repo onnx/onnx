@@ -2124,6 +2124,52 @@ class TestReferenceEvaluator:
         expected = _vcelu1(x, alpha=alpha)
         assert_allclose(y, expected)
 
+    @pytest.mark.parametrize(
+        ("dtype", "value", "alpha"),
+        [(np.float32, -8.9, -0.1), (np.float64, -7.12, -0.01)],
+    )
+    def test_eval_celu_negative_alpha_intermediate_overflow(self, dtype, value, alpha):
+        x = np.array([value, -1e-7, 0.0, 1.0], dtype=dtype)
+        # ONNX FLOAT attributes are rounded to float32 even for double input.
+        attr = float(np.float32(alpha))
+        z = float(x[0]) / attr
+        half_exp = math.exp(z / 2)
+        expected = np.array(
+            [
+                half_exp * (attr * half_exp) - attr,
+                attr * math.expm1(float(x[1]) / attr),
+                0.0,
+                1.0,
+            ],
+            dtype=dtype,
+        )
+        with np.errstate(over="raise"):
+            y = Celu.eval(x, alpha=attr)
+        assert y.dtype == dtype
+        assert_allclose(y, expected, rtol=1e-6, atol=0)
+
+    def test_eval_celu_positive_input_no_overflow(self):
+        x = np.array(100.0, dtype=np.float32)
+        with np.errstate(over="raise"):
+            y = Celu.eval(x)
+        assert y.shape == x.shape
+        assert y.dtype == x.dtype
+        assert_array_equal(y, x)
+
+    def test_eval_celu_tiny_positive_alpha_no_overflow(self):
+        alpha = float(np.float32(1e-38))
+        x = np.array([-100.0, -alpha, 0.0, 1.0], dtype=np.float32)
+        with np.errstate(over="raise"):
+            y = Celu.eval(x, alpha=alpha)
+        assert y.dtype == x.dtype
+        # The far-negative input has already reached the -alpha limit.
+        assert_array_equal(y[[0, 2, 3]], np.array([-alpha, 0.0, 1.0], dtype=x.dtype))
+        # At x == -alpha, retain the subnormal result rather than saturating.
+        expected = np.float32(alpha * math.expm1(-1.0))
+        assert_allclose(
+            y[1], expected, rtol=0, atol=np.finfo(x.dtype).smallest_subnormal
+        )
+
     @pytest.mark.parametrize("op_type", ["Celu", "Elu", "Selu"])
     def test_eval_exponential_activation_precision(self, op_type):
         x = np.array([-1e-7], dtype=np.float32)
