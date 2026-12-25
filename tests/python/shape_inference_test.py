@@ -6093,6 +6093,53 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize("version", [11, 13])
+    def test_reduce_sum_axes_attribute_or_input(self, version: int) -> None:
+        # ReduceSum moved axes from an attribute to an input in opset 13.
+        if version == 11:
+            node = make_node("ReduceSum", ["x"], ["y"], axes=[-2], keepdims=0)
+            initializer = []
+        else:
+            node = make_node("ReduceSum", ["x", "axes"], ["y"], keepdims=0)
+            initializer = [make_tensor("axes", TensorProto.INT64, [1], [-2])]
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, ("batch", 3, 5))],
+            [node],
+            [],
+            initializer=initializer,
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, ("batch", 5))],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("omit_axes", [False, True])
+    @pytest.mark.parametrize("noop", [0, 1])
+    def test_reduce_sum_13_empty_axes(self, noop: int, omit_axes: bool) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, ("batch", 3, 5))],
+            [
+                make_node(
+                    "ReduceSum",
+                    ["x"] if omit_axes else ["x", "axes"],
+                    ["y"],
+                    keepdims=0,
+                    noop_with_empty_axes=noop,
+                )
+            ],
+            [],
+            initializer=[]
+            if omit_axes
+            else [make_tensor("axes", TensorProto.INT64, [0], [])],
+        )
+        expected = ("batch", 3, 5) if noop else ()
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, expected)],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, 13)],
+        )
+
     def test_reduce_op_shape_2_axis_opset13(self) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (24, 4, 11))],
