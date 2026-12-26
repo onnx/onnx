@@ -342,6 +342,95 @@ This version of the operator has been available since version 1 of the 'ai.onnx.
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>feature_vectorizer_inputdimensions_truncate_pad</summary>
+
+```python
+node = onnx.helper.make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[2, 4],
+)
+# X0 has more columns than inputdimensions[0] and is truncated;
+# X1 has fewer columns than inputdimensions[1] and is zero-padded.
+x0 = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+x1 = np.array([[7.0, 8.0], [9.0, 10.0]], dtype=np.float32)
+y = np.zeros((2, 6), dtype=np.float32)
+y[:, 0:2] = x0[:, 0:2]
+y[:, 2:4] = x1
+expect(
+    node,
+    inputs=[x0, x1],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer_inputdimensions_truncate_pad",
+)
+```
+
+</details>
+
+
+<details>
+<summary>feature_vectorizer_three_inputs</summary>
+
+```python
+node = onnx.helper.make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1", "X2"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[1, 2, 4],
+)
+x0 = np.array([[1.0], [2.0], [3.0]], dtype=np.float32)
+x1 = np.array([[4.0, 5.0], [6.0, 7.0], [8.0, 9.0]], dtype=np.float32)
+x2 = np.array(
+    [
+        [-1.0, -2.0, -3.0, -4.0],
+        [0.5, 0.25, 0.125, 0.0],
+        [10.0, 20.0, 30.0, 40.0],
+    ],
+    dtype=np.float32,
+)
+y = np.concatenate([x0, x1, x2], axis=1).astype(np.float32)
+expect(
+    node,
+    inputs=[x0, x1, x2],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer_three_inputs",
+)
+```
+
+</details>
+
+
+<details>
+<summary>feature_vectorizer_two_inputs</summary>
+
+```python
+node = onnx.helper.make_node(
+    "FeatureVectorizer",
+    inputs=["X0", "X1"],
+    outputs=["Y"],
+    domain="ai.onnx.ml",
+    inputdimensions=[2, 3],
+)
+x0 = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+x1 = np.array([[5.0, 6.0, 7.0], [8.0, 9.0, 10.0]], dtype=np.float32)
+y = np.concatenate([x0, x1], axis=1).astype(np.float32)
+expect(
+    node,
+    inputs=[x0, x1],
+    outputs=[y],
+    name="test_ai_onnx_ml_feature_vectorizer_two_inputs",
+)
+```
+
+</details>
+
+
 ### <a name="ai.onnx.ml.Imputer"></a><a name="ai.onnx.ml.imputer">**ai.onnx.ml.Imputer**</a>
 
   Replaces inputs that equal one value with another, leaving all other elements alone.<br>
