@@ -5,15 +5,19 @@ from __future__ import annotations
 
 import numpy as np
 
+from onnx import TensorProto
+from onnx.helper import tensor_dtype_to_np_dtype
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops.op_reduce_mean import _mean
 
 
 def _layer_normalization(
     X: np.ndarray,
     W: np.ndarray,
-    B: np.ndarray,
+    B: np.ndarray | None,
     axis: int = -1,
     epsilon: float = 1e-5,
+    stash_type: int = TensorProto.FLOAT,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     X_shape = X.shape
     X_rank = len(X_shape)
@@ -39,14 +43,15 @@ def _layer_normalization(
     # layer normalization is equivalent to conducting
     # standardization on each column vector (s.t. each
     # column has zero mean and unit variance).
-    x_mat = np.reshape(X.astype(np.float32), (row_number, col_number))
+    dtype = tensor_dtype_to_np_dtype(stash_type)
+    x_mat = np.reshape(X.astype(dtype), (row_number, col_number))
     # This computes mean for every x_mat's column.
-    x_mean = np.sum(x_mat, axis=1, keepdims=True) / col_number
+    x_mean = _mean(x_mat, axes=(1,), keepdims=True)
     x_diff = x_mat - x_mean
     x_squared_diff = x_diff * x_diff
     # This computes variance for every x_mat's column.
-    variance = np.sum(x_squared_diff, axis=1, keepdims=True) / col_number
-    variance_eps = variance + epsilon
+    variance = _mean(x_squared_diff, axes=(1,), keepdims=True)
+    variance_eps = variance + np.asarray(epsilon, dtype=dtype)
     std_dev = np.sqrt(variance_eps)
     inv_std_dev = np.reciprocal(std_dev)
     # Standardization step. y_mat is zero-mean and unit-variance.
@@ -66,8 +71,12 @@ def _layer_normalization(
 
 class LayerNormalization(OpRun):
     def _run(self, X, Scale, B=None, axis=None, epsilon=None, stash_type=None):
-        if stash_type != 1:
+        if stash_type is None:
+            stash_type = TensorProto.FLOAT
+        if stash_type not in (TensorProto.FLOAT, TensorProto.BFLOAT16):
             raise NotImplementedError(
-                f"LayerNormalization not implemented for stash_type={stash_type} != 1."
+                f"LayerNormalization not implemented for stash_type={stash_type}."
             )
-        return _layer_normalization(X, Scale, B, axis=axis, epsilon=epsilon)
+        return _layer_normalization(
+            X, Scale, B, axis=axis, epsilon=epsilon, stash_type=stash_type
+        )
