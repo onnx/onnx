@@ -1284,6 +1284,66 @@ class TestReferenceEvaluator:
         assert len(out_s) == 1
         assert_array_equal(out_s[0], x)
 
+        # STRING optional tensor and sequence accept Unicode NumPy arrays (and Cast(to=STRING))
+        str_tensor_tp = onnx.helper.make_tensor_type_proto(TensorProto.STRING, [2])
+        str_seq_tp = make_sequence_type_proto(str_tensor_tp)
+        opt_str_tensor_tp = onnx.helper.make_optional_type_proto(str_tensor_tp)
+        opt_str_seq_tp = onnx.helper.make_optional_type_proto(str_seq_tp)
+
+        str_tensor_graph = make_graph(
+            [
+                make_node("Optional", ["S"], ["opt"], type=str_tensor_tp),
+                make_node("OptionalGetElement", ["opt"], ["out"]),
+            ],
+            "non_empty_opt_str_tensor",
+            [make_tensor_value_info("S", TensorProto.STRING, [2])],
+            [
+                make_value_info("opt", opt_str_tensor_tp),
+                make_tensor_value_info("out", TensorProto.STRING, [2]),
+            ],
+        )
+        str_tensor_model = make_model(
+            str_tensor_graph, opset_imports=[make_opsetid("", 18)]
+        )
+        check_model(str_tensor_model)
+        s_unicode = np.array(["a", "bc"])
+        assert s_unicode.dtype.kind == "U"
+        opt_str, out_str = ReferenceEvaluator(str_tensor_model).run(
+            None, {"S": s_unicode}
+        )
+        assert_array_equal(opt_str, s_unicode)
+        assert_array_equal(out_str, s_unicode)
+        with pytest.raises(TypeError):
+            ReferenceEvaluator(str_tensor_model).run(
+                None, {"S": np.array([1, 2], dtype=np.int64)}
+            )
+
+        str_seq_graph = make_graph(
+            [
+                make_node("Cast", ["I"], ["S"], to=TensorProto.STRING),
+                make_node("SequenceConstruct", ["S"], ["seq"]),
+                make_node("Optional", ["seq"], ["opt"], type=str_seq_tp),
+                make_node("OptionalGetElement", ["opt"], ["out"]),
+            ],
+            "non_empty_opt_str_seq",
+            [make_tensor_value_info("I", TensorProto.INT64, [2])],
+            [
+                make_value_info("opt", opt_str_seq_tp),
+                make_value_info("out", str_seq_tp),
+            ],
+        )
+        str_seq_model = make_model(str_seq_graph, opset_imports=[make_opsetid("", 18)])
+        check_model(str_seq_model)
+        opt_str_seq, out_str_seq = ReferenceEvaluator(str_seq_model).run(
+            None, {"I": np.array([1, 2], dtype=np.int64)}
+        )
+        assert isinstance(opt_str_seq, list)
+        assert len(opt_str_seq) == 1
+        assert_array_equal(opt_str_seq[0], np.array(["1", "2"]))
+        assert isinstance(out_str_seq, list)
+        assert len(out_str_seq) == 1
+        assert_array_equal(out_str_seq[0], np.array(["1", "2"]))
+
     def test_if_optional_output_both_branches(self):
         tensor_tp = onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, [5])
         seq_tp = make_sequence_type_proto(tensor_tp)
