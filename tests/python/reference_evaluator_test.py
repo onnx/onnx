@@ -3410,6 +3410,36 @@ class TestReferenceEvaluator:
 
     @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
     @pytest.mark.parametrize(
+        "dtype, type_name", [(np.float16, "float16"), (ml_dtypes.bfloat16, "bfloat16")]
+    )
+    @pytest.mark.parametrize(
+        "reduction, initial, update, count, expected",
+        [("add", 2048, 1, 16, 2064), ("mul", 1, 1.5, 8, 1.5**8)],
+    )
+    def test_scatter_low_precision_repeated_index(
+        self, op, dtype, type_name, reduction, initial, update, count, expected
+    ):
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 8, opset_import: ["" : 16]>
+            scatter ({type_name}[{count}, 1] data, int64[{count}, 1] indices,
+                     {type_name}[{count}, 1] updates) => ({type_name}[{count}, 1] output) {{
+                output = {op}<reduction = "{reduction}">(data, indices, updates)
+            }}
+        """)
+        onnx.checker.check_model(model, full_check=True)
+        data = np.full((count, 1), initial, dtype=dtype)
+        indices = np.zeros((count, 1), dtype=np.int64)
+        updates = np.full_like(data, update)
+        want = data.copy()
+        want[0, 0] = expected
+        got = ReferenceEvaluator(model).run(
+            None, {"data": data, "indices": indices, "updates": updates}
+        )[0]
+        assert got.dtype == data.dtype
+        np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    @pytest.mark.parametrize(
         "dtype, type_name",
         [
             (np.float16, "float16"),

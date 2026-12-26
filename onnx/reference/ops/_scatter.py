@@ -3,9 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.ops.op_reduce_mean import _mean
+
+
+def scatter_accumulator(data, reduction):
+    # Repeated indices would otherwise round the running sum or product after
+    # every update, even when the final value is exactly representable.
+    if reduction in ("add", "mul") and data.dtype in (np.float16, ml_dtypes.bfloat16):
+        return data.astype(np.float32)
+    return np.copy(data)
 
 
 def scatter_mean(data, update_pairs):
