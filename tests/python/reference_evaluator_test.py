@@ -933,6 +933,58 @@ class TestReferenceEvaluator:
         out, _err = capsys.readouterr()
         assert "Identity" in out
 
+    @pytest.mark.parametrize("level", [3, 4])
+    def test_reference_evaluator_sequence_map_verbose(
+        self, level, capsys: pytest.CaptureFixture
+    ):
+        class ReturnMapSequence(OpRun):
+            op_domain = "custom"
+
+            def _run(self, x):
+                return ([{"a": float(x[0])}],)
+
+        seq_map_type = make_sequence_type_proto(
+            onnx.helper.make_map_type_proto(
+                TensorProto.STRING,
+                onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, []),
+            )
+        )
+        graph = make_graph(
+            [make_node("ReturnMapSequence", ["X"], ["Y"], domain="custom")],
+            "test_sequence_map_verbose",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [make_value_info("Y", seq_map_type)],
+        )
+        model = make_model(
+            graph, opset_imports=[make_opsetid("", 18), make_opsetid("custom", 1)]
+        )
+        sess = ReferenceEvaluator(model, verbose=level, new_ops=[ReturnMapSequence])
+        (result,) = sess.run(None, {"X": np.array([1.0], dtype=np.float32)})
+        assert result == [{"a": 1.0}]
+
+        out, _err = capsys.readouterr()
+        assert " + Y: {'a': 1.0}\n" in out
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ([{"a": 1.0}], "{'a': 1.0}"),
+            ([1, 2], "1, 2"),
+            ([None], "None"),
+            ([[{"a": 1.0}]], "{'a': 1.0}"),
+        ],
+    )
+    def test_reference_evaluator_log_arg_sequence(self, value, expected):
+        graph = make_graph(
+            [make_node("Identity", ["X"], ["Y"])],
+            "test_log_arg_sequence",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [1])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        sess = ReferenceEvaluator(model, verbose=3)
+        assert sess._log_arg(value) == expected
+
     def test_reference_evaluator_lr(self):
         lr, f = TestReferenceEvaluator._linear_regression()
         x = np.array([[0, 1], [2, 3]], dtype=np.float32)
