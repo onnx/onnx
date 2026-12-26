@@ -136,6 +136,33 @@ def run_ort_inference(onnx_model):
     )
 
 
+def make_average_pool_reference_evaluator(
+    x_shape: list[int],
+    *,
+    kernel_shape: list[int],
+    strides: list[int],
+    ceil_mode: int = 0,
+    count_include_pad: int = 0,
+    pads: list[int] | None = None,
+) -> ReferenceEvaluator:
+    node_attrs: dict[str, object] = {
+        "kernel_shape": kernel_shape,
+        "strides": strides,
+        "ceil_mode": ceil_mode,
+        "count_include_pad": count_include_pad,
+    }
+    if pads is not None:
+        node_attrs["pads"] = pads
+    node = make_node("AveragePool", ["X"], ["Y"], **node_attrs)
+    graph = make_graph(
+        [node],
+        "average_pool",
+        [make_tensor_value_info("X", TensorProto.FLOAT, x_shape)],
+        [make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+    )
+    return ReferenceEvaluator(make_model(graph, opset_imports=[make_opsetid("", 22)]))
+
+
 def make_max_unpool_reference_evaluator(
     x_type: int,
     x_shape: tuple[int, ...],
@@ -3020,6 +3047,53 @@ class TestReferenceEvaluator:
         )
 
         assert_allclose(got1[0], expected)
+
+    @pytest.mark.parametrize(
+        "pads,count_include_pad,expected",
+        [
+            (None, 1, [3.0, 8.0]),  # ceil-only padding must not be counted
+            ([0, 1], 1, [3.0, 4.0]),  # declared padding is counted
+            (None, 0, [3.0, 8.0]),  # no padding counted
+        ],
+    )
+    def test_average_pool_ceil_mode_ignores_non_declared_padding(
+        self, pads: list[int] | None, count_include_pad: int, expected: list[float]
+    ) -> None:
+        x = np.array([[[2, 4, 8]]], dtype=np.float32)
+        ref = make_average_pool_reference_evaluator(
+            [1, 1, 3],
+            kernel_shape=[2],
+            strides=[2],
+            ceil_mode=1,
+            count_include_pad=count_include_pad,
+            pads=pads,
+        )
+        (y,) = ref.run(None, {"X": x})
+        assert_array_equal(y.ravel(), np.array(expected, dtype=np.float32))
+
+    @pytest.mark.parametrize(
+        "ceil_mode,expected",
+        [
+            (0, [np.nan]),
+            (1, [np.nan, 8.0]),
+        ],
+    )
+    def test_average_pool_ceil_mode_preserves_input_nan(
+        self, ceil_mode: int, expected: list[float]
+    ) -> None:
+        # Genuine NaN values in the input must propagate to the output; only
+        # the synthetic ceil-mode padding may be excluded from the average.
+        x = np.array([[[2, np.nan, 8]]], dtype=np.float32)
+        ref = make_average_pool_reference_evaluator(
+            [1, 1, 3],
+            kernel_shape=[2],
+            strides=[2],
+            ceil_mode=ceil_mode,
+            count_include_pad=1,
+            pads=[0, 0],
+        )
+        (y,) = ref.run(None, {"X": x})
+        assert_array_equal(y.ravel(), np.array(expected, dtype=np.float32))
 
     @pytest.mark.parametrize(
         ("spatial_rank", "dtype", "tensor_type"),
