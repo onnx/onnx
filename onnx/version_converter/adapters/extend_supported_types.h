@@ -73,6 +73,7 @@ struct ExtendSupportedTypes final : public Adapter {
 
     bool castInput = (node->kind() != kConstant);
     bool castOutput = (node->kind() != kGreater && node->kind() != kLess);
+    // NOLINTNEXTLINE(readability-container-contains)
     if (castInput && supported_version8_types.find(input_type) == supported_version8_types.end()) {
       for (size_t i = 0; i < inputs.size(); i++) {
         Node* pre_cast = create_cast_op(
@@ -85,6 +86,7 @@ struct ExtendSupportedTypes final : public Adapter {
         node->replaceInput(i, pre_cast->output());
       }
     }
+    // NOLINTNEXTLINE(readability-container-contains)
     if (castOutput && supported_version8_types.find(output_type) == supported_version8_types.end()) {
       const use_list original_uses(node->output()->uses());
       node->output()->setElemType(TensorProto_DataType::TensorProto_DataType_FLOAT);
