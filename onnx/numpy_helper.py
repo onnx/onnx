@@ -604,12 +604,58 @@ def _map_key_type(key: Any) -> int:
     return int(helper.np_dtype_to_tensor_dtype(np.result_type(key)))
 
 
+def _merge_types(lhs: Any, rhs: Any) -> Any:
+    """Merges two results of _value_type, where None matches any type.
+
+    Raises:
+        TypeError: if the types differ.
+    """
+    if lhs is None:
+        return rhs
+    if rhs is None:
+        return lhs
+    if isinstance(lhs, tuple) and isinstance(rhs, tuple):
+        return tuple(_merge_types(a, b) for a, b in zip(lhs, rhs, strict=True))
+    if lhs != rhs:
+        raise TypeError("The nested values do not share one type.")
+    return lhs
+
+
+def _value_type(value: onnx.TensorProto | onnx.SequenceProto | onnx.MapProto) -> Any:
+    """Returns the type of a value, ignoring tensor shapes.
+
+    Tensors give their data type, sequences ``("seq", elem_type, type of the
+    elements)`` and maps ``("map", key_type, type of the values)``. The type of
+    the elements of an empty sequence is None.
+
+    Raises:
+        TypeError: if the elements of a sequence do not share one type.
+    """
+    if isinstance(value, onnx.TensorProto):
+        return value.data_type
+    if isinstance(value, onnx.MapProto):
+        return ("map", value.key_type, _value_type(value.values))
+    elements: list[onnx.TensorProto | onnx.SequenceProto | onnx.MapProto] = [
+        *value.tensor_values,
+        *value.sequence_values,
+        *value.map_values,
+    ]
+    element_type = None
+    for element in elements:
+        element_type = _merge_types(element_type, _value_type(element))
+    return ("seq", value.elem_type, element_type)
+
+
 def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
     """Converts a Python dictionary into a map def.
 
     Integer, ``str`` and ``bytes`` keys are supported. ``str`` keys are stored
     UTF-8 encoded, so :func:`to_dict` returns them as ``bytes``; such a
     dictionary can be passed back to this function unchanged.
+
+    Values may be arrays, lists (stored as sequences) or dictionaries (stored
+    as maps). They must all share one type, including the types nested in lists
+    and dictionaries; only array shapes may differ.
 
     Args:
         dict_: Python dictionary
@@ -638,22 +684,40 @@ def from_dict(dict_: dict[Any, Any], name: str | None = None) -> onnx.MapProto:
         )
 
     values = list(dict_.values())
-    raw_value_type = np.result_type(values[0])
-    # Unicode storage widths differ in NumPy, but all use ONNX STRING.
-    if not all(
-        np.result_type(val) == raw_value_type
-        or (
-            np.issubdtype(raw_value_type, np.str_)
-            and np.issubdtype(np.result_type(val), np.str_)
+    if isinstance(values[0], (list, dict)):
+        # Sequence (list) and map (dict) values are stored as a sequence of
+        # sequences or of maps, so every value must be of that same kind.
+        value_kind = type(values[0])
+        values_match = all(isinstance(val, value_kind) for val in values)
+    else:
+        raw_value_type = np.result_type(values[0])
+        # Unicode storage widths differ in NumPy, but all use ONNX STRING.
+        values_match = all(
+            not isinstance(val, (list, dict))
+            and (
+                np.result_type(val) == raw_value_type
+                or (
+                    np.issubdtype(raw_value_type, np.str_)
+                    and np.issubdtype(np.result_type(val), np.str_)
+                )
+            )
+            for val in values
         )
-        for val in values
-    ):
+    if not values_match:
         raise TypeError(
             "The value type in the input dictionary is not the same "
             "for all values and therefore is not valid as a map."
         )
 
     value_seq = from_list(values)
+    if isinstance(values[0], (list, dict)):
+        try:
+            _value_type(value_seq)
+        except TypeError as exc:
+            raise TypeError(
+                "The nested value types in the input dictionary are not the same "
+                "for all values and therefore are not valid as a map."
+            ) from exc
 
     map_proto.key_type = key_type  # type: ignore[assignment]
     if key_type == onnx.TensorProto.STRING:
