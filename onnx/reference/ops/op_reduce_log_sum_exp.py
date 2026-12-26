@@ -3,15 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.ops._op import OpRunReduceNumpy
 
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+
 
 def compute_log_sum_exp(data, axes, keepdims):
     dtype = data.dtype
-    if dtype == np.float16:
-        # The exponential sum can overflow float16 even when its logarithm is finite.
+    if dtype in _LOW_PRECISION_FLOATS:
+        # The exponential sum can overflow float16 even when its logarithm is
+        # finite, and a bfloat16 sum stalls at 256.
         data = data.astype(np.float32)
     mx = data.max(axis=axes, keepdims=True)
     shift = np.where(np.isfinite(mx), mx, np.zeros_like(mx))
