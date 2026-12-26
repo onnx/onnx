@@ -60,7 +60,9 @@ jobs:
           python-version: '3.12'
       - run: |
           pip install -q check-jsonschema
-          python -m check_jsonschema --schemafile "https://cyclonedx.org/schema/bom-1.7.schema.json" sbom.cdx.json
+          # Resolve spdx.schema.json from the same CycloneDX release as the BOM schema.
+          schema_url="https://raw.githubusercontent.com/CycloneDX/specification/349314a9d7671d7d2ca5b711a725f49a73979da6/schema/bom-1.7.schema.json"  # 1.7.2
+          python -m check_jsonschema --schemafile "$schema_url" --base-uri "$schema_url" sbom.cdx.json
           python -m check_jsonschema --schemafile "https://raw.githubusercontent.com/openvex/spec/a68ccd19b15a9604d28ef66ebf33f27a772ba4ec/openvex_json_schema.json" .vex/*.openvex.json
 
   enforce-style:
