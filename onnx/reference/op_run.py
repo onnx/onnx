@@ -94,6 +94,20 @@ class SparseTensor:
     def dtype(self) -> Any:
         return self.values.dtype
 
+    def to_dense(self) -> np.ndarray:
+        """Returns the dense tensor, missing elements are zeros.
+
+        ``indices`` holds either the linearized indices of the values (1-D)
+        or their coordinates (2-D, one row per value).
+        """
+        dense = np.zeros(self.shape, dtype=self.values.dtype)
+        values = self.values.reshape(-1)
+        if self.indices.ndim == 1:
+            dense.reshape(-1)[self.indices] = values
+        else:
+            dense[tuple(self.indices.T)] = values
+        return dense
+
 
 def to_sparse_tensor(att: onnx.AttributeProto) -> SparseTensor:
     """Hosts a sparse tensor."""
@@ -295,7 +309,7 @@ class OpRun(abc.ABC):
         for init in graph.initializer:
             known.add(init.name)
         for sparse_init in graph.sparse_initializer:
-            known.add(sparse_init.name)  # type: ignore[attr-defined]
+            known.add(sparse_init.values.name)
         for inp in graph.input:
             known.add(inp.name)
         for node in graph.node:

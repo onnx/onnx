@@ -260,9 +260,8 @@ class ReferenceEvaluator:
             self.input_types_ = [i.type for i in self.onnx_graph_.input]
             self.output_names_ = [o.name for o in self.onnx_graph_.output]
             self.output_types_ = [i.type for i in self.onnx_graph_.output]
-            self.inits_ = list(self.onnx_graph_.initializer) + list(
-                self.onnx_graph_.sparse_initializer
-            )
+            self.inits_ = list(self.onnx_graph_.initializer)
+            self.sparse_inits_ = list(self.onnx_graph_.sparse_initializer)
             self.nodes_ = self.onnx_graph_.node
             all_types = {i.name: i.type for i in self.onnx_graph_.input}
             if hasattr(self.proto_, "value_info"):
@@ -273,6 +272,7 @@ class ReferenceEvaluator:
             self.input_names_ = list(proto.input)
             self.output_names_ = list(proto.output)
             self.inits_ = []
+            self.sparse_inits_ = []
             if isinstance(proto, NodeProto):
                 self.nodes_ = [proto]  # type: ignore[assignment]
             else:
@@ -403,6 +403,11 @@ class ReferenceEvaluator:
                 if onnx.external_data_helper.uses_external_data(init)
                 else onnx.numpy_helper.to_array(init)
             )
+        for sparse_init in self.sparse_inits_:
+            # A sparse initializer is a tensor stored in sparse format.
+            self.rt_inits_[sparse_init.values.name] = op_run.to_sparse_tensor(
+                sparse_init
+            ).to_dense()
         run_params = {
             "log": lambda pattern, *args: self._log(10, pattern, *args),
             "opsets": self.opsets,
