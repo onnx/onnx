@@ -392,6 +392,24 @@ class OpRun(abc.ABC):
             )
         return res
 
+    def _omitted_attribute_value(
+        self, name: str, linked_attributes: dict[str, Any]
+    ) -> Any:
+        """Returns the default value of an attribute whose reference is not set."""
+        definition = None if self._schema is None else self._schema.attributes.get(name)
+        if definition is None or definition.required:
+            raise ValueError(
+                f"Unable to find a value for linked attribute {name!r} in {linked_attributes!r} "
+                f"in node {type(self)}."
+            )
+        default = definition.default_value
+        if default.type == 0 or (
+            default.type == onnx.AttributeProto.TENSOR and default.t.data_type == 0
+        ):
+            # The default value is undefined, it depends on the inputs.
+            return None
+        return self._extract_attribute_value(default, definition)
+
     def run(self, *args, linked_attributes=None, context=None, bindings=None):
         """Calls method ``_run``, catches exceptions,
         displays a longer error message.
@@ -440,12 +458,15 @@ class OpRun(abc.ABC):
             for att in self.attributes_names_:
                 v = getattr(self, att)
                 if isinstance(v, RefAttrName):
-                    if v.name not in linked_attributes:
-                        raise ValueError(
-                            f"Unable to find a value for linked attribute {att!r} in {linked_attributes!r} "
-                            f"in node {type(self)}."
+                    if v.name in linked_attributes:
+                        overridden_attributes[att] = linked_attributes[v.name]
+                    else:
+                        # The calling node does not set the function attribute,
+                        # so the referring attribute is omitted (see IR.md) and
+                        # the operator default applies.
+                        overridden_attributes[att] = self._omitted_attribute_value(
+                            att, linked_attributes
                         )
-                    overridden_attributes[att] = linked_attributes[v.name]
 
         self._log("-- begin %s.run(%d inputs)", self.__class__.__name__, len(args))
         kwargs = {}
@@ -638,9 +659,11 @@ class OpFunction(OpRun):
         self.impl_ = impl
         # The function implementation is the same whenever the function is called
         # but the attributes may be different at every call.
+        # An attribute the calling node does not set is omitted.
         self.attributes_ = {
             name: getattr(self, name)
             for name in getattr(self.impl_, "attributes_", attributes)  # type: ignore[union-attr]
+            if hasattr(self, name)
         }
 
     def _run(self, *inputs, **kwargs):
