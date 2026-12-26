@@ -58,11 +58,11 @@ _MAX_EXTERNAL_DATA_PADDING = 64 * 1024
 
 class ExternalDataInfo:
     def __init__(self, tensor: TensorProto) -> None:
-        self.location = ""
-        self.offset = None
-        self.length = None
-        self.checksum = None
-        self.basepath = ""
+        self.location: str = ""
+        self.offset: int | None = None
+        self.length: int | None = None
+        self.checksum: str | None = None
+        self.basepath: str = ""
 
         unknown_keys: set[str] = set()
         unknown_key_count = 0
