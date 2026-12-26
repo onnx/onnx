@@ -228,8 +228,13 @@ ONNX_API void check_opset_compatibility(
 ONNX_API void
 check_model_local_functions(const ModelProto& model, const CheckerContext& ctx, const LexicalScopeContext& parent_lex);
 
+// Maximum length of a chain of nested model-local function calls. Shape inference
+// recurses natively once per nested call, so it enforces the same limit.
+constexpr size_t kMaxFunctionCallDepth = 100;
+
 // Checks for cycles in model-local function call graph.
-// Throws ValidationError if any function directly or indirectly references itself.
+// Throws ValidationError if any function directly or indirectly references itself,
+// or if a call chain is longer than kMaxFunctionCallDepth.
 ONNX_API void check_function_call_cycles(const ModelProto& model);
 
 ONNX_API void check_model(

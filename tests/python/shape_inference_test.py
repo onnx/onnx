@@ -15751,6 +15751,100 @@ class TestShapeInference(TestShapeInferenceHelper):
         with pytest.raises(onnx.checker.ValidationError):
             onnx.shape_inference.infer_shapes(model)
 
+    @staticmethod
+    def _function_call_chain(
+        depth: int, *, colon_names: bool, via_if: bool
+    ) -> onnx.ModelProto:
+        # Function i calls function i + 1; the last one is an Identity.
+        # With colon_names, function i has domain "d" and name "<i>:f", and it calls
+        # op "f" in domain "d:<i + 1>". Both spell "d:<i + 1>:f" when joined with ":",
+        # but they differ when the domain and name are compared separately.
+        def callee(i: int) -> tuple[str, str]:
+            return (f"d:{i}", "f") if colon_names else ("d", f"f{i}")
+
+        def name(i: int) -> str:
+            return f"{i}:f" if colon_names else f"f{i}"
+
+        functions = []
+        for i in range(depth):
+            opsets = [onnx.helper.make_opsetid("", 18)]
+            if i + 1 < depth:
+                domain, op_type = callee(i + 1)
+                opsets.append(onnx.helper.make_opsetid(domain, 1))
+                call = onnx.helper.make_node(op_type, ["x"], ["y"], domain=domain)
+            else:
+                call = onnx.helper.make_node("Identity", ["x"], ["y"])
+            body = [call]
+            if via_if:
+                call.output[0] = "yt"
+                branch = onnx.helper.make_graph(
+                    [call],
+                    "then_branch",
+                    [],
+                    [onnx.helper.make_tensor_value_info("yt", TensorProto.FLOAT, [2])],
+                )
+                identity = onnx.helper.make_graph(
+                    [onnx.helper.make_node("Identity", ["x"], ["ye"])],
+                    "else_branch",
+                    [],
+                    [onnx.helper.make_tensor_value_info("ye", TensorProto.FLOAT, [2])],
+                )
+                body = [
+                    onnx.helper.make_node(
+                        "Constant",
+                        [],
+                        ["cond"],
+                        value=onnx.helper.make_tensor(
+                            "c", TensorProto.BOOL, [], [True]
+                        ),
+                    ),
+                    onnx.helper.make_node(
+                        "If",
+                        ["cond"],
+                        ["y"],
+                        then_branch=branch,
+                        else_branch=identity,
+                    ),
+                ]
+            functions.append(
+                onnx.helper.make_function("d", name(i), ["x"], ["y"], body, opsets)
+            )
+        domain, op_type = callee(0)
+        graph = onnx.helper.make_graph(
+            [onnx.helper.make_node(op_type, ["X"], ["Y"], domain=domain)],
+            "g",
+            [onnx.helper.make_tensor_value_info("X", TensorProto.FLOAT, [2])],
+            [onnx.helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+        )
+        return onnx.helper.make_model(
+            graph,
+            functions=functions,
+            opset_imports=[
+                onnx.helper.make_opsetid("", 18),
+                onnx.helper.make_opsetid(domain, 1),
+            ],
+        )
+
+    @pytest.mark.parametrize("via_if", [False, True])
+    def test_infer_shapes_limits_function_call_depth(self, via_if: bool) -> None:
+        # The checker resolves calls by (domain, name) and does not see this chain,
+        # so shape inference must enforce the call-depth limit itself, including
+        # for calls made from If branches.
+        model = self._function_call_chain(150, colon_names=True, via_if=via_if)
+        onnx.checker.check_model(model)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError,
+            match="Function call chain depth exceeds limit",
+        ):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    def test_infer_shapes_allows_function_call_chain_at_depth_limit(self) -> None:
+        # 100 nested calls is the checker's limit; shape inference accepts the same.
+        model = self._function_call_chain(100, colon_names=False, via_if=False)
+        onnx.checker.check_model(model)
+        inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
+        assert inferred.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+
     @pytest.mark.parametrize("attrs", ["", "num_scan_inputs = -1, "])
     def test_scan_invalid_num_scan_inputs_does_not_crash(self, attrs):
         # Missing attr null-derefs; -1 overflows size_t. Both must raise, not crash.
