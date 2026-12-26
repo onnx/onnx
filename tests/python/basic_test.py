@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 
 import google.protobuf.message
@@ -185,6 +187,50 @@ class TestSaveAndLoadFileExtensions:
                 model_path, format="protobuf"
             )
             assert proto == loaded_proto_as_explicitly_protobuf
+
+
+_FIFO_PRELUDE = "import onnx, onnx.checker, onnx.shape_inference"
+_FIFO_READERS = {
+    "load_model": "onnx.load_model(path, load_external_data=False)",
+    "load_tensor": "onnx.load_tensor(path)",
+    "check_model": "onnx.checker.check_model(path)",
+    "infer_shapes_path": "onnx.shape_inference.infer_shapes_path(path, 'out.onnx')",
+}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+class TestLoadFromPipePath:
+    """Reading a model path must not wait forever on a FIFO without a writer."""
+
+    @pytest.mark.parametrize("reader", sorted(_FIFO_READERS))
+    def test_fifo_without_writer_does_not_hang(self, tmp_path, reader) -> None:
+        os.mkfifo(tmp_path / "model.onnx")
+        code = "\n".join(
+            [
+                _FIFO_PRELUDE,
+                "path = 'model.onnx'",
+                "try:",
+                f"    {_FIFO_READERS[reader]}",
+                "except Exception:",  # an empty input may fail to parse
+                "    pass",
+            ]
+        )
+        # Before the fix, opening the FIFO blocked until a writer appeared.
+        subprocess.run(  # noqa: S603 - fixed interpreter, test-only code
+            [sys.executable, "-c", code], cwd=tmp_path, timeout=30, check=True
+        )
+
+    @pytest.mark.parametrize("reader", ["load_model", "check_model"])
+    def test_pipe_with_writer_is_read(self, tmp_path, reader) -> None:
+        code = "\n".join([_FIFO_PRELUDE, "path = '/dev/stdin'", _FIFO_READERS[reader]])
+        model = onnx.helper.make_model(onnx.helper.make_graph([], "g", [], []))
+        subprocess.run(  # noqa: S603 - fixed interpreter, test-only code
+            [sys.executable, "-c", code],
+            input=model.SerializeToString(),
+            cwd=tmp_path,
+            timeout=30,
+            check=True,
+        )
 
 
 class TestBasicFunctions:

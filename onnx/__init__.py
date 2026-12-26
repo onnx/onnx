@@ -167,8 +167,26 @@ def _load_bytes(f: IO[bytes] | str | os.PathLike) -> bytes:
         content = typing.cast("IO[bytes]", f).read()
     else:
         f = typing.cast("str | os.PathLike", f)
-        with open(f, "rb") as readable:
-            content = readable.read()
+        if os.name == "nt":
+            with open(f, "rb") as readable:
+                content = readable.read()
+        else:
+            # A blocking open of a FIFO waits until a writer appears, possibly
+            # forever. Open without blocking, then restore blocking reads so a
+            # pipe with a writer (such as /dev/stdin) is read to its end.
+            fd = os.open(
+                f,
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+            )
+            try:
+                os.set_blocking(fd, True)
+            except BaseException:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "rb") as readable:
+                content = readable.read()
     return content
 
 
