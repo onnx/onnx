@@ -1232,6 +1232,62 @@ class TestReferenceEvaluatorAiOnnxMl:
         )
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "post_transform,weights,expected",
+        [
+            (None, [0.25, 0.75], [0.25, 0.75]),
+            (PostTransform.NONE, [0.25, 0.75], [0.25, 0.75]),
+            (PostTransform.SOFTMAX, [0.25, 0.75], [0.377541, 0.622459]),
+            (PostTransform.LOGISTIC, [-2.0, 2.0], [0.119203, 0.880797]),
+            (PostTransform.SOFTMAX_ZERO, [0.0, 0.75], [0.0, 1.0]),
+            (PostTransform.PROBIT, [0.25, 0.75], [-0.674490, 0.674490]),
+        ],
+    )
+    def test_tree_ensemble_post_transform(self, post_transform, weights, expected):
+        # Each tree has one leaf and contributes to a different target.
+        node = make_node(
+            "TreeEnsemble",
+            ["X"],
+            ["Y"],
+            domain="ai.onnx.ml",
+            n_targets=2,
+            post_transform=post_transform,
+            tree_roots=[0, 1],
+            nodes_modes=make_tensor(
+                "nodes_modes", TensorProto.UINT8, [2], [Mode.LEQ] * 2
+            ),
+            nodes_featureids=[0, 0],
+            nodes_splits=make_tensor(
+                "nodes_splits", TensorProto.FLOAT, [2], [0.0, 0.0]
+            ),
+            nodes_truenodeids=[0, 1],
+            nodes_trueleafs=[1, 1],
+            nodes_falsenodeids=[0, 1],
+            nodes_falseleafs=[1, 1],
+            leaf_targetids=[0, 1],
+            leaf_weights=make_tensor("leaf_weights", TensorProto.FLOAT, [2], weights),
+        )
+        graph = make_graph(
+            [node],
+            "tree_ensemble_post_transform",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [2, 1])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [2, 2])],
+        )
+        model = make_model_gen_version(
+            graph,
+            opset_imports=[
+                make_opsetid("", TARGET_OPSET),
+                make_opsetid("ai.onnx.ml", 5),
+            ],
+        )
+        onnx.checker.check_model(model)
+        x = np.zeros((2, 1), dtype=np.float32)
+        (actual,) = ReferenceEvaluator(model).run(None, {"X": x})
+        assert actual.dtype == x.dtype
+        # The shared PROBIT implementation approximates the normal quantile.
+        assert_allclose(actual, [expected, expected], atol=1e-4)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_tree_ensemble_regressor_set_membership_opset5(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
