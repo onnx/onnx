@@ -2593,6 +2593,124 @@ class TestVersionConverter:
             ReferenceEvaluator(model).run(None, feeds)[0],
         )
 
+    @pytest.mark.parametrize("mode", ["nearest", "linear"])
+    @pytest.mark.parametrize("use_sizes", [False, True])
+    @pytest.mark.parametrize("omit_roi", [False, True])
+    def test_resize_13_12(self, mode: str, use_sizes: bool, omit_roi: bool) -> None:
+        inputs = ["X", "" if omit_roi else "roi"]
+        initializers = []
+        if not omit_roi:
+            initializers.append(
+                helper.make_tensor(
+                    "roi", TensorProto.FLOAT, [8], [0, 0, 0.25, 0.25, 1, 1, 0.75, 0.75]
+                )
+            )
+        if use_sizes:
+            inputs.extend(["", "sizes"])
+            initializers.append(
+                helper.make_tensor("sizes", TensorProto.INT64, [4], [1, 1, 4, 4])
+            )
+        else:
+            inputs.append("scales")
+            initializers.append(
+                helper.make_tensor("scales", TensorProto.FLOAT, [4], [1, 1, 2, 2])
+            )
+        node = helper.make_node(
+            "Resize",
+            inputs,
+            ["Y"],
+            mode=mode,
+            coordinate_transformation_mode="half_pixel"
+            if omit_roi
+            else "tf_crop_and_resize",
+        )
+        graph = helper.make_graph(
+            [node],
+            "test_resize_13_12",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 2, 2))],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, (1, 1, 4, 4))],
+            initializers,
+        )
+        model = helper.make_model(
+            graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8
+        )
+        checker.check_model(model, full_check=True)
+        converted = onnx.version_converter.convert_version(model, 12)
+        checker.check_model(converted, full_check=True)
+
+        resize = converted.graph.node[-1]
+        assert resize.attribute == node.attribute
+        constants = {
+            n.output[0]: n.attribute[0].t
+            for n in converted.graph.node
+            if n.op_type == "Constant"
+        }
+        for original, actual in zip(inputs, resize.input, strict=True):
+            if original:
+                assert actual == original
+            else:
+                assert constants[actual].data_type == TensorProto.FLOAT
+                assert list(constants[actual].dims) == [0]
+        feeds = {"X": np.arange(4, dtype=np.float32).reshape(1, 1, 2, 2)}
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+        )
+
+    def test_resize_13_12_empty_sizes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 8, opset_import: ["" : 13]>
+            resize (float[1, 1, 2, 2] X) => (float[1, 1, 4, 4] Y)
+            <int64[0] sizes = {}, float[4] scales = {1, 1, 2, 2}> {
+                Y = Resize (X, "", scales, sizes)
+            }
+        """)
+        checker.check_model(model, full_check=True)
+        converted = onnx.version_converter.convert_version(model, 12)
+        checker.check_model(converted, full_check=True)
+        assert list(converted.graph.node[-1].input[2:]) == ["scales"]
+        x = np.arange(4, dtype=np.float32).reshape(1, 1, 2, 2)
+        np.testing.assert_array_equal(
+            ReferenceEvaluator(converted).run(None, {"X": x})[0],
+            x.repeat(2, axis=2).repeat(2, axis=3),
+        )
+
+    def test_resize_13_12_empty_scales_float_list(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 8, opset_import: ["" : 13]>
+            resize (float[1, 1, 2, 2] X) => (float[1, 1, 4, 4] Y)
+            <int64[4] sizes = {1, 1, 4, 4}> {
+                scales = Constant <value_floats: floats = []> ()
+                Y = Resize (X, "", scales, sizes)
+            }
+        """)
+        checker.check_model(model, full_check=True)
+        converted = onnx.version_converter.convert_version(model, 12)
+        checker.check_model(converted, full_check=True)
+        assert list(converted.graph.node[-1].input[2:]) == ["scales", "sizes"]
+
+    def test_resize_13_12_rejects_bfloat16(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 8, opset_import: ["" : 13]>
+            resize (bfloat16[2] X, float[1] scales) => (bfloat16[4] Y) {
+                Y = Resize (X, "", scales)
+            }
+        """)
+        checker.check_model(model, full_check=True)
+        with pytest.raises(RuntimeError, match="unallowed"):
+            onnx.version_converter.convert_version(model, 12)
+
+    @pytest.mark.parametrize("inputs", ['X, "", scales, sizes', 'X, "", ""', "X"])
+    def test_resize_13_12_requires_scales_or_sizes(self, inputs: str) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 8, opset_import: ["" : 13]>
+            resize (float[2] X, float[1] scales, int64[1] sizes) => (float[4] Y) {{
+                Y = Resize ({inputs})
+            }}
+        """)
+        with pytest.raises(RuntimeError, match="exactly one of 'scales' and 'sizes'"):
+            onnx.version_converter.convert_version(model, 12)
+
     # Test Scatter Adapter: 10 -> 11
     def test_scatter_10_11_bounds_check(self) -> None:
         """Test Scatter 10->11 conversion with proper bounds checking."""
