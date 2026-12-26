@@ -6,7 +6,17 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from onnx import checker, defs, helper, inliner, numpy_helper, parser
+from onnx import (
+    AttributeProto,
+    FunctionProto,
+    TensorProto,
+    checker,
+    defs,
+    helper,
+    inliner,
+    numpy_helper,
+    parser,
+)
 from onnx.reference import ReferenceEvaluator
 
 
@@ -362,3 +372,375 @@ class TestInliner:
             "Constant",
             "Identity",
         ]
+
+
+def _referenced_attributes(nodes) -> set[str]:
+    names = set()
+    for node in nodes:
+        for attr in node.attribute:
+            if attr.ref_attr_name:
+                names.add(attr.ref_attr_name)
+            if attr.HasField("g"):
+                names |= _referenced_attributes(attr.g.node)
+            for graph in attr.graphs:
+                names |= _referenced_attributes(graph.node)
+    return names
+
+
+def _has_default(schema: defs.OpSchema, name: str) -> bool:
+    attr = schema.attributes.get(name)
+    return attr is not None and attr.default_value.type != AttributeProto.UNDEFINED
+
+
+def _static_bodies_with_defaulted_references() -> list:
+    """Schema function bodies that reference an attribute with a schema default."""
+    cases = []
+    for schema in defs.get_all_schemas_with_history():
+        if not schema.has_function:
+            continue
+        for version in schema.function_opset_versions:
+            body = FunctionProto.FromString(
+                schema.get_function_with_opset_version(version)
+            )
+            if any(
+                _has_default(schema, name) for name in _referenced_attributes(body.node)
+            ):
+                # The body is used for model opsets from max(since_version, version).
+                opset = max(schema.since_version, version)
+                cases.append(
+                    pytest.param(
+                        schema.domain,
+                        schema.name,
+                        opset,
+                        None,
+                        id=f"{schema.name}-{schema.since_version}-opset{opset}",
+                    )
+                )
+    return cases
+
+
+# Context-dependent function bodies that reference attributes, with the input
+# types needed to build them.
+_CONTEXT_DEPENDENT_CASES = [
+    pytest.param(
+        "",
+        "CastLike",
+        25,
+        [(TensorProto.FLOAT, [2, 3]), (TensorProto.FLOAT16, [2, 3])],
+        id="CastLike-25",
+    ),
+    pytest.param(
+        "",
+        "Gemm",
+        29,
+        [
+            (TensorProto.FLOAT, [2, 3]),
+            (TensorProto.FLOAT, [3, 4]),
+            (TensorProto.FLOAT, [4]),
+        ],
+        id="Gemm-29",
+    ),
+    pytest.param("", "GeGLU", 29, [(TensorProto.FLOAT, [2, 4])], id="GeGLU-29"),
+    pytest.param(
+        "",
+        "MeanVarianceNormalization",
+        29,
+        [(TensorProto.FLOAT, [2, 3, 4, 5])],
+        id="MeanVarianceNormalization-29",
+    ),
+    pytest.param(
+        "",
+        "SoftmaxCrossEntropyLoss",
+        13,
+        [(TensorProto.FLOAT, [2, 3]), (TensorProto.INT64, [2])],
+        id="SoftmaxCrossEntropyLoss-13",
+    ),
+    # seed has no default: the reference stays unbound.
+    pytest.param("", "Bernoulli", 22, [(TensorProto.FLOAT, [2, 3])], id="Bernoulli-22"),
+]
+
+
+class TestInlinerAttributeDefaults:
+    """An attribute that the call node omits is bound to its default when inlining."""
+
+    @pytest.mark.parametrize(
+        ("domain", "op_type", "opset", "input_types"),
+        [*_static_bodies_with_defaulted_references(), *_CONTEXT_DEPENDENT_CASES],
+    )
+    def test_schema_function_binds_attribute_defaults(
+        self, domain, op_type, opset, input_types
+    ):
+        schema = defs.get_schema(op_type, opset, domain)
+        if input_types is None:
+            input_types = [(TensorProto.FLOAT, None)] * schema.min_input
+        inputs = [f"x{i}" for i in range(len(input_types))]
+        node = helper.make_node(op_type, inputs, ["y"], domain=domain)
+        if schema.has_function:
+            body_bytes = schema.get_function_with_opset_version(opset)
+        else:
+            # The body builder for the opset is the latest one not newer than the opset.
+            builder_version = max(
+                v
+                for v in schema.context_dependent_function_opset_versions
+                if v <= opset
+            )
+            body_bytes = schema.get_context_dependent_function_with_opset_version(
+                builder_version,
+                node.SerializeToString(),
+                [
+                    helper.make_tensor_type_proto(t, s).SerializeToString()
+                    for t, s in input_types
+                ],
+            )
+        body = FunctionProto.FromString(body_bytes)
+        model = helper.make_model(
+            helper.make_graph(
+                [node],
+                "g",
+                [
+                    helper.make_tensor_value_info(name, t, s)
+                    for name, (t, s) in zip(inputs, input_types, strict=True)
+                ],
+                [helper.make_tensor_value_info("y", TensorProto.UNDEFINED, None)],
+            ),
+            opset_imports=[helper.make_opsetid(domain, opset)],
+        )
+        inlined = inliner.inline_selected_functions(
+            model, [(domain, op_type)], exclude=False, inline_schema_functions=True
+        )
+        assert [n.op_type for n in inlined.graph.node] == [n.op_type for n in body.node]
+        for body_node, inlined_node in zip(body.node, inlined.graph.node, strict=True):
+            actual = {a.name: a for a in inlined_node.attribute}
+            for attr in body_node.attribute:
+                if not attr.ref_attr_name:
+                    assert attr.name in actual
+                elif _has_default(schema, attr.ref_attr_name):
+                    default = schema.attributes[attr.ref_attr_name].default_value
+                    assert attr.name in actual, (
+                        f"{body_node.op_type}.{attr.name} = @{attr.ref_attr_name} "
+                        "is not bound to the schema default"
+                    )
+                    assert actual[attr.name].type == default.type
+                    assert helper.get_attribute_value(
+                        actual[attr.name]
+                    ) == helper.get_attribute_value(default)
+                else:
+                    assert attr.name not in actual
+
+    @pytest.mark.parametrize(
+        ("opset", "node_text", "feeds"),
+        [
+            *(
+                pytest.param(
+                    opset,
+                    "Y = MeanVarianceNormalization (X)",
+                    {"X": np.arange(120, dtype=np.float32).reshape(2, 3, 4, 5) % 7},
+                    id=f"MeanVarianceNormalization-opset{opset}",
+                )
+                for opset in (9, 13, 18, 29)
+            ),
+            pytest.param(
+                16,
+                "Y = LeakyRelu (X)",
+                {"X": np.linspace(-2, 2, 120, dtype=np.float32).reshape(2, 3, 4, 5)},
+                id="LeakyRelu-16",
+            ),
+            pytest.param(
+                18,
+                "Y = HardSigmoid (X)",
+                {"X": np.linspace(-4, 4, 120, dtype=np.float32).reshape(2, 3, 4, 5)},
+                id="HardSigmoid-6-opset18",
+            ),
+            pytest.param(
+                18,
+                "Y = Selu (X)",
+                {"X": np.linspace(-2, 2, 120, dtype=np.float32).reshape(2, 3, 4, 5)},
+                id="Selu-6-opset18",
+            ),
+            pytest.param(
+                17,
+                "Y = HannWindow (X)",
+                {"X": np.array(10, dtype=np.int64)},
+                id="HannWindow-17",
+            ),
+            pytest.param(
+                18,
+                "Y = ReduceL1 (X, axes)",
+                {
+                    "X": np.linspace(-2, 2, 120, dtype=np.float32).reshape(2, 3, 4, 5),
+                    "axes": np.array([1], dtype=np.int64),
+                },
+                id="ReduceL1-18",
+            ),
+            pytest.param(
+                29,
+                "Y = Gemm (A, B, C)",
+                {
+                    "A": np.linspace(-1, 1, 6, dtype=np.float32).reshape(2, 3),
+                    "B": np.linspace(-1, 1, 12, dtype=np.float32).reshape(3, 4),
+                    "C": np.linspace(-1, 1, 4, dtype=np.float32),
+                },
+                id="Gemm-29",
+            ),
+        ],
+    )
+    def test_schema_function_default_matches_reference(self, opset, node_text, feeds):
+        node = parser.parse_node(node_text)
+        model = helper.make_model(
+            helper.make_graph(
+                [node],
+                "g",
+                [
+                    helper.make_tensor_value_info(
+                        name, helper.np_dtype_to_tensor_dtype(value.dtype), value.shape
+                    )
+                    for name, value in feeds.items()
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[helper.make_opsetid("", opset)],
+        )
+        expected = ReferenceEvaluator(model).run(None, feeds)[0]
+        model.graph.output[0].CopyFrom(
+            helper.make_tensor_value_info("Y", TensorProto.FLOAT, expected.shape)
+        )
+        op_type = model.graph.node[0].op_type
+        inlined = inliner.inline_selected_functions(
+            model, [("", op_type)], exclude=False, inline_schema_functions=True
+        )
+        assert op_type not in [n.op_type for n in inlined.graph.node]
+        checker.check_model(inlined, full_check=True)
+        actual = ReferenceEvaluator(inlined).run(None, feeds)[0]
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+    def test_local_function_binds_attribute_proto_default(self):
+        functions = """
+            <opset_import: ["" : 18], domain: "local">
+            scale <alpha: float = 2.0, beta> (x) => (y) {
+                a = Constant <value_float: float = @alpha> ()
+                t = Mul (x, a)
+                y = LeakyRelu <alpha: float = @beta> (t)
+            }
+        """
+        header = '<ir_version: 13, opset_import: ["" : 18, "local" : 1]>'
+        feeds = {"X": np.array([-1.0, 0.5, 3.0], dtype=np.float32)}
+
+        def run(call: str) -> tuple[np.ndarray, list]:
+            model = parser.parse_model(
+                f"{header} g (float[3] X) => (float[3] Y) {{ Y = {call} (X) }}"
+                f"{functions}"
+            )
+            inlined = inliner.inline_local_functions(model)
+            assert not inlined.functions
+            checker.check_model(inlined, full_check=True)
+            return ReferenceEvaluator(inlined).run(None, feeds)[0], inlined.graph.node
+
+        # alpha is omitted: it is bound to the default declared in attribute_proto.
+        # beta is omitted and has no default: the reference is dropped, so LeakyRelu
+        # uses its own default 0.01.
+        result, nodes = run("local.scale")
+        assert helper.get_attribute_value(nodes[0].attribute[0]) == 2.0
+        assert len(nodes[2].attribute) == 0
+        x = feeds["X"] * 2.0
+        np.testing.assert_allclose(result, np.where(x < 0, 0.01 * x, x), rtol=1e-6)
+
+        # Attributes set on the call node take precedence over the default.
+        result, nodes = run("local.scale <alpha: float = 3.0, beta: float = 0.5>")
+        assert helper.get_attribute_value(nodes[0].attribute[0]) == 3.0
+        x = feeds["X"] * 3.0
+        np.testing.assert_allclose(result, np.where(x < 0, 0.5 * x, x), rtol=1e-6)
+
+    def test_local_function_rejects_recursive_graph_default(self):
+        def identity_graph(name: str, output: str):
+            return helper.make_graph(
+                [helper.make_node("Identity", ["x"], [output])],
+                name,
+                [],
+                [helper.make_tensor_value_info(output, TensorProto.FLOAT, [1])],
+            )
+
+        recursive_default = helper.make_graph(
+            [helper.make_node("recursive", ["cond", "x"], ["then_y"], domain="local")],
+            "recursive_default",
+            [],
+            [helper.make_tensor_value_info("then_y", TensorProto.FLOAT, [1])],
+        )
+        if_node = helper.make_node("If", ["cond"], ["y"])
+        if_node.attribute.extend(
+            [
+                helper.make_attribute_ref(
+                    "then_branch", AttributeProto.GRAPH, ref_attr_name="branch"
+                ),
+                helper.make_attribute(
+                    "else_branch", identity_graph("else_branch", "else_y")
+                ),
+            ]
+        )
+        function = helper.make_function(
+            "local",
+            "recursive",
+            ["cond", "x"],
+            ["y"],
+            [if_node],
+            [helper.make_opsetid("", 21), helper.make_opsetid("local", 1)],
+            attribute_protos=[helper.make_attribute("branch", recursive_default)],
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("recursive", ["cond", "x"], ["y"], domain="local")],
+                "g",
+                [
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("x", TensorProto.FLOAT, [1]),
+                ],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            ),
+            functions=[function],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("local", 1),
+            ],
+        )
+
+        with pytest.raises(
+            checker.ValidationError,
+            match="Cycle detected in model-local function references",
+        ):
+            inliner.inline_local_functions(model)
+
+    def test_local_function_accepts_unreferenced_recursive_graph_default(self):
+        # The body never references the graph default, so it is never substituted
+        # and its call back to the function cannot recurse.
+        recursive_default = helper.make_graph(
+            [helper.make_node("unused_default", ["x"], ["d"], domain="local")],
+            "recursive_default",
+            [],
+            [helper.make_tensor_value_info("d", TensorProto.FLOAT, [1])],
+        )
+        function = helper.make_function(
+            "local",
+            "unused_default",
+            ["x"],
+            ["y"],
+            [helper.make_node("Identity", ["x"], ["y"])],
+            [helper.make_opsetid("", 21), helper.make_opsetid("local", 1)],
+            attribute_protos=[helper.make_attribute("branch", recursive_default)],
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("unused_default", ["x"], ["y"], domain="local")],
+                "g",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            ),
+            functions=[function],
+            opset_imports=[
+                helper.make_opsetid("", 21),
+                helper.make_opsetid("local", 1),
+            ],
+        )
+
+        checker.check_model(model)
+        inlined = inliner.inline_local_functions(model)
+        assert [node.op_type for node in inlined.graph.node] == ["Identity"]
+        assert len(inlined.functions) == 0
