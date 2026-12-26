@@ -28,7 +28,7 @@ Without the files, the containment, symbolic link and hard link checks described
 
 The checker never reads external data, so it cannot check the order and range of sparse tensor indices that are stored externally. With `check_external_data_files=False`, only the type, rank and dimensions of such indices are checked, and that there are no more of them than the dense tensor has elements; by default, they are rejected. Indices stored inline are checked as usual.
 
-`check_external_data_files` does not affect `full_check=True`. Shape inference cannot read external data either, so in both modes it fails for an operator that needs the value of a constant input stored externally, such as the `repeats` input of `Tile`.
+Shape inference, run by `full_check=True`, cannot read external data either. With `check_external_data_files=False`, it treats a constant input stored externally, such as the `repeats` input of `Tile`, like an input that is not constant: its type and shape are known, and checks that need its value are skipped. By default, it fails for an operator that needs the value.
 
 ## CheckerContext
 

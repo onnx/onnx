@@ -432,12 +432,24 @@ class ShapeInferenceImplBase {
     input_data_by_name[name] = &input_data_by_name_holder[name];
   }
 
+  bool HasUsableValue(const TensorProto& tensor) const {
+    return !options.ignore_external_data || tensor.data_location() != TensorProto::EXTERNAL;
+  }
+
+  // No operator reads the values of sparse constants.
+  bool HasUsableValue(const SparseTensorProto& /*tensor*/) const {
+    return true;
+  }
+
   void ProcessConstant(const NodeProto& n) {
     if (IsOnnxDomain(n.domain()) && n.op_type() == "Constant" && n.output().size() == 1) {
       const std::string& output_name = n.output(0);
       for (const auto& attr : n.attribute()) {
         if (attr.name() == "value") {
           if (attr.type() == AttributeProto::TENSOR && attr.has_t()) {
+            if (!HasUsableValue(attr.t())) {
+              continue;
+            }
             if (reuse_constant_tensors) {
               input_data_by_name[output_name] = &attr.t();
             } else {
@@ -583,7 +595,9 @@ class ShapeInferenceImplBase {
       const T& tensorValue,
       TypeProto& initializer_type,
       std::unordered_map<std::string, const T*>& map) {
-    map[name] = &tensorValue;
+    if (HasUsableValue(tensorValue)) {
+      map[name] = &tensorValue;
+    }
     auto iter = value_types_by_name.find(name);
     // If it already exists in input, check input and initializer is sync
     // use shape info from input (input has priority over initializer)
