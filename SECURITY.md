@@ -80,6 +80,8 @@ A successful verification confirms that the artifact was built by GitHub Actions
 
 Each wheel also embeds a [CycloneDX 1.7](https://cyclonedx.org/) SBOM (`.cdx.json`) listing the bundled third-party components shipped inside the wheel (e.g. statically linked C++ libraries).
 
+The release workflows additionally write a build SBOM for every wheel, named `<wheel filename>.cdx.json`. It identifies the wheel file by name and SHA-256, and lists the bundled components, the runtime Python dependencies, and the build tools used for that wheel. These SBOMs are uploaded as `sbom-*` workflow artifacts and are covered by the same build provenance attestation as the wheels.
+
 ### Vulnerability Exploitability eXchange (VEX)
 
 When a published vulnerability in a dependency does not affect ONNX, maintainers record this as an [OpenVEX](https://openvex.dev/) statement in the [`.vex/`](.vex/) directory. Vulnerability scanners that accept OpenVEX input can use these documents to suppress findings that do not apply to ONNX. A `not_affected` statement only covers the dependency as used by ONNX; if your own code uses the same dependency directly, assess the vulnerability for that usage separately.

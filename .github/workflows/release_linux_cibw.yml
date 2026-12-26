@@ -167,3 +167,15 @@ jobs:
             python tools/check_wheel_sbom.py "$whl"
             python -m abi3audit -v "$whl"
           done
+
+      - name: Generate per-wheel SBOM
+        shell: bash
+        env:
+          BUILD_TOOL: protoc-linux-${{ contains(matrix.build, 'aarch64') && 'aarch_64' || 'x86_64' }}
+        run: python tools/make_wheel_sbom.py --build-tool "$BUILD_TOOL" --output-dir sboms dist/*.whl
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-linux-${{ matrix.build }}
+          path: sboms/*.cdx.json
+          if-no-files-found: error
