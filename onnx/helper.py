@@ -459,6 +459,26 @@ def append_model_lineage(
         model.producer_version = version
 
 
+def _raw_data_size(tensor: TensorProto, np_dtype: np.dtype) -> int:
+    """Return the number of bytes needed for fixed-width raw tensor data."""
+    data_type = tensor.data_type
+    if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
+        bits_per_element = 6
+    elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
+        bits_per_element = 4
+    elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
+        bits_per_element = 2
+    else:
+        bits_per_element = np_dtype.itemsize * 8
+    count = (
+        tensor.segment.end - tensor.segment.begin
+        if tensor.HasField("segment")
+        else math.prod(tensor.dims)
+    )
+    # Round packed data up to a whole byte without losing integer precision.
+    return (count * bits_per_element + 7) // 8
+
+
 def make_tensor(
     name: str,
     data_type: int,
@@ -495,19 +515,7 @@ def make_tensor(
     np_dtype = tensor_dtype_to_np_dtype(data_type)
 
     if raw:
-        # NumPy doesn't have INT2/INT4/FP4/FP6. It is packed in couples to UINT8 buffers.
-        if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
-            bits_per_element = 6
-        elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
-            bits_per_element = 4
-        elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
-            bits_per_element = 2
-        else:
-            bits_per_element = np_dtype.itemsize * 8
-        # Integer ceil(n * bits_per_element / 8): avoids the float-multiplication
-        # precision loss for large n that a `math.ceil(fraction * n)` formula
-        # would be susceptible to.
-        expected_size_bytes = -(-math.prod(dims) * bits_per_element // 8)
+        expected_size_bytes = _raw_data_size(tensor, np_dtype)
         if isinstance(vals, np.ndarray):
             if data_type in {
                 TensorProto.INT4,
