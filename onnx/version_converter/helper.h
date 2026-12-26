@@ -52,13 +52,30 @@ class EnclosingGraphScope {
   static std::vector<const Graph*>& stack();
 };
 
+// Whether `node` is a Constant of the default ONNX domain. An operator of
+// another domain may also be named Constant without producing its `value`
+// attribute, so only default-domain Constant nodes may be folded.
+inline bool IsDefaultDomainConstant(const Node* node) {
+  return node->kind() == kConstant && (node->domain().empty() || node->domain() == "ai.onnx");
+}
+
+// Fails the conversion if the data of `tensor` is stored externally and has not
+// been loaded: the IR keeps only the external-data reference, so its values
+// would otherwise read as empty.
+void AssertTensorDataLoaded(const Tensor& tensor);
+
 // Return the tensor of a value that is constant during conversion: the value of
 // a default-domain Constant, a constant initializer of `graph`, or either of
 // them captured from an enclosing graph. Return nullptr for any other value.
 const Tensor* FindConstantTensor(const Graph& graph, const Value* value);
 
+// Removes the default-domain Constant node or constant initializer that
+// produces `value` once nothing uses `value` any more.
+void RemoveUnusedConstant(Graph& graph, Value* value);
+
 // Decode an INT64 tensor; rejects mismatched element type or dims/raw byte length.
 inline std::vector<int64_t> ReadInt64Tensor(const Tensor& tensor) {
+  AssertTensorDataLoaded(tensor);
   ONNX_ASSERTM(
       tensor.elem_type() == ONNX_NAMESPACE::TensorProto_DataType_INT64,
       "expected INT64 tensor, got elem_type=",
