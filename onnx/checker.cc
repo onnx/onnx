@@ -1165,29 +1165,25 @@ class FunctionDefaultScope final {
 
 } // namespace
 
-// A default replaces a reference as it is. Unlike a scalar, whose unset value
-// field means an implicit zero, an unset message field has no value at all, so a
-// singular message-valued default must carry its value. Empty repeated defaults
-// remain valid.
-static void check_function_default_has_value(const FunctionProto& function, const AttributeProto& attr) {
-  bool has_value = true;
+// Scalars can have implicit zero values and repeated fields can be empty.
+// A singular message, however, must be present to supply a value.
+static bool missing_message_value(const AttributeProto& attr) {
   switch (attr.type()) {
     case AttributeProto::TENSOR:
-      has_value = attr.has_t();
-      break;
+      return !attr.has_t();
     case AttributeProto::GRAPH:
-      has_value = attr.has_g();
-      break;
+      return !attr.has_g();
     case AttributeProto::SPARSE_TENSOR:
-      has_value = attr.has_sparse_tensor();
-      break;
+      return !attr.has_sparse_tensor();
     case AttributeProto::TYPE_PROTO:
-      has_value = attr.has_tp();
-      break;
+      return !attr.has_tp();
     default:
-      break;
+      return false;
   }
-  if (!has_value) {
+}
+
+static void check_function_default_has_value(const FunctionProto& function, const AttributeProto& attr) {
+  if (missing_message_value(attr)) {
     fail_check(
         "function (",
         function.name(),
@@ -1324,6 +1320,14 @@ void check_attribute(const AttributeProto& attr, const CheckerContext& ctx, cons
   }
   if (is_reference && current_function_attributes != nullptr) {
     check_function_attribute_reference(attr, *current_function_attributes, ctx, lex_ctx);
+  } else if (missing_message_value(attr)) {
+    fail_check_with_code(
+        error_code::kNodeSchemaMismatch,
+        "Attribute '",
+        attr.name(),
+        "' of type ",
+        AttributeProto_AttributeType_Name(attr.type()),
+        " has no value.");
   }
 
   if (attr.has_t()) {
