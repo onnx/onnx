@@ -26,6 +26,57 @@ from onnx.reference.shape_annotation_checker import (
 )
 
 
+def _called_functions(nodes: Sequence[NodeProto]) -> set[tuple[str, str]]:
+    """Returns the (domain, op_type) of every node, including nodes in subgraphs."""
+    called: set[tuple[str, str]] = set()
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        called.add((node.domain, node.op_type))
+        for att in node.attribute:
+            if att.HasField("g"):
+                stack.extend(att.g.node)
+            for g in att.graphs:
+                stack.extend(g.node)
+    return called
+
+
+def _callees_first(
+    functions: Sequence[ReferenceEvaluator | FunctionProto],
+) -> list[ReferenceEvaluator | FunctionProto]:
+    """Orders functions so that a function comes after the local functions it calls.
+
+    The list of model-local functions is not required to be ordered, but a
+    function can only be loaded once the functions it calls are known. The
+    original order is kept whenever possible, and functions involved in a
+    cycle (invalid) are appended in their original order.
+    """
+
+    def _key(f: ReferenceEvaluator | FunctionProto) -> tuple[str, str]:
+        proto = f if isinstance(f, FunctionProto) else f.proto_
+        return proto.domain, proto.name
+
+    keys = {_key(f) for f in functions}
+    pending = list(functions)
+    ordered: list[ReferenceEvaluator | FunctionProto] = []
+    loaded: set[tuple[str, str]] = set()
+    while pending:
+        remaining: list[ReferenceEvaluator | FunctionProto] = []
+        for f in pending:
+            if isinstance(f, FunctionProto):
+                needed = (_called_functions(f.node) & keys) - {_key(f)}
+                if not needed <= loaded:
+                    remaining.append(f)
+                    continue
+            loaded.add(_key(f))
+            ordered.append(f)
+        if len(remaining) == len(pending):
+            ordered.extend(remaining)
+            break
+        pending = remaining
+    return ordered
+
+
 class ReferenceEvaluator:
     r"""Computes the outputs of an ONNX proto (`ModelProto`, `FunctionProto`, `GraphProto`, `NodeProto`).
 
@@ -278,7 +329,7 @@ class ReferenceEvaluator:
             else:
                 self.nodes_ = proto.node
         if functions is not None:
-            for f in functions:
+            for f in _callees_first(functions):
                 if isinstance(f, FunctionProto):
                     self.functions_[f.domain, f.name] = self.__class__(
                         f, verbose=verbose, functions=list(self.functions_.values())
