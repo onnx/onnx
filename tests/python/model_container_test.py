@@ -238,6 +238,55 @@ class TestLargeOnnx:
             )
             assert os.path.getsize(weight) == expected_size
 
+    @pytest.mark.parametrize(
+        "locations",
+        [
+            # "#w:" cleans to the same name as "#w" and is suffixed "_2",
+            # which must not be reused for the literal location "#w_2".
+            ("#w", "#w:", "#w_2"),
+            # File names differing only by case are the same file on
+            # case-insensitive file systems.
+            ("#W", "#w"),
+        ],
+    )
+    def test_large_multi_files_unique_names(self, locations):
+        names = [f"T{i}" for i in range(len(locations))]
+        graph = onnx.helper.make_graph(
+            [onnx.helper.make_node("Concat", names, ["Y"], axis=0)],
+            "concat",
+            [],
+            [onnx.helper.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, [None])],
+            [
+                onnx.model_container.make_large_tensor_proto(
+                    location, name, onnx.TensorProto.FLOAT, (3,)
+                )
+                for location, name in zip(locations, names, strict=True)
+            ],
+        )
+        expected = {
+            location: np.full((3,), i, dtype=np.float32)
+            for i, location in enumerate(locations)
+        }
+        large_model = onnx.model_container.make_large_model(graph, expected)
+        with tempfile.TemporaryDirectory() as temp:
+            filename = os.path.join(temp, "model.onnx")
+            saved_proto = large_model.save(filename, False)
+            files = [
+                ext.value
+                for tensor in saved_proto.graph.initializer
+                for ext in tensor.external_data
+                if ext.key == "location"
+            ]
+            assert len({f.casefold() for f in files}) == len(locations)
+
+            loaded = onnx.load_model(filename, load_external_data=True)
+            for tensor, location in zip(
+                loaded.graph.initializer, locations, strict=True
+            ):
+                np.testing.assert_array_equal(
+                    onnx.numpy_helper.to_array(tensor), expected[location]
+                )
+
     def test_large_multi_files(self):
         large_model = _large_linear_regression()
         assert isinstance(large_model, onnx.model_container.ModelContainer)
