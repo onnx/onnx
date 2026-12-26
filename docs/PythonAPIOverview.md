@@ -291,22 +291,26 @@ onnx.shape_inference.infer_shapes_path("path/to/the/model.onnx", "output/inferre
 
 ## Converting Version of an ONNX Model within Default Domain (""/"ai.onnx")
 
-```python
-import onnx
-from onnx import version_converter, helper
+Use `onnx.version_converter.convert_version` to convert a model to a target opset.
+For example, `ReduceSum` takes `axes` as an attribute in opset 12 and as an input
+in opset 13. The [version converter adapters](../onnx/version_converter/convert.h)
+handle this change.
 
-# Preprocessing: load the model to be converted.
-model_path = "path/to/the/model.onnx"
-original_model = onnx.load(model_path)
+```{eval-rst}
+.. exec_code::
 
-print(f"The model before conversion:\n{original_model}")
+    import onnx
 
-# A full list of supported adapters can be found here:
-# https://github.com/onnx/onnx/blob/main/onnx/version_converter.py#L21
-# Apply the version conversion on the original model
-converted_model = version_converter.convert_version(original_model, <int target_version>)
+    original_model = onnx.parser.parse_model("""
+        <ir_version: 7, opset_import: ["" : 12]>
+        sum_rows (float[2, 3] X) => (float[1, 3] Y) {
+            Y = ReduceSum <axes = [0]> (X)
+        }
+    """)
 
-print(f"The model after conversion:\n{converted_model}")
+    converted_model = onnx.version_converter.convert_version(original_model, 13)
+    onnx.checker.check_model(converted_model)
+    print(onnx.printer.to_text(converted_model))
 ```
 
 ## Utility Functions
