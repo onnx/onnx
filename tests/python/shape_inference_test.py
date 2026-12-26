@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15852,6 +15853,36 @@ class TestShapeInference(TestShapeInferenceHelper):
         model.opset_import[0].version = version
         with pytest.raises(onnx.shape_inference.InferenceError):
             onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW")
+    def test_infer_shapes_path_refuses_symlinked_output(self, tmp_path: Path) -> None:
+        model = onnx.parser.parse_model(
+            """
+            <ir_version: 8, opset_import: [ "" : 18 ]>
+            g (float[2] X) => (Y) { Y = Identity(X) }
+            """
+        )
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path)
+        target = tmp_path / "target.bin"
+        target.write_bytes(b"KEEP")
+        output = tmp_path / "output.onnx"
+        output.symlink_to(target)
+        with pytest.raises(
+            onnx.checker.ValidationError, match="through a symlink at the target path"
+        ):
+            onnx.shape_inference.infer_shapes_path(model_path, output)
+        assert target.read_bytes() == b"KEEP"
+
+        # A symlink to a character device is still written through, and a
+        # hardlinked model can still be inferred in place.
+        devnull = tmp_path / "devnull.onnx"
+        devnull.symlink_to(os.devnull)
+        onnx.shape_inference.infer_shapes_path(model_path, devnull)
+        os.link(model_path, tmp_path / "second_link.onnx")
+        onnx.shape_inference.infer_shapes_path(model_path)
+        output_type = onnx.load(model_path).graph.output[0].type.tensor_type
+        assert [d.dim_value for d in output_type.shape.dim] == [2]
 
     def test_infer_shapes_pathlike_error(self) -> None:
         with pytest.raises(

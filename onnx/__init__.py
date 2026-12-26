@@ -75,7 +75,9 @@ __all__ = [
 ]
 # isort:skip_file
 
+import errno
 import os
+import stat
 import typing
 from typing import IO, Literal
 
@@ -177,8 +179,48 @@ def _save_bytes(content: bytes, f: IO[bytes] | str | os.PathLike) -> None:
         typing.cast("IO[bytes]", f).write(content)
     else:
         f = typing.cast("str | os.PathLike", f)
-        with open(f, "wb") as writable:
+        with _open_output_file(f) as writable:
             writable.write(content)
+
+
+def _open_output_file(path: str | os.PathLike) -> IO[bytes]:
+    """Open ``path`` for writing like ``open(path, "wb")``, but refuse a symlink to a regular file.
+
+    A symlink planted at a predictable output name in a shared directory would
+    otherwise make the save truncate the file it points to. The output is
+    opened with ``O_NOFOLLOW`` so a symlink is never truncated. A symlink to a
+    character device or pipe, such as ``/dev/stdout``, is still written
+    through, because writing to it cannot truncate a file. Windows keeps the
+    plain ``open`` behavior.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow:
+        return open(path, "wb")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags | nofollow, 0o666)
+    except OSError as e:
+        # O_NOFOLLOW reports a symlink as ELOOP (Linux, macOS) or EMLINK (FreeBSD).
+        if e.errno not in (errno.ELOOP, errno.EMLINK):
+            raise
+        refusal = OSError(
+            errno.ELOOP,
+            "Refusing to write through a symlink at the output path; "
+            "pass the resolved path to write to its target",
+            os.fspath(path),
+        )
+        # The final component is a symlink. Open its target without O_CREAT
+        # or O_TRUNC, which cannot create or modify a regular file, and decide
+        # by the type of what was actually opened.
+        try:
+            fd = os.open(path, os.O_WRONLY | getattr(os, "O_CLOEXEC", 0))
+        except FileNotFoundError:
+            raise refusal from e
+        mode = os.fstat(fd).st_mode
+        if not (stat.S_ISCHR(mode) or stat.S_ISFIFO(mode)):
+            os.close(fd)
+            raise refusal from e
+    return os.fdopen(fd, "wb")
 
 
 def _get_file_path(f: IO[bytes] | str | os.PathLike | None) -> str | None:

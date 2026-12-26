@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import os
 import pathlib
+import stat
 import tempfile
 
 import google.protobuf.message
@@ -185,6 +186,66 @@ class TestSaveAndLoadFileExtensions:
                 model_path, format="protobuf"
             )
             assert proto == loaded_proto_as_explicitly_protobuf
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW")
+class TestSaveToPathDoesNotFollowSymlinks:
+    """A symlink at the output name must not make a save truncate its target."""
+
+    @pytest.mark.parametrize(
+        "save",
+        [
+            lambda path: onnx.save_model(_simple_model(), path),
+            lambda path: onnx.save_tensor(_simple_tensor(), path),
+        ],
+        ids=["save_model", "save_tensor"],
+    )
+    def test_symlink_to_regular_file_is_refused(self, tmp_path, save) -> None:
+        target = tmp_path / "target.bin"
+        target.write_bytes(b"KEEP")
+        link = tmp_path / "model.onnx"
+        link.symlink_to(target)
+        with pytest.raises(OSError, match="Refusing to write through a symlink"):
+            save(link)
+        assert target.read_bytes() == b"KEEP"
+        assert link.is_symlink()
+
+    def test_dangling_symlink_is_refused_without_creating_target(
+        self, tmp_path
+    ) -> None:
+        target = tmp_path / "missing.onnx"
+        link = tmp_path / "model.onnx"
+        link.symlink_to(target)
+        with pytest.raises(OSError, match="Refusing to write through a symlink"):
+            onnx.save_model(_simple_model(), link)
+        assert not target.exists()
+
+    def test_symlink_to_character_device_is_written(self, tmp_path) -> None:
+        link = tmp_path / "model.onnx"
+        link.symlink_to(os.devnull)
+        onnx.save_model(_simple_model(), link)
+
+    def test_symlinked_directory_is_followed(self, tmp_path) -> None:
+        real = tmp_path / "real"
+        real.mkdir()
+        (tmp_path / "alias").symlink_to(real, target_is_directory=True)
+        onnx.save_model(_simple_model(), tmp_path / "alias" / "model.onnx")
+        assert onnx.load_model(real / "model.onnx") == _simple_model()
+
+    def test_new_file_mode_follows_umask(self, tmp_path) -> None:
+        old_umask = os.umask(0o022)
+        try:
+            onnx.save_model(_simple_model(), tmp_path / "model.onnx")
+        finally:
+            os.umask(old_umask)
+        assert stat.S_IMODE((tmp_path / "model.onnx").stat().st_mode) == 0o644
+
+    def test_existing_file_is_truncated(self, tmp_path) -> None:
+        path = tmp_path / "model.onnx"
+        path.write_bytes(b"x" * 4096)
+        os.link(path, tmp_path / "second_link.onnx")
+        onnx.save_model(_simple_model(), path)
+        assert onnx.load_model(path) == _simple_model()
 
 
 class TestBasicFunctions:
