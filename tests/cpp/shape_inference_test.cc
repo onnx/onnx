@@ -595,6 +595,32 @@ TEST(GraphInferencerImplTest, OuterScopeMapLifetimeTest) {
   infer_and_check(owned_graph, owned_context);
 }
 
+TEST(GraphInferencerImplTest, EmptyInputTypeProtoLeavesSubgraphInputUntyped) {
+  GraphProto graph;
+  graph.add_input()->set_name("in");
+  auto* node = graph.add_node();
+  node->set_domain("test.custom");
+  node->set_op_type("UnknownOp");
+  node->add_input("in");
+  node->add_output("out");
+  graph.add_output()->set_name("out");
+
+  std::unordered_map<std::string, int> opset_imports{{ONNX_DOMAIN, 25}, {"test.custom", 1}};
+  shape_inference::GraphInferenceContext::OuterScopeValueTypesMap outer_scope;
+  shape_inference::GraphInferenceContext graph_context(outer_scope, opset_imports);
+  shape_inference::GraphInferencerImpl graph_inferencer(graph, graph_context);
+
+  // Passing a non-null empty TypeProto (VALUE_NOT_SET) must not attach a spurious
+  // empty TypeProto to an untyped subgraph input or output.
+  TypeProto empty_type;
+  const auto output_types = graph_inferencer.doInferencing({&empty_type}, {nullptr});
+  ASSERT_EQ(output_types.size(), 1);
+  ASSERT_NE(output_types[0], nullptr);
+  EXPECT_EQ(output_types[0]->value_case(), TypeProto::VALUE_NOT_SET);
+  EXPECT_FALSE(graph.input(0).has_type());
+  EXPECT_FALSE(graph.output(0).has_type());
+}
+
 static void ParseAndInfer(ModelProto& model, const char* modelStr) {
   OnnxParser parser(modelStr);
   auto status = parser.Parse(model);
@@ -728,10 +754,8 @@ agraph (float[256, 768, 3] x) => (z1, z2)
   ParseAndInfer(model, modelStr);
 
   const auto& z1_value_info = model.graph().output(0);
-  // Check no inferred type for z1 (It's a quirk of the implementation that it
-  // has a dummy TypeProto, but it should have no values filled in.)
-  ASSERT_TRUE(z1_value_info.has_type());
-  ASSERT_FALSE(z1_value_info.type().has_tensor_type());
+  // Check no inferred type for z1 (must not gain a spurious empty TypeProto).
+  ASSERT_FALSE(z1_value_info.has_type());
 
   // Check inferred type for z2:
   const auto& z2_value_info = model.graph().output(1);
@@ -774,11 +798,41 @@ TEST(ShapeInferenceTest, UntypedInputIdempotence) {
 
   // First pass: input has no type
   shape_inference::InferShapes(model);
+  EXPECT_FALSE(model.graph().input(0).has_type());
 
-  // Second pass: input has empty TypeProto (VALUE_NOT_SET), must still be treated as untyped
+  // Second pass: input remains untyped
   ShapeInferenceOptions options(/*check_type=*/false, /*strict_mode=*/1);
   shape_inference::InferShapes(model, OpSchemaRegistry::Instance(), options);
+  EXPECT_FALSE(model.graph().input(0).has_type());
   EXPECT_FALSE(model.graph().input(0).type().has_tensor_type());
+}
+
+TEST(ShapeInferenceTest, UntypedOutputDoesNotGainEmptyTypeProto) {
+  ModelProto model;
+  model.set_ir_version(IR_VERSION);
+  auto* opset = model.add_opset_import();
+  opset->set_domain("");
+  opset->set_version(13);
+  auto* custom_opset = model.add_opset_import();
+  custom_opset->set_domain("test.custom");
+  custom_opset->set_version(1);
+
+  auto* graph = model.mutable_graph();
+  graph->set_name("untyped_output_graph");
+  auto* input = graph->add_input();
+  input->set_name("X");
+  auto* output = graph->add_output();
+  output->set_name("Y");
+
+  auto* node = graph->add_node();
+  node->set_domain("test.custom");
+  node->set_op_type("UnknownOp");
+  node->add_input("X");
+  node->add_output("Y");
+
+  shape_inference::InferShapes(model);
+  EXPECT_FALSE(model.graph().input(0).has_type());
+  EXPECT_FALSE(model.graph().output(0).has_type());
 }
 
 } // namespace Test
