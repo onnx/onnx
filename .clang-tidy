@@ -51,7 +51,7 @@ Checks: >-
   -modernize-return-braced-init-list,
   -modernize-use-auto,
   -modernize-use-constraints,
-  -modernize-use-integer-sign-comparison,
+  modernize-use-integer-sign-comparison,
   -modernize-use-ranges,
   modernize-use-starts-ends-with,
   -modernize-use-std-format,
@@ -79,7 +79,7 @@ Checks: >-
   -readability-use-concise-preprocessor-directives,
 
 # Checks that only fire on C++20 or later (modernize-use-constraints,
-# modernize-use-integer-sign-comparison, modernize-use-ranges,
+# modernize-use-ranges,
 # readability-container-contains,
 # readability-redundant-typename) stay disabled
 # for now and are enabled in follow-up changes, one check per change.
