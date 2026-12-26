@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "onnx/checker.h"
@@ -461,6 +463,130 @@ TEST(Renamer, BasicFunctionality) {
 
   ASSERT_EQ(node.input(0), "actual_input");
   ASSERT_TRUE(node.output(0).find("test") != std::string::npos);
+}
+
+TEST(FunctionInliner, SelectiveInliningPreservesUninlinedFunctionOrder) {
+  auto include_set = inliner::FunctionIdSet::Create({{"local", "f0"}, {"local", "f2"}, {"local", "f0"}}, false);
+  ASSERT_TRUE(include_set->Contains("local", "f0"));
+  ASSERT_TRUE(include_set->Contains("local", "f2"));
+  ASSERT_FALSE(include_set->Contains("local", "f1"));
+  ASSERT_FALSE(include_set->Contains("other", "f0"));
+
+  auto exclude_set = inliner::FunctionIdSet::Create({{"local", "f1"}}, true);
+  ASSERT_FALSE(exclude_set->Contains("local", "f1"));
+  ASSERT_TRUE(exclude_set->Contains("local", "f0"));
+  ASSERT_TRUE(exclude_set->Contains("", "Gelu"));
+
+  const char* code = R"ONNX(
+  <ir_version: 9, opset_import: [ "" : 20, "local" : 1 ]>
+  agraph (float[4] X) => (float[4] Y) {
+    t0 = local.f0 (X)
+    t1 = local.f1 (t0)
+    t2 = local.f2 (t1)
+    t3 = local.f3 (t2)
+    Y = local.f4 (t3)
+  }
+
+  <opset_import: [ "" : 20 ], domain: "local"> f0 (x) => (y) { y = Identity(x) }
+  <opset_import: [ "" : 20 ], domain: "local"> f1 (x) => (y) { y = Neg(x) }
+  <opset_import: [ "" : 20 ], domain: "local"> f2 (x) => (y) { y = Abs(x) }
+  <opset_import: [ "" : 20 ], domain: "local"> f3 (x) => (y) { y = Relu(x) }
+  <opset_import: [ "" : 20 ], domain: "local"> f4 (x) => (y) { y = Add(x, x) }
+  )ONNX";
+
+  ModelProto model;
+  inliner::FunctionIdVector to_inline = {{"local", "f0"}, {"local", "f2"}, {"local", "f4"}};
+  auto to_inline_set = inliner::FunctionIdSet::Create(std::move(to_inline), false);
+  InlineFunctions(model, code, to_inline_set.get());
+
+  ASSERT_EQ(model.functions_size(), 2);
+  ASSERT_EQ(model.functions(0).name(), "f1");
+  ASSERT_EQ(model.functions(1).name(), "f3");
+  ASSERT_FALSE(ContainsOp(model, "f0"));
+  ASSERT_FALSE(ContainsOp(model, "f2"));
+  ASSERT_FALSE(ContainsOp(model, "f4"));
+  ASSERT_TRUE(ContainsOp(model, "f1"));
+  ASSERT_TRUE(ContainsOp(model, "f3"));
+}
+
+TEST(SchemaFunctionInliner, IncrementalShapeInferenceChain) {
+  const char* code = R"ONNX(
+  <ir_version: 9, opset_import: ["" : 20]>
+  agraph (float[B, T, 8] X, float[8] S, float[8] Bias) => (float[B, T, 8] Y) {
+    t0 = LayerNormalization (X, S, Bias)
+    t1 = Gelu (t0)
+    t2 = LayerNormalization (t1, S, Bias)
+    Y = LayerNormalization (t2, S, Bias)
+  }
+  )ONNX";
+
+  ModelProto model;
+  OnnxParser parser(code);
+  auto status = parser.Parse(model);
+  ASSERT_TRUE(status.IsOK()) << status.ErrorMessage();
+  ASSERT_TRUE(parser.EndOfInput());
+
+  auto to_inline_set = inliner::FunctionIdSet::Create({}, true);
+  inliner::InlineSelectedFunctions(model, *to_inline_set, OpSchemaRegistry::Instance());
+  checker::check_model(model, true, true);
+
+  ASSERT_FALSE(ContainsOp(model, "LayerNormalization"));
+  ASSERT_FALSE(ContainsOp(model, "Gelu"));
+
+  // Incremental shape inference processes each appended node once, so generated
+  // anonymous symbolic dimensions (unk__<N>) are allocated contiguously without gaps.
+  std::vector<int> unk_indices;
+  const std::string prefix = "unk__";
+  for (const auto& vi : model.graph().value_info()) {
+    if (!vi.has_type() || !vi.type().has_tensor_type() || !vi.type().tensor_type().has_shape()) {
+      continue;
+    }
+    for (const auto& dim : vi.type().tensor_type().shape().dim()) {
+      if (dim.has_dim_param() && dim.dim_param().rfind(prefix, 0) == 0) {
+        unk_indices.push_back(std::stoi(dim.dim_param().substr(prefix.size())));
+      }
+    }
+  }
+  std::sort(unk_indices.begin(), unk_indices.end());
+  unk_indices.erase(std::unique(unk_indices.begin(), unk_indices.end()), unk_indices.end());
+  ASSERT_FALSE(unk_indices.empty());
+  for (size_t i = 0; i < unk_indices.size(); ++i) {
+    EXPECT_EQ(unk_indices[i], static_cast<int>(i));
+  }
+}
+
+TEST(SchemaFunctionInliner, NonInlinedLocalFunctionBeforeContextDependentOp) {
+  const char* code = R"ONNX(
+  <ir_version: 10, opset_import: ["" : 20, "local" : 1]>
+  agraph (float[N, 4] X, float[4] S, float[4] Bias) => (float[N, 4] Y) {
+    t0 = local.keep (X)
+    t1 = local.wrap (t0)
+    t2 = Gelu (t1)
+    Y = LayerNormalization (t2, S, Bias)
+  }
+
+  <opset_import: ["" : 20], domain: "local">
+  keep (x) => (y) {
+    y = Add(x, x)
+  }
+
+  <opset_import: ["" : 20], domain: "local">
+  wrap (x) => (y) <float[unk__0, 4] mid> {
+    mid = Mul(x, x)
+    y = Identity(mid)
+  }
+  )ONNX";
+
+  ModelProto model;
+  auto to_inline_set = inliner::FunctionIdSet::Create({{"local", "keep"}}, true);
+  InlineFunctions(model, code, to_inline_set.get(), OpSchemaRegistry::Instance());
+
+  ASSERT_EQ(model.functions_size(), 1);
+  ASSERT_EQ(model.functions(0).name(), "keep");
+  ASSERT_TRUE(ContainsOp(model, "keep"));
+  ASSERT_FALSE(ContainsOp(model, "wrap"));
+  ASSERT_FALSE(ContainsOp(model, "Gelu"));
+  ASSERT_FALSE(ContainsOp(model, "LayerNormalization"));
 }
 
 } // namespace ONNX_NAMESPACE::Test
