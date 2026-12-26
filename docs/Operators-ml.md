@@ -768,6 +768,60 @@ This version of the operator has been available since version 1 of the 'ai.onnx.
 </dl>
 
 
+#### Examples
+
+<details>
+<summary>integer_categories</summary>
+
+```python
+categories = [7, 2, 5]
+node = make_node(
+    "OneHotEncoder",
+    ["X"],
+    ["Y"],
+    domain="ai.onnx.ml",
+    cats_int64s=categories,
+    zeros=0,
+)
+x = np.array([[5, 7], [2, 5]], dtype=np.int64)
+y = (x[..., None] == np.array(categories, dtype=np.int64)).astype(np.float32)
+expect(
+    node,
+    inputs=[x],
+    outputs=[y],
+    name="test_ai_onnx_ml_one_hot_encoder_integer_categories",
+)
+```
+
+</details>
+
+
+<details>
+<summary>string_categories_with_unknown</summary>
+
+```python
+categories = ["red", "blue", "green"]
+node = make_node(
+    "OneHotEncoder",
+    ["X"],
+    ["Y"],
+    domain="ai.onnx.ml",
+    cats_strings=categories,
+    zeros=1,
+)
+x = np.array(["green", "unknown", "red", "blue"], dtype=object)
+y = (x[..., None] == np.array(categories, dtype=object)).astype(np.float32)
+expect(
+    node,
+    inputs=[x],
+    outputs=[y],
+    name="test_ai_onnx_ml_one_hot_encoder_string_categories_with_unknown",
+)
+```
+
+</details>
+
+
 ### <a name="ai.onnx.ml.SVMClassifier"></a><a name="ai.onnx.ml.svmclassifier">**ai.onnx.ml.SVMClassifier**</a>
 
   Support Vector Machine classifier
