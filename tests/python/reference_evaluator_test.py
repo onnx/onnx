@@ -10161,6 +10161,34 @@ class TestReferenceEvaluator:
         assert_array_equal(inverse, np.array([1, 0, 1], dtype=np.int64))
         assert_array_equal(counts, np.array([1, 2], dtype=np.int64))
 
+    @pytest.mark.parametrize("axis", [0, -1])
+    @pytest.mark.parametrize(
+        ("sort", "first", "inverse", "counts"),
+        [
+            (0, [0, 1, 2], [0, 1, 2, 0, 0, 2], [3, 1, 2]),
+            (1, [2, 1, 0], [2, 1, 0, 2, 2, 0], [2, 1, 3]),
+        ],
+    )
+    def test_unique_string_slices(self, axis, sort, first, inverse, counts) -> None:
+        rows = np.array(
+            [["β", ""], ["A", "x\0"], ["A", "x"], ["β", ""], ["β", ""], ["A", "x"]],
+            dtype=object,
+        )
+        x = rows if axis == 0 else rows.T
+        node = make_node(
+            "Unique",
+            ["X"],
+            ["Y", "indices", "inverse", "counts"],
+            sorted=sort,
+            axis=axis,
+        )
+        y, i, j, n = ReferenceEvaluator(node).run(None, {"X": x})
+        assert_array_equal(y, np.take(x, first, axis=axis))
+        assert y.dtype == x.dtype
+        assert_array_equal(i, first)
+        assert_array_equal(j, inverse)
+        assert_array_equal(n, counts)
+
     @pytest.mark.parametrize("k_value", [0, -1])
     def test_topk_rejects_non_positive_k(self, k_value) -> None:
         node = make_node("TopK", ["X", "K"], ["Values", "Indices"], axis=0)
