@@ -12,6 +12,7 @@ import numpy as np
 import onnx
 import onnx.model_container
 from onnx.onnx_pb import (
+    AttributeProto,
     FunctionProto,
     GraphProto,
     ModelProto,
@@ -225,6 +226,8 @@ class ReferenceEvaluator:
         self.proto_ = proto
         self.functions_: dict[tuple[str, str], ReferenceEvaluator] = {}
         self.attributes_: list[str] = []
+        # Default values of function attributes (FunctionProto.attribute_proto).
+        self.attribute_defaults_: dict[str, AttributeProto] = {}
         self.onnx_graph_: GraphProto | None
         self.all_types_: dict[str, TypeProto] | None
         if isinstance(proto, ModelProto):
@@ -246,6 +249,8 @@ class ReferenceEvaluator:
             if opsets is not None:
                 raise ValueError("opsets must be None if proto is FunctionProto.")
             self.attributes_ = list(proto.attribute)
+            self.attributes_.extend(att.name for att in proto.attribute_proto)
+            self.attribute_defaults_ = {att.name: att for att in proto.attribute_proto}
         elif isinstance(proto, NodeProto):
             self.onnx_graph_ = None
             self.opsets_ = {

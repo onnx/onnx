@@ -1552,6 +1552,29 @@ class TestReferenceEvaluator:
         expected = np.abs(x @ a + 0.67)
         assert_allclose(result, expected)
 
+    def test_function_attribute_default_value(self):
+        # An attribute omitted by the caller takes the default declared by the
+        # function in FunctionProto.attribute_proto.
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            g (float[3] X) => (float[3] Y, float[3] Z) {
+                Y = local.Scale (X)
+                Z = local.Scale <alpha = 3.0> (X)
+            }
+            <domain: "local", opset_import: ["" : 18]>
+            Scale <alpha: float = 2.0> (X) => (Y) {
+                A = Constant <value_float: float = @alpha> ()
+                Y = Mul (X, A)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([1, 2, 3], dtype=np.float32)
+        y, z = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_allclose(y, x * 2)
+        assert_allclose(z, x * 3)
+
     def test_function_attribute_nested_graph(self):
         opset = onnx_opset_version()
         new_domain = "custom"

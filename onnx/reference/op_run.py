@@ -638,10 +638,15 @@ class OpFunction(OpRun):
         self.impl_ = impl
         # The function implementation is the same whenever the function is called
         # but the attributes may be different at every call.
-        self.attributes_ = {
-            name: getattr(self, name)
-            for name in getattr(self.impl_, "attributes_", attributes)  # type: ignore[union-attr]
-        }
+        # An attribute the node does not set takes the default value declared
+        # by the function (FunctionProto.attribute_proto), if any.
+        defaults = getattr(self.impl_, "attribute_defaults_", {})
+        self.attributes_ = {}
+        for name in getattr(self.impl_, "attributes_", attributes):  # type: ignore[union-attr]
+            if not hasattr(self, name) and name in defaults:
+                self.attributes_[name] = self._extract_attribute_value(defaults[name])
+            else:
+                self.attributes_[name] = getattr(self, name)
 
     def _run(self, *inputs, **kwargs):
         return self._run_impl(self.impl_, *inputs, **kwargs)
