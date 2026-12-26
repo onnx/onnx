@@ -2481,10 +2481,9 @@ class TestShapeInference(TestShapeInferenceHelper):
                 ("x", TensorProto.FLOAT, (5, 6, 7)),
                 ("starts", TensorProto.INT64, (3,)),
                 ("ends", TensorProto.INT64, (3,)),
-                ("axes", TensorProto.INT64, (None)),
                 ("steps", TensorProto.INT64, (3,)),
             ],
-            [make_node("Slice", ["x", "starts", "ends", "axes", "steps"], ["y"])],
+            [make_node("Slice", ["x", "starts", "ends", "", "steps"], ["y"])],
             [],
             initializer=[
                 make_tensor("starts", TensorProto.INT64, (3,), (1, 0, 0)),
@@ -2508,9 +2507,8 @@ class TestShapeInference(TestShapeInferenceHelper):
                 ("starts", TensorProto.INT64, (2,)),
                 ("ends", TensorProto.INT64, (2,)),
                 ("axes", TensorProto.INT64, (2,)),
-                ("steps", TensorProto.INT64, (None)),
             ],
-            [make_node("Slice", ["x", "starts", "ends", "axes", "steps"], ["y"])],
+            [make_node("Slice", ["x", "starts", "ends", "axes"], ["y"])],
             [],
             initializer=[
                 make_tensor("starts", TensorProto.INT64, (2,), (1, 0)),
