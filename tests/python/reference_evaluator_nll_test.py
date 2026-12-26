@@ -151,3 +151,29 @@ def test_negative_log_likelihood_loss_float32_float64_unchanged(dtype, reduction
 
     assert loss.dtype == np.dtype(dtype)
     assert_allclose(loss, expected, rtol=rtol)
+
+
+@pytest.mark.parametrize("shape", [(0, 5), (0, 5, 3), (0, 5, 2, 3), (0, 5, 2, 0, 3)])
+@pytest.mark.parametrize(
+    "dtype", [np.float16, np.float32, np.float64, ml_dtypes.bfloat16]
+)
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("reduction", ["none", "sum", "mean"])
+def test_negative_log_likelihood_loss_empty_batch(shape, dtype, weighted, reduction):
+    x = np.empty(shape, dtype=dtype)
+    target = np.empty(shape[:1] + shape[2:], dtype=np.int64)
+    weight = np.arange(1, 6, dtype=np.float32).astype(dtype) if weighted else None
+    with np.errstate(invalid="ignore", divide="ignore"):
+        loss = _negative_log_likelihood_loss(
+            x, target, weight, reduction, ignore_index=_IGNORE_INDEX
+        )
+    assert loss.dtype == np.dtype(dtype)
+    if reduction == "none":
+        assert loss.shape == target.shape
+        assert loss.size == 0
+    else:
+        assert loss.shape == ()
+        if reduction == "sum":
+            assert loss == 0
+        else:
+            assert np.isnan(loss)
