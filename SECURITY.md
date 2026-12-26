@@ -54,6 +54,7 @@ Security advisories are published via GitHub Security Advisories. Users dependin
 Open Neural Network Exchange (ONNX) manages reported vulnerabilities according to its documented security policy and delivers remediations in maintained releases. The project employs established secure development practices such as automated testing, continuous integration, and tooling intended to identify defects during development. Third-party dependencies and build components are periodically reviewed and updated to address known issues and to mitigate supply-chain risk. ONNX does not guarantee that models or inputs are trustworthy, and operators are responsible for validating provenance and applying appropriate isolation, resource limits, and runtime safeguards when executing untrusted workloads.
 
 For the project's threat model, secure design principles, and the weaknesses they mitigate, see the [Security Assurance Case](docs/AssuranceCase.md).
+For ONNX's OSPS Baseline status and the mapping of its documented security process to OSPS controls, see the [OSPS Baseline assessment](docs/OSPSBaseline.md).
 
 ## Supply Chain Security
 
