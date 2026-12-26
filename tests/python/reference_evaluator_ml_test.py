@@ -267,6 +267,54 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert_allclose(got, expected_value, atol=1e-6)
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_feature_vectorizer_1d_and_int64(self):
+        # 1-D float inputs are treated as [1, C]
+        X = [
+            make_tensor_value_info("X0", TensorProto.FLOAT, [3]),
+            make_tensor_value_info("X1", TensorProto.FLOAT, [2]),
+        ]
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
+        node = make_node(
+            "FeatureVectorizer",
+            ["X0", "X1"],
+            ["Y"],
+            inputdimensions=[2, 3],
+            domain="ai.onnx.ml",
+        )
+        graph = make_graph([node], "ml", X, [Y])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model)
+        feeds = {
+            "X0": np.array([1.0, 2.0, 3.0], dtype=np.float32),
+            "X1": np.array([4.0, 5.0], dtype=np.float32),
+        }
+        expected = np.array([[1.0, 2.0, 4.0, 5.0, 0.0]], dtype=np.float32)
+        self._check_ort(model, feeds, atol=1e-6)
+        got = ReferenceEvaluator(model).run(None, feeds)[0]
+        assert got.dtype == np.float32
+        assert_allclose(got, expected, atol=1e-6)
+
+        # Integer inputs produce float32 output
+        X_int = [
+            make_tensor_value_info("X0", TensorProto.INT64, [2, 3]),
+            make_tensor_value_info("X1", TensorProto.INT64, [2, 1]),
+        ]
+        graph_int = make_graph([node], "ml", X_int, [Y])
+        model_int = make_model_gen_version(graph_int, opset_imports=OPSETS)
+        onnx.checker.check_model(model_int)
+        feeds_int = {
+            "X0": np.array([[1, 2, 3], [4, 5, 6]], dtype=np.int64),
+            "X1": np.array([[7], [8]], dtype=np.int64),
+        }
+        expected_int = np.array(
+            [[1.0, 2.0, 7.0, 0.0, 0.0], [4.0, 5.0, 8.0, 0.0, 0.0]], dtype=np.float32
+        )
+        self._check_ort(model_int, feeds_int, atol=1e-6)
+        got_int = ReferenceEvaluator(model_int).run(None, feeds_int)[0]
+        assert got_int.dtype == np.float32
+        assert_allclose(got_int, expected_int, atol=1e-6)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_imputer_float(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
