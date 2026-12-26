@@ -281,7 +281,10 @@ class ReferenceEvaluator:
             for f in functions:
                 if isinstance(f, FunctionProto):
                     self.functions_[f.domain, f.name] = self.__class__(
-                        f, verbose=verbose, functions=list(self.functions_.values())
+                        f,
+                        verbose=verbose,
+                        functions=list(self.functions_.values()),
+                        new_ops=new_ops,
                     )
                 elif isinstance(f, ReferenceEvaluator):
                     onx = f.proto_
