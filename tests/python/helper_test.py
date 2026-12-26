@@ -485,6 +485,20 @@ class TestHelperNodeFunctions:
         with pytest.raises(ValueError):
             mk_model([("", 100)])
 
+    @pytest.mark.parametrize("kwargs", [{}, {"opset_imports": None}])
+    def test_make_model_gen_version_default_opset(self, kwargs) -> None:
+        # IR versions before 4 require every initializer to be a graph input
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["w"], ["y"])],
+            "graph",
+            [],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            initializer=[helper.make_tensor("w", TensorProto.FLOAT, [1], [1.0])],
+        )
+        model = helper.make_model_gen_version(graph, **kwargs)
+        assert model == helper.make_model(graph)
+        checker.check_model(model)
+
 
 class TestHelperTensorFunctions:
     def test_make_string_tensor(self) -> None:
