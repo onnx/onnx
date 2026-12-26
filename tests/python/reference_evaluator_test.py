@@ -4056,6 +4056,33 @@ class TestReferenceEvaluator:
         got1 = ref1.run(None, feeds)
         assert_allclose(got1[0], expected)
 
+    @pytest.mark.parametrize(
+        ("dtype", "value", "sampling_ratio"),
+        [(np.float16, 32768, 2), (ml_dtypes.bfloat16, 1, 17)],
+    )
+    def test_roi_align_avg_low_precision(self, dtype, value, sampling_ratio):
+        # All samples hit the same pixel. Summing four 32768s overflows float16,
+        # and summing 17 * 17 ones in bfloat16 stalls at 256.
+        x = np.full((1, 1, 1, 1), value, dtype=dtype)
+        node = make_node(
+            "RoiAlign",
+            ["X", "rois", "I"],
+            ["Y"],
+            mode="avg",
+            sampling_ratio=sampling_ratio,
+            coordinate_transformation_mode="half_pixel",
+        )
+        feeds = {
+            "X": x,
+            "rois": np.array([[0, 0, 1, 1]], dtype=dtype),
+            "I": np.array([0], dtype=np.int64),
+        }
+
+        got = ReferenceEvaluator(node).run(None, feeds)[0]
+
+        assert got.dtype == x.dtype
+        assert_array_equal(got, x)
+
     def get_roi_align_model(self, mode):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None, None, None])
         rois = make_tensor_value_info("rois", TensorProto.FLOAT, [None, None])

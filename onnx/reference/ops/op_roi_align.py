@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
@@ -133,6 +134,14 @@ class RoiAlign(OpRun):
         pooled_height = output_shape[2]
         pooled_width = output_shape[3]
 
+        # A Python float can adopt the sample's dtype during scalar addition.
+        # Accumulate in float32 to avoid float16 overflow and bfloat16 rounding.
+        avg_zero = (
+            np.float32(0)
+            if bottom_data.dtype in (np.float16, ml_dtypes.bfloat16)
+            else 0.0
+        )
+
         # 100 is a random chosen value, need be tuned
         for n in range(n_rois):
             index_n = n * channels * pooled_width * pooled_height
@@ -209,8 +218,8 @@ class RoiAlign(OpRun):
                     for pw in range(pooled_width):
                         index = index_n_c + ph * pooled_width + pw
 
-                        output_val = 0.0
                         if mode == "avg":  # avg pooling
+                            output_val = avg_zero
                             for _iy in range(roi_bin_grid_h):
                                 for _ix in range(roi_bin_grid_w):
                                     pc = pre_calc[pre_calc_index]
@@ -228,6 +237,7 @@ class RoiAlign(OpRun):
                                     pre_calc_index += 1
                             output_val /= count
                         else:  # max pooling
+                            output_val = 0.0
                             max_flag = False
                             for _iy in range(roi_bin_grid_h):
                                 for _ix in range(roi_bin_grid_w):
