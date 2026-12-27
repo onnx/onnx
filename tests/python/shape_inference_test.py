@@ -610,8 +610,6 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    # Rejected only with check_type=True (set by the shared harness); the default
-    # infer_shapes() path is still affected by #5960.
     def test_cast_to_complex(self) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (2, 4, 3))],
@@ -623,6 +621,60 @@ class TestShapeInference(TestShapeInferenceHelper):
             onnx.shape_inference.InferenceError, match="has unsupported type"
         ):
             self._inferred(graph)
+
+    @staticmethod
+    def _model_with_output_type_attribute(op, inputs, **attrs) -> onnx.ModelProto:
+        # Regression models for #5960: the output type comes from an attribute.
+        return make_model(
+            make_graph(
+                [make_node(op, inputs, ["y"], **attrs)],
+                "output_type_attribute",
+                [
+                    make_tensor_value_info(name, TensorProto.FLOAT, ())
+                    for name in inputs
+                ],
+                [make_empty_tensor_value_info("y")],
+            )
+        )
+
+    _DISALLOWED_OUTPUT_TYPE_ATTRIBUTES = pytest.mark.parametrize(
+        ("op", "inputs", "attrs"),
+        [
+            ("Cast", ["x"], {"to": TensorProto.COMPLEX128}),
+            ("Cast", ["x"], {"to": TensorProto.UNDEFINED}),
+            ("QuantizeLinear", ["x", "s"], {"output_dtype": TensorProto.FLOAT16}),
+            ("RandomNormal", [], {"dtype": TensorProto.INT32, "shape": [2]}),
+        ],
+    )
+
+    @_DISALLOWED_OUTPUT_TYPE_ATTRIBUTES
+    def test_disallowed_output_type_attribute_strict(self, op, inputs, attrs) -> None:
+        model = self._model_with_output_type_attribute(op, inputs, **attrs)
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="has unsupported type"
+        ):
+            onnx.shape_inference.infer_shapes(model, strict_mode=True)
+
+    @_DISALLOWED_OUTPUT_TYPE_ATTRIBUTES
+    def test_disallowed_output_type_attribute_not_inferred(
+        self, op, inputs, attrs
+    ) -> None:
+        model = self._model_with_output_type_attribute(op, inputs, **attrs)
+        inferred = onnx.shape_inference.infer_shapes(model)
+        assert inferred.graph.output[0].type.WhichOneof("value") is None
+
+    @pytest.mark.parametrize("strict_mode", [False, True])
+    def test_disallowed_output_type_attribute_check_type(self, strict_mode) -> None:
+        # check_type reports the error even when strict_mode is off.
+        model = self._model_with_output_type_attribute(
+            "Cast", ["x"], to=TensorProto.COMPLEX128
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="has unsupported type"
+        ):
+            onnx.shape_inference.infer_shapes(
+                model, check_type=True, strict_mode=strict_mode
+            )
 
     @pytest.mark.parametrize("version", all_versions_for("CastLike"))
     def test_cast_like(self, version) -> None:
@@ -9043,8 +9095,6 @@ class TestShapeInference(TestShapeInferenceHelper):
                 graph,
             )
 
-    # Rejected only with check_type=True (set by the shared harness); the default
-    # infer_shapes() path is still affected by #5960.
     def test_quantizelinear_invalid_output_dtype(self) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (3, 4, 5)), ("y_scale", TensorProto.FLOAT, ())],

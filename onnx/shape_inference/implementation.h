@@ -170,11 +170,14 @@ struct InferenceContextImpl : public InferenceContext {
       const ShapeInferenceOptions& options,
       DataValueMap* generatedShapeData = nullptr,
       GraphInferenceContext* graphInferenceContext = nullptr,
-      const std::unordered_set<std::string>* unboundValueNames = nullptr)
+      const std::unordered_set<std::string>* unboundValueNames = nullptr,
+      // Used only to validate output types set from attributes; nullptr skips that validation.
+      const OpSchema* schema = nullptr)
       : graphInferenceContext_{graphInferenceContext},
         options_(options),
         node_(&n),
-        unboundValueNames_(unboundValueNames) {
+        unboundValueNames_(unboundValueNames),
+        schema_(schema) {
     for (auto& attr : *n.mutable_attribute()) {
       attributesByName_[attr.name()] = &attr;
       if (attr.has_g()) {
@@ -342,6 +345,21 @@ struct InferenceContextImpl : public InferenceContext {
     return MakeString("node ", node_->op_type(), "[", node_->domain(), "]", " (", node_->name(), ")");
   }
 
+  bool isOutputElemTypeAllowed(size_t index, int32_t elem_type, TypeProto::ValueCase value_case) const override {
+    if (schema_ == nullptr || schema_->outputs().empty()) {
+      return true;
+    }
+    if (elem_type == TensorProto::UNDEFINED) {
+      return false;
+    }
+    const auto& outputs = schema_->outputs();
+    // Outputs past the end of the schema belong to a trailing variadic output.
+    const auto& allowed_types = (index < outputs.size() ? outputs[index] : outputs.back()).GetTypes();
+    TypeProto type;
+    setTensorElementType(elem_type, value_case, type);
+    return allowed_types.empty() || allowed_types.contains(Utils::DataTypeUtils::ToType(type));
+  }
+
   std::vector<const TensorProto*> allInputData_;
   std::vector<const SparseTensorProto*> allInputSparseData_;
   std::vector<const TensorShapeProto*> allShapeInputData_;
@@ -356,6 +374,7 @@ struct InferenceContextImpl : public InferenceContext {
   ShapeInferenceOptions options_;
   NodeProto* node_;
   const std::unordered_set<std::string>* unboundValueNames_;
+  const OpSchema* schema_;
 };
 
 struct DataPropagationContextImpl : public DataPropagationContext {
