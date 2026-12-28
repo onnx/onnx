@@ -17,20 +17,31 @@ VERSIONS = [7, 9, 11, 13]
 
 def _infer(version, shapes, **attrs):
     names = ["a", "b", "c"][: len(shapes)]
+    inputs = []
+    nodes = []
+    for name, shape in zip(names, shapes, strict=True):
+        if shape is not None:
+            inputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, shape))
+            continue
+        # A runtime Reshape leaves the intermediate tensor's rank unknown.
+        data, target = f"{name}_data", f"{name}_shape"
+        inputs.append(helper.make_tensor_value_info(data, TensorProto.FLOAT, [None]))
+        inputs.append(helper.make_tensor_value_info(target, TensorProto.INT64, [None]))
+        nodes.append(helper.make_node("Reshape", [data, target], [name]))
+    nodes.append(helper.make_node("Gemm", names, ["y"], **attrs))
     graph = helper.make_graph(
-        [helper.make_node("Gemm", names, ["y"], **attrs)],
+        nodes,
         "test",
-        [
-            helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
-            for name, shape in zip(names, shapes, strict=False)
-        ],
-        [helper.make_empty_tensor_value_info("y")],
+        inputs,
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, None])],
     )
     model = helper.make_model(
         graph, opset_imports=[helper.make_opsetid("", version)], ir_version=8
     )
+    onnx.checker.check_model(model)
     inferred = onnx.shape_inference.infer_shapes(model, strict_mode=True)
-    return [d.dim_value for d in inferred.graph.output[0].type.tensor_type.shape.dim]
+    dims = inferred.graph.output[0].type.tensor_type.shape.dim
+    return [d.dim_value if d.HasField("dim_value") else None for d in dims]
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -68,3 +79,41 @@ def test_accepts_transposed_inputs(version):
 @pytest.mark.parametrize("version", VERSIONS)
 def test_unknown_dimensions_are_not_judged(version):
     assert _infer(version, [[2, "K"], [3, 4], ["P", "Q"]]) == [2, 4]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(
+    ("a_shape", "b_shape", "c_shape", "attrs"),
+    [
+        (None, [3, 4], [5], {}),
+        ([2, 3], None, [3, 1], {}),
+        (None, [3, 4], [5], {"beta": 0.0}),
+        (None, [4, 3], [3], {"transB": 1}),
+        ([3, 2], None, [3, 1], {"transA": 1}),
+        (None, None, [1, 2, 4], {}),
+    ],
+)
+def test_rejects_invalid_c_with_unknown_matrix_shape(
+    version, a_shape, b_shape, c_shape, attrs
+):
+    with pytest.raises(onnx.shape_inference.InferenceError, match="input C must be"):
+        _infer(version, [a_shape, b_shape, c_shape], **attrs)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(
+    ("a_shape", "b_shape", "c_shape"),
+    [(None, [3, 4], [5, 4]), ([2, 3], None, [5]), (None, None, [5, 4])],
+)
+def test_c_does_not_constrain_unknown_output_dimensions(
+    version, a_shape, b_shape, c_shape
+):
+    expected = _infer(version, [a_shape, b_shape, [1]])
+    assert _infer(version, [a_shape, b_shape, c_shape]) == expected
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_zero_beta_still_requires_broadcastable_c(version):
+    assert _infer(version, [[2, 3], [3, 4], [4]], beta=0.0) == [2, 4]
+    with pytest.raises(onnx.shape_inference.InferenceError, match="input C must be"):
+        _infer(version, [[2, 3], [3, 4], [5]], beta=0.0)
