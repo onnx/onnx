@@ -406,7 +406,7 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    @pytest.mark.parametrize("version", all_versions_for("MatMul"))
+    @pytest.mark.parametrize("version", [8, *all_versions_for("MatMul")])
     def test_matmul_all_dims_known(self, version) -> None:
         self._make_matmul_test_all_dims_known(version, (2,), (2,))
 
@@ -436,7 +436,7 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    @pytest.mark.parametrize("version", all_versions_for("MatMul"))
+    @pytest.mark.parametrize("version", [8, *all_versions_for("MatMul")])
     def test_matmul_allow_unknown(self, version) -> None:
         self._make_matmul_test_allow_unknown(version, (None,), (None,), ())
         self._make_matmul_test_allow_unknown(version, (3,), (None,), ())
@@ -452,6 +452,27 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
         self._make_matmul_test_allow_unknown(version, (3,), None, None)
         self._make_matmul_test_allow_unknown(version, None, None, None)
+
+    @pytest.mark.parametrize("version", [8, *all_versions_for("MatMul")])
+    @pytest.mark.parametrize(
+        ("shape1", "shape2", "message"),
+        [
+            ((), (2,), "wrong rank"),
+            ((2,), (), "wrong rank"),
+            ((4, 2), (3, 4), "matrix multiplication"),
+            ((2, 4, 3), (5, 3, 4), "Incompatible dimensions$"),
+        ],
+    )
+    def test_matmul_invalid_shapes(self, version, shape1, shape2, message) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, shape1), ("y", TensorProto.FLOAT, shape2)],
+            [make_node("MatMul", ["x", "y"], ["z"])],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
 
     @pytest.mark.parametrize("version", all_versions_for("GroupedMatMul"))
     @pytest.mark.parametrize("transB", [None, 0, 1, -1, 2])
@@ -8910,103 +8931,132 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph, [make_tensor_value_info("y", TensorProto.UINT8, None)]
         )
 
+    def _make_qlinearmatmul_graph(
+        self,
+        shape1: Any,
+        shape2: Any,
+        a_zero_point_type: TensorProto.DataType = TensorProto.UINT8,
+        b_zero_point_type: TensorProto.DataType = TensorProto.UINT8,
+        y_zero_point_type: TensorProto.DataType = TensorProto.UINT8,
+    ) -> onnx.GraphProto:
+        return self._make_graph(
+            [
+                ("a", TensorProto.UINT8, shape1),
+                ("a_scale", TensorProto.FLOAT, ()),
+                ("a_zero_point", a_zero_point_type, ()),
+                ("b", TensorProto.UINT8, shape2),
+                ("b_scale", TensorProto.FLOAT, ()),
+                ("b_zero_point", b_zero_point_type, ()),
+                ("y_scale", TensorProto.FLOAT, ()),
+                ("y_zero_point", y_zero_point_type, ()),
+            ],
+            [
+                make_node(
+                    "QLinearMatMul",
+                    [
+                        "a",
+                        "a_scale",
+                        "a_zero_point",
+                        "b",
+                        "b_scale",
+                        "b_zero_point",
+                        "y_scale",
+                        "y_zero_point",
+                    ],
+                    ["y"],
+                )
+            ],
+            [],
+        )
+
     def _make_qlinearmatmul_test(
-        self, shape1: Sequence[int], shape2: Sequence[int]
+        self, version, shape1: Sequence[int], shape2: Sequence[int]
     ) -> None:
         expected_out_shape = np.matmul(
             np.arange(np.prod(shape1)).reshape(shape1),
             np.arange(np.prod(shape2)).reshape(shape2),
         ).shape
-        graph = self._make_graph(
-            [
-                ("a", TensorProto.UINT8, shape1),
-                ("a_scale", TensorProto.FLOAT, ()),
-                ("a_zero_point", TensorProto.UINT8, ()),
-                ("b", TensorProto.UINT8, shape2),
-                ("b_scale", TensorProto.FLOAT, ()),
-                ("b_zero_point", TensorProto.UINT8, ()),
-                ("y_scale", TensorProto.FLOAT, ()),
-                ("y_zero_point", TensorProto.UINT8, ()),
-            ],
-            [
-                make_node(
-                    "QLinearMatMul",
-                    [
-                        "a",
-                        "a_scale",
-                        "a_zero_point",
-                        "b",
-                        "b_scale",
-                        "b_zero_point",
-                        "y_scale",
-                        "y_zero_point",
-                    ],
-                    ["y"],
-                )
-            ],
-            [],
-        )
+        graph = self._make_qlinearmatmul_graph(shape1, shape2)
         self._assert_inferred(
-            graph, [make_tensor_value_info("y", TensorProto.UINT8, expected_out_shape)]
+            graph,
+            [make_tensor_value_info("y", TensorProto.UINT8, expected_out_shape)],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_qlinearmatmul(self) -> None:
-        self._make_qlinearmatmul_test((3,), (3,))
-        self._make_qlinearmatmul_test((4, 2), (2, 4))
-        self._make_qlinearmatmul_test((2,), (2, 3))
-        self._make_qlinearmatmul_test((4, 2), (2,))
-        self._make_qlinearmatmul_test((5, 1, 4, 2), (1, 3, 2, 3))
-        self._make_qlinearmatmul_test((4, 2), (3, 2, 3))
+    @pytest.mark.parametrize("version", all_versions_for("QLinearMatMul"))
+    def test_qlinearmatmul(self, version) -> None:
+        self._make_qlinearmatmul_test(version, (3,), (3,))
+        self._make_qlinearmatmul_test(version, (4, 2), (2, 4))
+        self._make_qlinearmatmul_test(version, (2,), (2, 3))
+        self._make_qlinearmatmul_test(version, (4, 2), (2,))
+        self._make_qlinearmatmul_test(version, (5, 1, 4, 2), (1, 3, 2, 3))
+        self._make_qlinearmatmul_test(version, (4, 2), (3, 2, 3))
 
     def _make_qlinearmatmul_test_allow_unknown(
-        self, shape1: Any, shape2: Any, expected_out_shape: Any
+        self, version, shape1: Any, shape2: Any, expected_out_shape: Any
     ) -> None:
-        graph = self._make_graph(
-            [
-                ("a", TensorProto.UINT8, shape1),
-                ("a_scale", TensorProto.FLOAT, ()),
-                ("a_zero_point", TensorProto.UINT8, ()),
-                ("b", TensorProto.UINT8, shape2),
-                ("b_scale", TensorProto.FLOAT, ()),
-                ("b_zero_point", TensorProto.UINT8, ()),
-                ("y_scale", TensorProto.FLOAT, ()),
-                ("y_zero_point", TensorProto.UINT8, ()),
-            ],
-            [
-                make_node(
-                    "QLinearMatMul",
-                    [
-                        "a",
-                        "a_scale",
-                        "a_zero_point",
-                        "b",
-                        "b_scale",
-                        "b_zero_point",
-                        "y_scale",
-                        "y_zero_point",
-                    ],
-                    ["y"],
-                )
-            ],
-            [],
-        )
+        graph = self._make_qlinearmatmul_graph(shape1, shape2)
         self._assert_inferred(
-            graph, [make_tensor_value_info("y", TensorProto.UINT8, expected_out_shape)]
+            graph,
+            [make_tensor_value_info("y", TensorProto.UINT8, expected_out_shape)],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_qlinearmatmul_allow_unknown(self) -> None:
-        self._make_qlinearmatmul_test_allow_unknown((None,), (None,), ())
-        self._make_qlinearmatmul_test_allow_unknown((3,), (None,), ())
-        self._make_qlinearmatmul_test_allow_unknown((2,), (2, "a"), ("a",))
-        self._make_qlinearmatmul_test_allow_unknown((4, 2), (2, "a"), (4, "a"))
-        self._make_qlinearmatmul_test_allow_unknown((4, None), (2, "a"), (4, "a"))
-        self._make_qlinearmatmul_test_allow_unknown((4, None), (None, "a"), (4, "a"))
-        self._make_qlinearmatmul_test_allow_unknown((1, 4, 2), ("a", 2, 5), ("a", 4, 5))
+    @pytest.mark.parametrize("version", all_versions_for("QLinearMatMul"))
+    def test_qlinearmatmul_allow_unknown(self, version) -> None:
+        self._make_qlinearmatmul_test_allow_unknown(version, (None,), (None,), ())
+        self._make_qlinearmatmul_test_allow_unknown(version, (3,), (None,), ())
+        self._make_qlinearmatmul_test_allow_unknown(version, (2,), (2, "a"), ("a",))
+        self._make_qlinearmatmul_test_allow_unknown(version, (4, 2), (2, "a"), (4, "a"))
         self._make_qlinearmatmul_test_allow_unknown(
-            (1, 3, 4, 2), ("a", 2, 5), (1, 3, 4, 5)
+            version, (4, None), (2, "a"), (4, "a")
         )
-        self._make_qlinearmatmul_test_allow_unknown(None, ("a", 2, 5), None)
-        self._make_qlinearmatmul_test_allow_unknown(None, None, None)
+        self._make_qlinearmatmul_test_allow_unknown(
+            version, (4, None), (None, "a"), (4, "a")
+        )
+        self._make_qlinearmatmul_test_allow_unknown(
+            version, (1, 4, 2), ("a", 2, 5), ("a", 4, 5)
+        )
+        self._make_qlinearmatmul_test_allow_unknown(
+            version, (1, 3, 4, 2), ("a", 2, 5), (1, 3, 4, 5)
+        )
+        self._make_qlinearmatmul_test_allow_unknown(version, None, ("a", 2, 5), None)
+        self._make_qlinearmatmul_test_allow_unknown(version, None, None, None)
+
+    @pytest.mark.parametrize("version", all_versions_for("QLinearMatMul"))
+    def test_qlinearmatmul_output_type(self, version) -> None:
+        graph = self._make_qlinearmatmul_graph(
+            (4, 2), (2, 3), y_zero_point_type=TensorProto.INT8
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.INT8, (4, 3))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("QLinearMatMul"))
+    @pytest.mark.parametrize(
+        ("a_zero_point_type", "b_zero_point_type"),
+        [
+            (TensorProto.INT8, TensorProto.UINT8),
+            (TensorProto.UINT8, TensorProto.INT8),
+        ],
+    )
+    def test_qlinearmatmul_zero_point_type_mismatch(
+        self, version, a_zero_point_type, b_zero_point_type
+    ) -> None:
+        graph = self._make_qlinearmatmul_graph(
+            (4, 2),
+            (2, 3),
+            a_zero_point_type=a_zero_point_type,
+            b_zero_point_type=b_zero_point_type,
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="input and zero_point pair"
+        ):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
 
     def _make_matmulinteger_test(
         self, shape1: Sequence[int], shape2: Sequence[int]
