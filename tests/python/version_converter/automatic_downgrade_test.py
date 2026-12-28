@@ -230,6 +230,40 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             strict_check=True,
         )
 
+    @pytest.mark.parametrize("batch_dims", [None, 0])
+    def test_gather_nd_12_to_11(self, batch_dims) -> None:
+        attrs = {} if batch_dims is None else {"batch_dims": batch_dims}
+        graph = helper.make_graph(
+            [helper.make_node("GatherND", ["data", "indices"], ["output"], **attrs)],
+            "gather_nd",
+            [
+                helper.make_tensor_value_info("data", onnx.TensorProto.FLOAT, [2, 3]),
+                helper.make_tensor_value_info(
+                    "indices", onnx.TensorProto.INT64, [1, 1]
+                ),
+            ],
+            [helper.make_tensor_value_info("output", onnx.TensorProto.FLOAT, [1, 3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)])
+
+        converted = onnx.version_converter.convert_version(model, 11)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert not converted.graph.node[0].attribute
+
+    def test_gather_nd_12_to_11_rejects_nonzero_batch_dims(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 7, opset_import: ["" : 12]>
+            gather_nd (float[2, 3] data, int64[2, 1] indices)
+                => (float[2] output) {
+                output = GatherND <batch_dims = 1> (data, indices)
+            }
+        """)
+
+        onnx.checker.check_model(model, full_check=True)
+        with pytest.raises(RuntimeError, match="batch_dims must have value 0"):
+            onnx.version_converter.convert_version(model, 11)
+
     @pytest.mark.parametrize(
         "op",
         [
@@ -1210,3 +1244,385 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
         converted = onnx.version_converter.convert_version(model, 10)
 
         onnx.checker.check_model(converted, full_check=True)
+
+    @pytest.mark.parametrize("extra", [[], ["axes"], ["axes", "steps"]])
+    def test_slice_10_to_9(self, extra) -> None:
+        constants = {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1], "steps": [1, 1]}
+        names = ["starts", "ends", *extra]
+        nodes = [
+            helper.make_node(
+                "Constant",
+                [],
+                [name],
+                value=helper.make_tensor(
+                    name, onnx.TensorProto.INT64, [2], constants[name]
+                ),
+            )
+            for name in names
+        ]
+        nodes.append(helper.make_node("Slice", ["x", *names], ["y"]))
+        graph = helper.make_graph(
+            nodes,
+            "slice",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 10)])
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Slice"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_slice_10_to_9_steps_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x) => (float[1, 2] y) {
+                starts = Constant <value = int64[2] {1, 0}> ()
+                ends = Constant <value = int64[2] {3, 4}> ()
+                axes = Constant <value = int64[2] {0, 1}> ()
+                steps = Constant <value = int64[2] {2, 2}> ()
+                y = Slice (x, starts, ends, axes, steps)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="every step must be 1"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_dynamic_starts_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[3, 4] x, int64[2] starts) => (float[M, N] y) {
+                ends = Constant <value = int64[2] {3, 3}> ()
+                y = Slice (x, starts, ends)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_negative_axes(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 5, opset_import: ["" : 10]>
+            slice (float[2, 3] x) => (float[2, 2] y) {
+                starts = Constant <value = int64[1] {1}> ()
+                ends = Constant <value = int64[1] {3}> ()
+                axes = Constant <value = int64[1] {-1}> ()
+                y = Slice (x, starts, ends, axes)
+            }
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        axes = next(a for a in converted.graph.node[0].attribute if a.name == "axes")
+        assert list(axes.ints) == [1]
+
+    def test_slice_10_to_9_custom_domain_constant_fails(self) -> None:
+        starts = helper.make_node(
+            "Constant",
+            [],
+            ["starts"],
+            domain="custom",
+            value=helper.make_tensor("starts", onnx.TensorProto.INT64, [1], [1]),
+        )
+        ends = helper.make_node(
+            "Constant",
+            [],
+            ["ends"],
+            value=helper.make_tensor("ends", onnx.TensorProto.INT64, [1], [3]),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    starts,
+                    ends,
+                    helper.make_node("Slice", ["x", "starts", "ends"], ["y"]),
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[
+                helper.make_opsetid("", 10),
+                helper.make_opsetid("custom", 1),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 9)
+
+    def test_slice_10_to_9_unloaded_external_steps_fails(self, tmp_path) -> None:
+        initializers = [
+            onnx.numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+            for name, values in (
+                ("starts", [0]),
+                ("ends", [4]),
+                ("axes", [0]),
+                ("steps", [2]),
+            )
+        ]
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Slice", ["x", "starts", "ends", "axes", "steps"], ["y"]
+                    )
+                ],
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [4])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2])],
+                initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+        path = tmp_path / "model.onnx"
+        onnx.save(model, path, save_as_external_data=True, size_threshold=0)
+        model = onnx.load(path, load_external_data=False)
+
+        with pytest.raises(RuntimeError, match="external data"):
+            onnx.version_converter.convert_version(model, 9)
+
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    def test_slice_10_to_9_initializers(self, shared) -> None:
+        values = {"starts": [1, 1], "ends": [3, 3], "axes": [0, -1], "steps": [1, 1]}
+        initializers = [
+            helper.make_tensor(name, onnx.TensorProto.INT64, [2], value)
+            for name, value in values.items()
+        ]
+        nodes = [helper.make_node("Slice", ["x", *values], ["y"])]
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2, 2])]
+        # Another node or a graph output keeps starts and axes alive.
+        kept = {"starts", "axes"} if shared else set()
+        for name in sorted(kept):
+            output = name
+            if shared == "node":
+                output = f"{name}_copy"
+                nodes.append(helper.make_node("Identity", [name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, onnx.TensorProto.INT64, [2])
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "slice",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [3, 4])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 10)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        slice_node = next(n for n in converted.graph.node if n.op_type == "Slice")
+        assert list(slice_node.input) == ["x"]
+        assert {
+            a.name: helper.get_attribute_value(a) for a in slice_node.attribute
+        } == {"starts": [1, 1], "ends": [3, 3], "axes": [0, 1]}
+        assert {t.name for t in converted.graph.initializer} == kept
+        x = np.arange(12, dtype=np.float32).reshape(3, 4)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)
+
+    @pytest.mark.parametrize("attrs", ["", ", ceil_mode = 0", ", dilations = [1, 1]"])
+    def test_max_pool_10_to_9(self, attrs) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 4, 4] x) => (float[1, 1, 2, 2] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2]{attrs}> (x)
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 9)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {attribute.name for attribute in converted.graph.node[0].attribute} == {
+            "kernel_shape",
+            "strides",
+        }
+
+    @pytest.mark.parametrize(
+        ("attrs", "match"),
+        [("ceil_mode = 1", "ceil_mode"), ("dilations = [2, 2]", "dilation")],
+    )
+    def test_max_pool_10_to_9_unsupported_fails(self, attrs, match) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 5, opset_import: ["" : 10]>
+            max_pool (float[1, 1, 5, 5] x) => (float[1, 1, N, M] y) {{
+                y = MaxPool <kernel_shape = [2, 2], strides = [2, 2], {attrs}> (x)
+            }}
+        """)
+
+        with pytest.raises(RuntimeError, match=match):
+            onnx.version_converter.convert_version(model, 9)
+
+    @pytest.mark.parametrize("mode", ["constant", "reflect", "edge"])
+    def test_pad_11_to_10(self, mode) -> None:
+        value = (
+            "value = Constant <value = float {1.5}> ()" if mode == "constant" else ""
+        )
+        pad_inputs = "x, pads, value" if mode == "constant" else "x, pads"
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (float[2, 3] x) => (float[4, 5] y) {{
+                pads = Constant <value = int64[4] {{1, 1, 1, 1}}> ()
+                {value}
+                y = Pad <mode = "{mode}"> ({pad_inputs})
+            }}
+        """)
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert [node.op_type for node in converted.graph.node] == ["Pad"]
+        assert list(converted.graph.node[0].input) == ["x"]
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, {"x": x})[0],
+            ReferenceEvaluator(model).run(None, {"x": x})[0],
+        )
+
+    def test_pad_11_to_10_dynamic_pads_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (float[2, 3] x, int64[4] pads) => (float[M, N] y) {
+                y = Pad (x, pads)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="must be a constant"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_pad_11_to_10_integer_data_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (int32[2, 3] x) => (int32[4, 5] y) {
+                pads = Constant <value = int64[4] {1, 1, 1, 1}> ()
+                y = Pad (x, pads)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="float16, float and double"):
+            onnx.version_converter.convert_version(model, 10)
+
+    def test_pad_11_to_10_float16_value(self) -> None:
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["pads"],
+                        value=helper.make_tensor(
+                            "pads", onnx.TensorProto.INT64, [2], [1, 1]
+                        ),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["value"],
+                        value=onnx.numpy_helper.from_array(
+                            np.array(1.5, dtype=np.float16), "value"
+                        ),
+                    ),
+                    helper.make_node("Pad", ["x", "pads", "value"], ["y"]),
+                ],
+                "pad",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT16, [2])],
+                [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT16, [4])],
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        assert {
+            a.name: a.f for a in converted.graph.node[0].attribute if a.name == "value"
+        } == {"value": 1.5}
+
+    def test_pad_11_to_10_inexact_double_value_fails(self) -> None:
+        model = onnx.parser.parse_model("""
+            <ir_version: 6, opset_import: ["" : 11]>
+            pad (double[1] x) => (double[3] y) {
+                pads = Constant <value = int64[2] {1, 1}> ()
+                value = Constant <value = double {16777217}> ()
+                y = Pad (x, pads, value)
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="cannot be represented exactly"):
+            onnx.version_converter.convert_version(model, 10)
+
+    @pytest.mark.parametrize("shared", [None, "node", "output"])
+    @pytest.mark.parametrize("source", ["constant", "initializer"])
+    def test_pad_11_to_10_inputs_removed_only_when_unused(self, source, shared) -> None:
+        tensors = [
+            helper.make_tensor("pads", onnx.TensorProto.INT64, [4], [1, 1, 1, 1]),
+            helper.make_tensor("value", onnx.TensorProto.FLOAT, [], [1.5]),
+        ]
+        nodes = []
+        initializers = []
+        if source == "constant":
+            nodes = [
+                helper.make_node("Constant", [], [t.name], value=t) for t in tensors
+            ]
+        else:
+            initializers = tensors
+        nodes.append(helper.make_node("Pad", ["x", "pads", "value"], ["y"]))
+        outputs = [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [4, 5])]
+        # Another node or a graph output keeps pads and value alive.
+        for tensor in tensors if shared else []:
+            output = tensor.name
+            if shared == "node":
+                output = f"{tensor.name}_copy"
+                nodes.append(helper.make_node("Identity", [tensor.name], [output]))
+            outputs.append(
+                helper.make_tensor_value_info(output, tensor.data_type, tensor.dims)
+            )
+        model = helper.make_model(
+            helper.make_graph(
+                nodes,
+                "pad",
+                [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2, 3])],
+                outputs,
+                initializer=initializers,
+            ),
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 10)
+
+        onnx.checker.check_model(converted, full_check=True)
+        pad = next(node for node in converted.graph.node if node.op_type == "Pad")
+        assert list(pad.input) == ["x"]
+        assert {a.name: helper.get_attribute_value(a) for a in pad.attribute} == {
+            "pads": [1, 1, 1, 1],
+            "value": 1.5,
+        }
+        constants = {
+            node.output[0]
+            for node in converted.graph.node
+            if node.op_type == "Constant"
+        }
+        remaining = constants | {t.name for t in converted.graph.initializer}
+        assert remaining == (set() if shared is None else {"pads", "value"})
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        for actual, expected in zip(
+            ReferenceEvaluator(converted).run(None, {"x": x}),
+            ReferenceEvaluator(model).run(None, {"x": x}),
+            strict=True,
+        ):
+            assert_allclose(actual, expected)

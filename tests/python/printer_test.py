@@ -365,6 +365,24 @@ class TestBasicFunctions:
         assert printer.to_text(reparsed) == text
         assert reparsed.attribute[0].name == "bad-attr"
 
+    def test_function_attribute_default_roundtrip(self) -> None:
+        function = helper.make_function(
+            "local",
+            "Scale",
+            ["X"],
+            ["Y"],
+            [parser.parse_node("Y = Mul (X, X)")],
+            [helper.make_opsetid("", 18)],
+            attributes=["mode"],
+            attribute_protos=[helper.make_attribute("alpha", 2.0)],
+        )
+        text = printer.to_text(function)
+        assert "Scale <mode,alpha: float = 2>(X) => (Y)" in text
+        reparsed = parser.parse_function(text)
+        assert list(reparsed.attribute) == ["mode"]
+        assert list(reparsed.attribute_proto) == list(function.attribute_proto)
+        assert printer.to_text(reparsed) == text
+
     def test_untyped_attr_ref_roundtrip(self) -> None:
         node = parser.parse_node("Y = Constant<value_int = @ref_val>()")
         text = printer.to_text(node)

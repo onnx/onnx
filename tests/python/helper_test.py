@@ -485,6 +485,20 @@ class TestHelperNodeFunctions:
         with pytest.raises(ValueError):
             mk_model([("", 100)])
 
+    @pytest.mark.parametrize("kwargs", [{}, {"opset_imports": None}])
+    def test_make_model_gen_version_default_opset(self, kwargs) -> None:
+        # IR versions before 4 require every initializer to be a graph input
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["w"], ["y"])],
+            "graph",
+            [],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            initializer=[helper.make_tensor("w", TensorProto.FLOAT, [1], [1.0])],
+        )
+        model = helper.make_model_gen_version(graph, **kwargs)
+        assert model == helper.make_model(graph)
+        checker.check_model(model)
+
 
 class TestHelperTensorFunctions:
     def test_make_string_tensor(self) -> None:
@@ -981,6 +995,16 @@ class TestHelperOptionalAndSequenceFunctions:
         assert optional_none.name == "test"
         assert optional_none.elem_type == OptionalProto.UNDEFINED
         assert not optional_none.HasField("tensor_value")
+
+    def test_make_map_string_keys(self) -> None:
+        values = helper.make_sequence(
+            "values",
+            SequenceProto.TENSOR,
+            [helper.make_tensor("v", TensorProto.INT64, [], [i]) for i in range(2)],
+        )
+        # str keys are UTF-8 encoded, bytes keys are stored unchanged
+        map_proto = helper.make_map("test", TensorProto.STRING, ["é", b"b"], values)
+        assert list(map_proto.string_keys) == ["é".encode(), b"b"]
 
     def test_make_optional_value_info(self) -> None:
         tensor_type_proto = helper.make_tensor_type_proto(elem_type=2, shape=[5])

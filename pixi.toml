@@ -114,7 +114,7 @@ onnxruntime = "*"
 binutils = "*"
 
 [feature.reference.dependencies]
-pillow = ">=12.2.0"
+pillow = ">=13.0.0"
 
 [feature.oldies.dependencies]
 protobuf = "==6.31.1"
