@@ -127,6 +127,24 @@ TEST(IR, CopyMetadataCopiesKnownSizes) {
   EXPECT_EQ(to->sizes()[1].dim, 3);
 }
 
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(IR, AttributeAccessRejectsMismatchedKind) {
+  Graph graph;
+  Node* node = graph.create(kNeg, 1);
+
+  const Symbol scalar_name("scalar");
+  node->i_(scalar_name, 7);
+  EXPECT_EQ(node->i(scalar_name), 7);
+  EXPECT_THROW((void)node->s(scalar_name), assert_error);
+
+  const Symbol vector_name("vector");
+  const std::vector<double> values{1.0, 2.0};
+  node->fs_(vector_name, std::vector<double>(values));
+  EXPECT_EQ(node->fs(vector_name), values);
+  EXPECT_THROW((void)node->is(vector_name), assert_error);
+}
+#endif
+
 // Regression tests for Graph's name-uniqueness bookkeeping (used_names_ /
 // subgraph_bearing_nodes_, backing isNameUnique()/getNextUniqueName()): a
 // name can have more than one live holder at once (an initializer's Tensor
