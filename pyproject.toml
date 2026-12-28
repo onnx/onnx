@@ -114,6 +114,10 @@ ignore = ["W002"]
 addopts = "--tb=short --color=yes"
 testpaths = ["tests"]
 
+[tool.coverage.run]
+# Fuzz harnesses run under the fuzz workflow, which does not collect coverage.
+omit = ["onnx/fuzz/*"]
+
 [tool.mypy]
 follow_imports = "silent"
 strict_optional = true
