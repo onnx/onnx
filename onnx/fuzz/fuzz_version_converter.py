@@ -205,8 +205,35 @@ def _make_string(fdp, default: bytes | None) -> bytes | str:
     return _STRINGS[fdp.ConsumeIntInRange(0, len(_STRINGS) - 1)]
 
 
+def _make_schema_subgraph(fdp, name: str) -> onnx.GraphProto:
+    """Build a graph with one node of any schema, possibly with too few inputs.
+
+    Shape inference rejects such a node in the main graph but tolerates it in a
+    subgraph, so only here does it reach the version converter adapters.
+    """
+    schema = _SCHEMAS[fdp.ConsumeIntInRange(0, len(_SCHEMAS) - 1)]
+    n_inputs = fdp.ConsumeIntInRange(
+        0, min(schema.max_input, schema.min_input + _MAX_EXTRA_INPUTS)
+    )
+    bound: dict[str, str] = {}
+    inputs = []
+    for i in range(n_inputs):
+        param = schema.inputs[min(i, len(schema.inputs) - 1)]
+        type_proto = _make_schema_type(fdp, param, bound)
+        inputs.append(helper.make_value_info(f"sub_in_{i}", type_proto))
+    node = helper.make_node(schema.name, [i.name for i in inputs], ["sub_out_0"])
+    node.attribute.extend(_schema_attributes(fdp, schema))
+    out_type = helper.make_tensor_type_proto(TensorProto.FLOAT, None)
+    if schema.outputs:
+        out_type = _type_from_str(_pick_type_str(fdp, schema.outputs[0], bound))
+    outputs = [helper.make_value_info("sub_out_0", out_type)]
+    return helper.make_graph([node], name, inputs, outputs)
+
+
 def _make_subgraph(fdp, name: str) -> onnx.GraphProto:
-    kind = fdp.ConsumeIntInRange(0, 2)
+    kind = fdp.ConsumeIntInRange(0, 3)
+    if kind == 3:
+        return _make_schema_subgraph(fdp, name)
     if kind == 0:
         return helper.make_graph([], name, [], [])
     if kind == 1:

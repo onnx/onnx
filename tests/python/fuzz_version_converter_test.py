@@ -118,6 +118,22 @@ def test_structured_fallback_builds_and_converts(harness, monkeypatch) -> None:
     assert 10 in targets
 
 
+@pytest.mark.parametrize("n_inputs", [0, 1])
+def test_subgraph_can_hold_schema_node(harness, n_inputs: int) -> None:
+    schema_idx = next(
+        i
+        for i, schema in enumerate(harness["_SCHEMAS"])
+        if schema.name == "Relu" and schema.since_version == 6
+    )
+    fdp = _ScriptedFDP(ints=[3, schema_idx, n_inputs])
+
+    graph = harness["_make_subgraph"](fdp, "branch")
+
+    assert [node.op_type for node in graph.node] == ["Relu"]
+    assert len(graph.node[0].input) == n_inputs
+    assert [value.name for value in graph.input] == list(graph.node[0].input)
+
+
 def test_candidate_target_versions(harness) -> None:
     latest = defs.onnx_opset_version()
     model = _relu_model(12)
