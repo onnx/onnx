@@ -3551,8 +3551,11 @@ class TestVersionConverter:
         shape: tuple[int | str, ...],
         dtype: int = TensorProto.FLOAT,
         stash_type: int | None = None,
+        *,
+        opset: int = 21,
     ) -> ModelProto:
         attributes = {"epsilon": 1e-4, "num_groups": 2}
+        parameter_shape = [2] if opset == 20 else [4]
         if stash_type is not None:
             attributes["stash_type"] = stash_type
         graph = helper.make_graph(
@@ -3567,14 +3570,32 @@ class TestVersionConverter:
             "group_normalization",
             [
                 helper.make_tensor_value_info("X", dtype, shape),
-                helper.make_tensor_value_info("scale", dtype, [4]),
-                helper.make_tensor_value_info("bias", dtype, [4]),
+                helper.make_tensor_value_info("scale", dtype, parameter_shape),
+                helper.make_tensor_value_info("bias", dtype, parameter_shape),
             ],
             [helper.make_tensor_value_info("Y", dtype, shape)],
         )
         return helper.make_model(
-            graph, opset_imports=[helper.make_operatorsetid("", 21)]
+            graph, opset_imports=[helper.make_operatorsetid("", opset)]
         )
+
+    def test_group_normalization_20_21_preserves_per_group_affine(self) -> None:
+        model = self._group_normalization_model((1, "C", 1), opset=20)
+        converted = onnx.version_converter.convert_version(model, 21)
+        checker.check_model(converted, full_check=True)
+
+        # Each pair of channels has mean zero and variance one.
+        x = np.array([[[-1], [1], [-1], [1]]], dtype=np.float32)
+        scale = np.array([2, 3], dtype=np.float32)
+        bias = np.array([1, 10], dtype=np.float32)
+        actual = ReferenceEvaluator(converted).run(
+            None, {"X": x, "scale": scale, "bias": bias}
+        )[0]
+        normalized = x / np.sqrt(np.float32(1 + 1e-4))
+        expected = (
+            normalized * scale.repeat(2)[None, :, None] + bias.repeat(2)[None, :, None]
+        )
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
 
     @pytest.mark.parametrize(
         "shape,dtype,stash_type,rtol",

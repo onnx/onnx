@@ -111,9 +111,6 @@ jobs:
   install-and-test:
     name: Install and test (${{ matrix.os }}, ${{ matrix.environment }})
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      issues: write  # Needed to create an issue on failure
 
     strategy:
       fail-fast: false
@@ -144,25 +141,34 @@ jobs:
         run: pixi run -e ${{ matrix.environment }} gtest
       - name: pytest
         run: pixi run -e ${{ matrix.environment }} pytest
+
+  report-failure:
+    name: Report Pixi CI failure
+    needs: install-and-test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && needs.install-and-test.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
       - name: Issue on failure
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        if: ${{ failure() && github.ref == 'refs/heads/main' }}
         with:
           script: |
-            github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+            const label = "[bot] pixi CI";
+            const { data: issues } = await github.rest.issues.listForRepo({
+              ...context.repo,
               state: "open",
-              labels: "[bot] pixi CI"
-            }).then((issues) => {
-              if (issues.data.length === 0){
-                github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: "Scheduled pixi CI failed",
-                  body: "The scheduled pixi-based CI failed. See https://github.com/${{ github.repository }}/actions/runs/${{github.run_id}} for details.",
-                  assignees: ["cbourjau"],
-                  labels: ["[bot] pixi CI"]
-                })
-              }
+              labels: label,
+              per_page: 1,
             });
+            if (issues.length === 0) {
+              await github.rest.issues.create({
+                ...context.repo,
+                title: "Scheduled pixi CI failed",
+                body: `The scheduled pixi-based CI failed. See ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId} for details.`,
+                assignees: ["cbourjau"],
+                labels: [label],
+              });
+            }

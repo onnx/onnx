@@ -78,6 +78,7 @@ In **Actions**, open [Create Releases](https://github.com/onnx/onnx/actions/work
         * https://github.com/onnx/sklearn-onnx
             * Example: https://github.com/onnx/sklearn-onnx/issues/1079
         * [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
+            * Coordinate release candidate testing with the package maintainers while the public issue tracker is unavailable.
         * https://github.com/onnx/onnxmltools
             * Example: https://github.com/onnx/onnxmltools/issues/685
         * https://github.com/Quantco/spox
