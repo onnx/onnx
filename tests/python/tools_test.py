@@ -110,6 +110,26 @@ class TestToolsFunctions:
         y2 = oinf2.run(None, {"X": x})[0]
         assert_allclose(y1, y2)
 
+    def test_replace_unnamed_constants(self):
+        # Constant nodes usually store an unnamed tensor. Each replacement must
+        # still produce a distinct shape name to keep the graph in SSA form.
+        A = numpy_helper.from_array(np.ones((4, 4), dtype=np.float32))
+        B = numpy_helper.from_array(np.full((4, 4), 2, dtype=np.float32))
+        node0 = helper.make_node("Constant", [], ["A"], value=A)
+        node1 = helper.make_node("Constant", [], ["B"], value=B)
+        node2 = helper.make_node("Add", ["A", "B"], ["Y"])
+        Y = helper.make_tensor_value_info("Y", TensorProto.FLOAT, [4, 4])
+        graph = helper.make_graph([node0, node1, node2], "g", [], [Y])
+        model_def = helper.make_model(graph)
+        onnx.checker.check_model(model_def)
+
+        repl = replace_initializer_by_constant_of_shape(model_def, threshold=4)
+        outputs = [o for n in repl.graph.node for o in n.output]
+        assert len(outputs) == len(set(outputs)), outputs
+        onnx.checker.check_model(repl)
+        y = ReferenceEvaluator(repl).run(None, {})[0]
+        assert_allclose(y, np.ones((4, 4), dtype=np.float32))
+
     def test_replace_range(self):
         dtype = np.float32
         value = np.random.randn(2, 100).astype(dtype)

@@ -42,7 +42,9 @@ def _replace_constant(
             )
         if att.name == "value":
             value = att.t
-            new_name = f"{value.name}__SHAPE"
+            # The tensor stored in a Constant node is usually unnamed, so the
+            # name is derived from the node output, which is unique in the graph.
+            new_name = f"{node.output[0]}__SHAPE"
             dims = value.dims
             size = np.prod(dims, dtype=np.int64)
             if size <= threshold:
