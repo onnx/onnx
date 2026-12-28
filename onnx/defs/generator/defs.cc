@@ -11,7 +11,7 @@
 namespace ONNX_NAMESPACE {
 ONNX_OPERATOR_SET_SCHEMA(
     Constant,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Constant_ver24)
         .Attr("value", "The value for the elements of the output tensor.", AttributeProto::TENSOR, false)
@@ -51,12 +51,12 @@ ONNX_OPERATOR_SET_SCHEMA(
             AttributeProto::STRINGS,
             false)
         .Output(0, "output", "Output tensor containing the same value of the provided tensor.", "T")
-        .TypeConstraint("T", OpSchema::all_tensor_types_ir13(), "Constrain input and output types to all tensor types.")
+        .TypeConstraint("T", OpSchema::all_tensor_types_ir14(), "Constrain input and output types to all tensor types.")
         .TypeAndShapeInferenceFunction(ConstantOpInference));
 
 ONNX_OPERATOR_SET_SCHEMA(
     ConstantOfShape,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_ConstantOfShape_ver24)
         .Attr(
@@ -86,7 +86,7 @@ ONNX_OPERATOR_SET_SCHEMA(
              types::Int32,        types::Int64,          types::UInt8,      types::UInt16,         types::UInt32,
              types::UInt64,       types::UInt4,          types::Int4,       types::Bool,           types::BFloat16,
              types::Float8E4M3FN, types::Float8E4M3FNUZ, types::Float8E5M2, types::Float8E5M2FNUZ, types::Float4E2M1,
-             types::Float8E8M0,   types::UInt2,          types::Int2},
+             types::Float8E8M0,   types::UInt2,          types::Int2,       types::Float6E2M3,     types::Float6E3M2},
             "Constrain output types to be numerics or boolean.")
         .TypeAndShapeInferenceFunction([](InferenceContext& ctx) {
           if (ctx.getAttribute("value") != nullptr) {

@@ -933,6 +933,58 @@ class TestReferenceEvaluator:
         out, _err = capsys.readouterr()
         assert "Identity" in out
 
+    @pytest.mark.parametrize("level", [3, 4])
+    def test_reference_evaluator_sequence_map_verbose(
+        self, level, capsys: pytest.CaptureFixture
+    ):
+        class ReturnMapSequence(OpRun):
+            op_domain = "custom"
+
+            def _run(self, x):
+                return ([{"a": float(x[0])}],)
+
+        seq_map_type = make_sequence_type_proto(
+            onnx.helper.make_map_type_proto(
+                TensorProto.STRING,
+                onnx.helper.make_tensor_type_proto(TensorProto.FLOAT, []),
+            )
+        )
+        graph = make_graph(
+            [make_node("ReturnMapSequence", ["X"], ["Y"], domain="custom")],
+            "test_sequence_map_verbose",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [make_value_info("Y", seq_map_type)],
+        )
+        model = make_model(
+            graph, opset_imports=[make_opsetid("", 18), make_opsetid("custom", 1)]
+        )
+        sess = ReferenceEvaluator(model, verbose=level, new_ops=[ReturnMapSequence])
+        (result,) = sess.run(None, {"X": np.array([1.0], dtype=np.float32)})
+        assert result == [{"a": 1.0}]
+
+        out, _err = capsys.readouterr()
+        assert " + Y: {'a': 1.0}\n" in out
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ([{"a": 1.0}], "{'a': 1.0}"),
+            ([1, 2], "1, 2"),
+            ([None], "None"),
+            ([[{"a": 1.0}]], "{'a': 1.0}"),
+        ],
+    )
+    def test_reference_evaluator_log_arg_sequence(self, value, expected):
+        graph = make_graph(
+            [make_node("Identity", ["X"], ["Y"])],
+            "test_log_arg_sequence",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [1])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [1])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        sess = ReferenceEvaluator(model, verbose=3)
+        assert sess._log_arg(value) == expected
+
     def test_reference_evaluator_lr(self):
         lr, f = TestReferenceEvaluator._linear_regression()
         x = np.array([[0, 1], [2, 3]], dtype=np.float32)
@@ -979,6 +1031,40 @@ class TestReferenceEvaluator:
         assert last_node.max == max_expected
         (got,) = sess.run(None, {"X": a, "A": a, "B": b})
         assert_allclose(got, expected)
+
+    def test_local_function_overloads(self) -> None:
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            graph (float[2] x) => (float[2] y, float[2] z, float[2] w) {
+                y = local.Transform(x)
+                z, w = local.ApplyBoth(x)
+            }
+            <opset_import: ["" : 18], domain: "local">
+            Transform (x) => (y) {
+                y = Identity(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "neg">
+            Transform (x) => (y) {
+                y = Neg(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "abs">
+            Transform (x) => (y) {
+                y = Abs(x)
+            }
+            <opset_import: ["" : 18, "local" : 1], domain: "local">
+            ApplyBoth (x) => (a, b) {
+                a = local.Transform:neg(x)
+                b = local.Transform:abs(x)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([-2, 3], dtype=np.float32)
+        y, z, w = ReferenceEvaluator(model).run(None, {"x": x})
+        assert_array_equal(y, x)
+        assert_array_equal(z, -x)
+        assert_array_equal(w, np.abs(x))
 
     def test_nested_local_functions(self):
         m = parser.parse_model(
@@ -3881,6 +3967,21 @@ class TestReferenceEvaluator:
         ref1 = ReferenceEvaluator(onnx_model)
         got1 = ref1.run(None, feeds)
         assert_allclose(got1[0], expected)
+
+    @pytest.mark.parametrize("inputs", [["x"], ["x", "", ""]])
+    def test_dft_default_axis(self, inputs):
+        x = np.arange(24, dtype=np.float32).reshape(2, 3, 4, 1)
+        graph = make_graph(
+            [make_node("DFT", inputs, ["y"])],
+            "dft",
+            [make_tensor_value_info("x", TensorProto.FLOAT, x.shape)],
+            [make_tensor_value_info("y", TensorProto.FLOAT, (2, 3, 4, 2))],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 20)])
+        check_model(model, full_check=True)
+        (actual,) = ReferenceEvaluator(model).run(None, {"x": x})
+        expected = np.fft.fft(x[..., 0], axis=-1)
+        assert_allclose(actual, np.stack((expected.real, expected.imag), axis=-1))
 
     def test_stft(self):
         signal = make_tensor_value_info("signal", TensorProto.FLOAT, [None, None, None])
@@ -8999,22 +9100,38 @@ class TestReferenceEvaluator:
         assert actual.dtype == np.float16
         assert_array_equal(actual, np.ones((1, 2), dtype=np.float16))
 
-    def test_rms_normalization_output_has_scale_type(self):
+    @pytest.mark.parametrize(
+        ("stash_type", "scale_type"),
+        [
+            (None, TensorProto.FLOAT16),
+            # Double outputs expose rounding in the normalization stage.
+            (TensorProto.FLOAT16, TensorProto.DOUBLE),
+            (TensorProto.BFLOAT16, TensorProto.DOUBLE),
+            (TensorProto.DOUBLE, TensorProto.DOUBLE),
+        ],
+    )
+    def test_rms_normalization_output_has_scale_type(self, stash_type, scale_type):
         model = make_model(
             make_graph(
-                [make_node("RMSNormalization", ["X", "Scale"], ["Y"])],
+                [
+                    make_node(
+                        "RMSNormalization", ["X", "Scale"], ["Y"], stash_type=stash_type
+                    )
+                ],
                 "rms_normalization_mixed_types",
                 [
                     make_tensor_value_info("X", TensorProto.FLOAT, [2, 3]),
-                    make_tensor_value_info("Scale", TensorProto.FLOAT16, [3]),
+                    make_tensor_value_info("Scale", scale_type, [3]),
                 ],
-                [make_tensor_value_info("Y", TensorProto.FLOAT16, [2, 3])],
+                [make_tensor_value_info("Y", scale_type, [2, 3])],
             ),
             opset_imports=[make_opsetid("", 23)],
         )
         check_model(model, full_check=True)
         x = np.arange(6, dtype=np.float32).reshape(2, 3) - 2
-        scale = np.array([0.5, 1.0, 2.0], dtype=np.float16)
+        scale = np.array(
+            [0.5, 1.0, 2.0], dtype=onnx.helper.tensor_dtype_to_np_dtype(scale_type)
+        )
         feeds = {"X": x, "Scale": scale}
 
         (actual,) = ReferenceEvaluator(model).run(None, feeds)
@@ -9026,9 +9143,9 @@ class TestReferenceEvaluator:
         (expanded,) = ReferenceEvaluator(model, new_ops=[RMSNormalization]).run(
             None, feeds
         )
-        assert actual.dtype == np.float16
-        assert expanded.dtype == np.float16
-        assert_allclose(actual, expanded)
+        assert actual.dtype == scale.dtype
+        assert expanded.dtype == scale.dtype
+        assert_array_equal(actual, expanded)
 
     def test_layer_normalization_float16_uses_float32_stash(self):
         model = make_model(

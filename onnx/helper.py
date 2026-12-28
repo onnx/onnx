@@ -14,7 +14,7 @@ import google.protobuf.message
 import numpy as np
 
 import onnx
-from onnx import _mapping, defs
+from onnx import _lineage, _mapping, defs
 from onnx._deprecated import deprecated
 from onnx.onnx_data_pb import MapProto, OptionalProto, SequenceProto
 from onnx.onnx_pb import (
@@ -337,9 +337,10 @@ def make_model(graph: GraphProto, **kwargs: Any) -> ModelProto:
 # if not specified, using a best-effort-basis.
 def make_model_gen_version(graph: GraphProto, **kwargs: Any) -> ModelProto:
     ir_version_field = "ir_version"
-    if ir_version_field not in kwargs:
-        opset_imports_field = "opset_imports"
-        imports = kwargs.get(opset_imports_field, [])
+    imports = kwargs.get("opset_imports")
+    # Without opset_imports, make_model imports the latest opset and sets the
+    # latest IR version to match.
+    if ir_version_field not in kwargs and imports is not None:
         kwargs[ir_version_field] = find_min_ir_version_for(imports)
     return make_model(graph, **kwargs)
 
@@ -364,6 +365,119 @@ def set_metadata_props(
 
 def set_model_props(model: ModelProto, dict_value: dict[str, str]) -> None:
     set_metadata_props(model, dict_value)
+
+
+def get_model_lineage(model: ModelProto) -> list[dict[str, Any]]:
+    """Return the tool lineage recorded in the model's ``onnx.lineage`` metadata.
+
+    The lineage lists the tools that produced and processed the model, oldest
+    first. See docs/MetadataProps.md#model-lineage.
+
+    Args:
+        model: The model to read.
+
+    Returns:
+        The lineage entries, or an empty list if the model has no lineage.
+
+    Raises:
+        ValueError: If the ``onnx.lineage`` value is not valid, or the key
+            occurs more than once.
+    """
+    values = [
+        entry.value
+        for entry in model.metadata_props
+        if entry.key == _lineage.LINEAGE_KEY
+    ]
+    if not values:
+        return []
+    if len(values) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    return _lineage.parse(values[0])
+
+
+def append_model_lineage(
+    model: ModelProto,
+    tool: str,
+    version: str,
+    action: str,
+    *,
+    details: dict[str, Any] | None = None,
+    timestamp: str | None = None,
+    input_sha256: str | None = None,
+    set_producer: bool = True,
+) -> None:
+    """Record that a tool processed the model, in its ``onnx.lineage`` metadata.
+
+    Appends an entry to the JSON array stored under the ``onnx.lineage`` key of
+    ``model.metadata_props``, creating the key if needed. Existing entries are
+    kept. See docs/MetadataProps.md#model-lineage.
+
+    Entries must not contain local file paths, user names, host names or other
+    personal data.
+
+    Args:
+        model: The model to update in place.
+        tool: The name of the tool, for example ``"onnx.version_converter"``.
+        version: The version of the tool.
+        action: What the tool did, for example ``"export"``, ``"convert"``,
+            ``"quantize"``, ``"optimize"`` or ``"compile"``.
+        details: Optional tool-defined information, such as the options used.
+            Must be serializable to a JSON object.
+        timestamp: Optional time of processing, preferably in ISO 8601 format
+            in UTC. Omit it for reproducible output.
+        input_sha256: Optional SHA-256 digest of the input model file, as 64
+            lowercase hexadecimal digits.
+        set_producer: If True, also set ``producer_name`` and
+            ``producer_version`` to ``tool`` and ``version``, since they name
+            the tool that wrote the model.
+
+    Raises:
+        ValueError: If an argument is invalid, or the model already has an
+            invalid lineage.
+        TypeError: If ``details`` cannot be serialized to JSON.
+    """
+    entry: dict[str, Any] = {"tool": tool, "version": version, "action": action}
+    if timestamp is not None:
+        entry["timestamp"] = timestamp
+    if details is not None:
+        entry["details"] = details
+    if input_sha256 is not None:
+        entry["input_sha256"] = input_sha256
+    lineage_props = [
+        prop for prop in model.metadata_props if prop.key == _lineage.LINEAGE_KEY
+    ]
+    if len(lineage_props) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    lineage_prop = lineage_props[0] if lineage_props else None
+    value = _lineage.append(lineage_prop.value if lineage_prop else None, entry)
+
+    if lineage_prop is None:
+        model.metadata_props.add(key=_lineage.LINEAGE_KEY, value=value)
+    else:
+        lineage_prop.value = value
+    if set_producer:
+        model.producer_name = tool
+        model.producer_version = version
+
+
+def _raw_data_size(tensor: TensorProto, np_dtype: np.dtype) -> int:
+    """Return the number of bytes needed for fixed-width raw tensor data."""
+    data_type = tensor.data_type
+    if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
+        bits_per_element = 6
+    elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
+        bits_per_element = 4
+    elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
+        bits_per_element = 2
+    else:
+        bits_per_element = np_dtype.itemsize * 8
+    count = (
+        tensor.segment.end - tensor.segment.begin
+        if tensor.HasField("segment")
+        else math.prod(tensor.dims)
+    )
+    # Round packed data up to a whole byte without losing integer precision.
+    return (count * bits_per_element + 7) // 8
 
 
 def make_tensor(
@@ -402,19 +516,7 @@ def make_tensor(
     np_dtype = tensor_dtype_to_np_dtype(data_type)
 
     if raw:
-        # NumPy doesn't have INT2/INT4/FP4/FP6. It is packed in couples to UINT8 buffers.
-        if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
-            bits_per_element = 6
-        elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
-            bits_per_element = 4
-        elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
-            bits_per_element = 2
-        else:
-            bits_per_element = np_dtype.itemsize * 8
-        # Integer ceil(n * bits_per_element / 8): avoids the float-multiplication
-        # precision loss for large n that a `math.ceil(fraction * n)` formula
-        # would be susceptible to.
-        expected_size_bytes = -(-math.prod(dims) * bits_per_element // 8)
+        expected_size_bytes = _raw_data_size(tensor, np_dtype)
         if isinstance(vals, np.ndarray):
             if data_type in {
                 TensorProto.INT4,
@@ -573,7 +675,7 @@ def make_map(
     map_proto.name = name
     map_proto.key_type = key_type
     if key_type == TensorProto.STRING:
-        map_proto.string_keys.extend(keys)
+        map_proto.string_keys.extend(_to_bytes(key) for key in keys)
     elif key_type in valid_key_int_types:
         map_proto.keys.extend(keys)
     map_proto.values.CopyFrom(values)

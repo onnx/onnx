@@ -210,6 +210,11 @@ class TestNumpyHelper:
     def test_to_array_from_array_string(self):
         self._to_array_from_array(onnx.TensorProto.STRING, False)
 
+    def test_to_array_string_keeps_trailing_nulls(self) -> None:
+        values = ["a\0", "b", "\0"]
+        tensor = helper.make_tensor("s", onnx.TensorProto.STRING, [3], values)
+        assert numpy_helper.to_array(tensor).tolist() == values
+
     def test_to_float8e8m0_round_modes(self) -> None:
         # Inputs in [1.0, 2.0): 1.125 has only mantissa bit 20 set, 1.25 only
         # bit 21, 1.375 bits 20+21, 1.5 bit 22, 1.75 bits 21+22.
