@@ -337,9 +337,10 @@ def make_model(graph: GraphProto, **kwargs: Any) -> ModelProto:
 # if not specified, using a best-effort-basis.
 def make_model_gen_version(graph: GraphProto, **kwargs: Any) -> ModelProto:
     ir_version_field = "ir_version"
-    if ir_version_field not in kwargs:
-        opset_imports_field = "opset_imports"
-        imports = kwargs.get(opset_imports_field, [])
+    imports = kwargs.get("opset_imports")
+    # Without opset_imports, make_model imports the latest opset and sets the
+    # latest IR version to match.
+    if ir_version_field not in kwargs and imports is not None:
         kwargs[ir_version_field] = find_min_ir_version_for(imports)
     return make_model(graph, **kwargs)
 
