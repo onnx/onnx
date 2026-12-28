@@ -82,6 +82,15 @@ def test_unknown_dimensions_are_not_judged(version):
 
 
 @pytest.mark.parametrize("version", VERSIONS)
+def test_symbolic_dimensions_do_not_hide_bias_mismatch(version):
+    a_shape = ["M", 3]
+    b_shape = ["K", 4]
+    assert _infer(version, [a_shape, b_shape, [5, 4]]) == [None, 4]
+    with pytest.raises(onnx.shape_inference.InferenceError, match="input C must be"):
+        _infer(version, [a_shape, b_shape, [5, 5]])
+
+
+@pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize(
     ("a_shape", "b_shape", "c_shape", "attrs"),
     [
@@ -110,6 +119,15 @@ def test_c_does_not_constrain_unknown_output_dimensions(
 ):
     expected = _infer(version, [a_shape, b_shape, [1]])
     assert _infer(version, [a_shape, b_shape, c_shape]) == expected
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(("a_shape", "b_shape"), [([3], None), (None, [3])])
+def test_known_input_must_be_a_matrix_when_other_shape_is_unknown(
+    version, a_shape, b_shape
+):
+    with pytest.raises(onnx.shape_inference.InferenceError, match="rank 2"):
+        _infer(version, [a_shape, b_shape, [1]])
 
 
 @pytest.mark.parametrize("version", VERSIONS)

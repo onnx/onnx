@@ -1193,8 +1193,11 @@ ONNX_OPERATOR_SET_SCHEMA(
 static void GemmCheckInputShapes_opset7_to_13(InferenceContext& ctx) {
   const auto* a_shape = hasInputShape(ctx, 0) ? &getInputShape(ctx, 0) : nullptr;
   const auto* b_shape = hasInputShape(ctx, 1) ? &getInputShape(ctx, 1) : nullptr;
-  if ((a_shape && a_shape->dim_size() != 2) || (b_shape && b_shape->dim_size() != 2)) {
-    return;
+  if (a_shape && a_shape->dim_size() != 2) {
+    fail_shape_inference("First input does not have rank 2");
+  }
+  if (b_shape && b_shape->dim_size() != 2) {
+    fail_shape_inference("Second input does not have rank 2");
   }
   const bool transA = getAttribute(ctx, "transA", int64_t{0}) != 0;
   const bool transB = getAttribute(ctx, "transB", int64_t{0}) != 0;
