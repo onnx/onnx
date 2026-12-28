@@ -23,7 +23,7 @@ class PreCalc:
         return f"PreCalc({self.pos1},{self.pos2},{self.pos3},{self.pos4},{self.w1},{self.w2},{self.w3},{self.w4})"
 
 
-class RoiAlign(OpRun):
+class _CommonRoiAlign(OpRun):
     @staticmethod
     def pre_calc_for_bilinear_interpolate(
         height: int,
@@ -181,7 +181,7 @@ class RoiAlign(OpRun):
                     roi_bin_grid_h * roi_bin_grid_w * pooled_width * pooled_height
                 )
             ]
-            RoiAlign.pre_calc_for_bilinear_interpolate(
+            _CommonRoiAlign.pre_calc_for_bilinear_interpolate(
                 height,
                 width,
                 pooled_height,
@@ -294,3 +294,35 @@ class RoiAlign(OpRun):
             batch_indices.flatten(),
         )
         return (Y.reshape(y_dims).astype(X.dtype),)
+
+
+class RoiAlign_10(_CommonRoiAlign):
+    def _run(
+        self,
+        X,
+        rois,
+        batch_indices,
+        mode=None,
+        output_height=None,
+        output_width=None,
+        sampling_ratio=None,
+        spatial_scale=None,
+    ):
+        # RoiAlign-10 has no coordinate_transformation_mode attribute. Its
+        # behavior is the one RoiAlign-16 calls "output_half_pixel" (no
+        # half-pixel shift of the input coordinates).
+        return super()._run(
+            X,
+            rois,
+            batch_indices,
+            coordinate_transformation_mode="output_half_pixel",
+            mode=mode,
+            output_height=output_height,
+            output_width=output_width,
+            sampling_ratio=sampling_ratio,
+            spatial_scale=spatial_scale,
+        )
+
+
+class RoiAlign_16(_CommonRoiAlign):
+    pass
