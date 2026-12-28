@@ -309,7 +309,10 @@ class ModelContainer:
             )
             with os.fdopen(fd, "rb") as data_file:
                 raw_data = ext_data._validate_external_data_file_bounds(
-                    data_file, info, tensor.name
+                    data_file,
+                    info,
+                    tensor.name,
+                    expected_bytes=ext_data._required_external_data_bytes(tensor),
                 )
 
                 dtype = onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type)
