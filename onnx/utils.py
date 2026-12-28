@@ -138,8 +138,9 @@ class Extractor:
     def _collect_reachable_tensors(
         self,
         nodes: list[NodeProto],
+        output_names: list[str],
     ) -> tuple[list[TensorProto], list[ValueInfoProto]]:
-        all_tensors_names: set[str] = set()
+        all_tensors_names: set[str] = set(output_names)
         for node in nodes:
             all_tensors_names.update(node.input)
             all_tensors_names.update(node.output)
@@ -190,7 +191,7 @@ class Extractor:
         inputs = self._collect_new_io(input_names)
         outputs = self._collect_new_io(output_names)
         nodes = self._collect_reachable_nodes(input_names, output_names)
-        initializer, value_info = self._collect_reachable_tensors(nodes)
+        initializer, value_info = self._collect_reachable_tensors(nodes, output_names)
         local_functions = self._collect_referred_local_functions(nodes)
         return self._make_model(
             nodes, inputs, outputs, initializer, value_info, local_functions
