@@ -184,9 +184,11 @@ def _save_bytes(content: bytes, f: IO[bytes] | str | os.PathLike) -> None:
 def _get_file_path(f: IO[bytes] | str | os.PathLike | None) -> str | None:
     if isinstance(f, (str, os.PathLike)):
         return os.path.abspath(f)
-    if hasattr(f, "name"):
-        assert f is not None
-        return os.path.abspath(f.name)
+    # A file object opened from a descriptor (os.fdopen, tempfile.TemporaryFile)
+    # has an integer name, which is not a path.
+    name = getattr(f, "name", None)
+    if isinstance(name, (str, os.PathLike)):
+        return os.path.abspath(name)
     return None
 
 

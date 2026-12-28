@@ -65,6 +65,16 @@ class TestIO:
         loaded_proto = onnx.load_model(model_path, format=format)
         assert proto == loaded_proto
 
+    def test_save_and_load_model_with_file_object_without_path(self, format) -> None:  # noqa: A002
+        # tempfile.TemporaryFile and os.fdopen give file objects whose name is
+        # an integer file descriptor rather than a path.
+        proto = _simple_model()
+        with tempfile.TemporaryFile() as f:
+            onnx.save_model(proto, f, format=format)
+            f.seek(0)
+            loaded_proto = onnx.load_model(f, format=format)
+        assert proto == loaded_proto
+
 
 @pytest.mark.parametrize(
     "format",
