@@ -127,7 +127,7 @@ void OpSchema::CheckInputOutputType(struct InferenceContext& ctx) const {
     const auto& all_types = param.GetTypes();
     if (nullptr == param_type || param_type->value_case() == TypeProto::VALUE_NOT_SET) {
       continue;
-    } else if (!all_types.empty() && all_types.find(Utils::DataTypeUtils::ToType(*param_type)) == all_types.end()) {
+    } else if (!all_types.empty() && !all_types.contains(Utils::DataTypeUtils::ToType(*param_type))) {
       fail_check(
           param.GetName(),
           " typestr: ",
@@ -157,7 +157,7 @@ void OpSchema::CheckInputOutputType(struct InferenceContext& ctx) const {
     if (param_type->value_case() == TypeProto::VALUE_NOT_SET) {
       if (all_types.size() == 1) {
         *param_type = Utils::DataTypeUtils::ToTypeProto(*all_types.begin());
-      } else if (type_constraints.find(type_str) != type_constraints.end()) {
+      } else if (type_constraints.contains(type_str)) {
         const auto* const data_type = Utils::DataTypeUtils::ToType(type_constraints[type_str]);
         *param_type = Utils::DataTypeUtils::ToTypeProto(data_type);
       } else {
@@ -167,12 +167,12 @@ void OpSchema::CheckInputOutputType(struct InferenceContext& ctx) const {
     if (!output_type_found) {
       continue;
     }
-    if (!all_types.empty() && all_types.find(Utils::DataTypeUtils::ToType(*param_type)) == all_types.end()) {
+    if (!all_types.empty() && !all_types.contains(Utils::DataTypeUtils::ToType(*param_type))) {
       fail_check(param.GetName(), " has unsupported type ", *Utils::DataTypeUtils::ToType(*param_type));
     }
     if (param.GetIsHomogeneous()) {
       const auto& type_proto = Utils::DataTypeUtils::ToType(*param_type);
-      if (type_constraints.find(type_str) == type_constraints.end()) {
+      if (!type_constraints.contains(type_str)) {
         type_constraints[type_str] = *type_proto;
       } else if (type_constraints[type_str] != *type_proto) {
         fail_check(param.GetName(), " has inconsistent type ", *Utils::DataTypeUtils::ToType(*param_type));
@@ -196,7 +196,7 @@ void OpSchema::Verify(const NodeProto& node) const {
 
   // Check the values of inputs / outputs
   for (int in_idx = 0; in_idx < node.input_size(); ++in_idx) {
-    if (in_idx >= static_cast<int>(inputs_.size())) {
+    if (std::cmp_greater_equal(in_idx, inputs_.size())) {
       if (!inputs_.empty() && Variadic == inputs_.back().GetOption()) {
         // The last input formal parameter should be variadic.
         break;
@@ -224,7 +224,7 @@ void OpSchema::Verify(const NodeProto& node) const {
   }
 
   for (int out_idx = 0; out_idx < node.output_size(); ++out_idx) {
-    if (out_idx >= static_cast<int>(outputs_.size())) {
+    if (std::cmp_greater_equal(out_idx, outputs_.size())) {
       if (!outputs_.empty() && Variadic == outputs_.back().GetOption()) {
         // The last output formal parameter should be variadic.
         break;
@@ -265,7 +265,7 @@ void OpSchema::Verify(const NodeProto& node) const {
     AttributeProto::AttributeType expected_type{};
     if (search != attributes_.end()) {
       expected_type = search->second.type;
-    } else if (allows_unchecked_attributes_ || name.rfind("__", 0) == 0) {
+    } else if (allows_unchecked_attributes_ || name.starts_with("__")) {
       // Attributes starting with two underscores are internal implementation
       // details and are ignored for the purpose of schema checking.
       continue;
@@ -351,7 +351,7 @@ void OpSchema::Verify(const NodeProto& node) const {
     if (!attr.required) {
       continue;
     }
-    if (!seen_attr_names.count(attr.name)) {
+    if (!seen_attr_names.contains(attr.name)) {
       fail_check_with_code(
           checker::error_code::kNodeSchemaMismatch, "Required attribute '", attr.name, "' is missing.");
     }
@@ -457,14 +457,14 @@ OpSchema& OpSchema::Deprecate() {
 
 OpSchema& OpSchema::NumInputs(std::unordered_set<int> allowed_input_nums) {
   num_inputs_allowed_ = [allowed_input_nums = std::move(allowed_input_nums)](int n) -> bool {
-    return allowed_input_nums.count(n);
+    return allowed_input_nums.contains(n);
   };
   return *this;
 }
 
 OpSchema& OpSchema::NumOutputs(std::unordered_set<int> allowed_output_nums) {
   num_outputs_allowed_ = [allowed_output_nums = std::move(allowed_output_nums)](int n) -> bool {
-    return allowed_output_nums.count(n) > 0;
+    return allowed_output_nums.contains(n);
   };
   return *this;
 }
@@ -741,7 +741,7 @@ OpSchema& OpSchema::Output(
 
 OpSchema&
 OpSchema::TypeConstraint(std::string type_str, std::vector<std::string> constraints, std::string description) {
-  if (type_constraints_.end() != type_constraints_.find(type_str)) {
+  if (type_constraints_.contains(type_str)) {
     fail_schema("Duplicate type constraint name");
   }
 

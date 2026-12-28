@@ -111,6 +111,11 @@ class TestReferenceEvaluatorAiOnnxMl:
                     err_msg=f"Discrepancies for output {i} expected[0]={e.ravel()[0]}.",
                 )
 
+        # A passing reference test alone does not mean the optional comparison ran.
+        if log_path := os.getenv("ORT_ML_COMPARISON_LOG"):
+            with open(log_path, "a", encoding="utf-8") as log:
+                log.write(",".join(node.op_type for node in model.graph.node) + "\n")
+
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_binarizer(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
@@ -389,7 +394,7 @@ class TestReferenceEvaluatorAiOnnxMl:
                 "values_tensor", TensorProto.STRING, [4], ["a", "b", "cc", "ddd"]
             ),
             default_tensor=make_tensor(
-                "default_tensor", TensorProto.STRING, [], ["NONE"]
+                "default_tensor", TensorProto.STRING, [1], ["NONE"]
             ),
         )
         graph = make_graph([node], "ml", [X], [Y])
