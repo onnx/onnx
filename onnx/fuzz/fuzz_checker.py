@@ -2,10 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import importlib
 import sys
 
 import atheris
 from google.protobuf.descriptor import FieldDescriptor
+
+# Imported before instrument_imports(): protobuf 7.37 and later load this
+# large generated module while onnx registers its descriptors, and
+# instrumenting it adds about 1.4 GB to the harness's memory under ASan.
+importlib.import_module("google.protobuf.descriptor_pb2")
 
 with atheris.instrument_imports():
     import onnx

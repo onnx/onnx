@@ -514,6 +514,8 @@ class OnnxParser : public ParserBase {
 
   Common::Status Parse(TensorProto& tensorProto, const TypeProto& tensorTypeProto);
 
+  Common::Status PackSubByteInt32Data(TensorProto& tensorProto);
+
   Common::Status Parse(OpsetIdList& opsets);
 
   bool NextIsType();
