@@ -5,7 +5,6 @@ protobuf>=6.33.5
 pytest
 pytest-cov
 pytest-xdist
-tabulate
 lintrunner>=0.13.1
 lintrunner-adapters>=0.14.1
 # Edit additional linter dependencies in requirements-lintrunner.txt

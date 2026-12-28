@@ -6,17 +6,29 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import io
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-pytest.importorskip("tabulate")
-
 import onnx
 from onnx import defs, helper
-from onnx.backend.test.report import coverage
+
+if importlib.util.find_spec("tabulate") is None:
+    # The report only uses tabulate to lay out one text table. Stand in for it
+    # while importing the module, so that these tests do not require it.
+    _stub = ModuleType("tabulate")
+    _stub.tabulate = lambda rows, **_: "\n".join("  ".join(row) for row in rows)  # type: ignore[attr-defined]
+    sys.modules["tabulate"] = _stub
+    try:
+        from onnx.backend.test.report import coverage
+    finally:
+        del sys.modules["tabulate"]
+else:
+    from onnx.backend.test.report import coverage
 
 if TYPE_CHECKING:
     from pathlib import Path

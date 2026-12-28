@@ -1,8 +1,6 @@
 pytest
 pytest-cov
 pytest-xdist
-# Used by the backend coverage report (onnx/backend/test/report)
-tabulate
 # Pin dependency versions for testing
 numpy==2.0.0; python_version >= "3.11" and python_version <= "3.12"
 numpy==2.2.0; python_version == "3.13"
