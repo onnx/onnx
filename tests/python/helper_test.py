@@ -982,6 +982,16 @@ class TestHelperOptionalAndSequenceFunctions:
         assert optional_none.elem_type == OptionalProto.UNDEFINED
         assert not optional_none.HasField("tensor_value")
 
+    def test_make_map_string_keys(self) -> None:
+        values = helper.make_sequence(
+            "values",
+            SequenceProto.TENSOR,
+            [helper.make_tensor("v", TensorProto.INT64, [], [i]) for i in range(2)],
+        )
+        # str keys are UTF-8 encoded, bytes keys are stored unchanged
+        map_proto = helper.make_map("test", TensorProto.STRING, ["é", b"b"], values)
+        assert list(map_proto.string_keys) == ["é".encode(), b"b"]
+
     def test_make_optional_value_info(self) -> None:
         tensor_type_proto = helper.make_tensor_type_proto(elem_type=2, shape=[5])
         tensor_val_into = helper.make_value_info(

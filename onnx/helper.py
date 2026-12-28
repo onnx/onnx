@@ -666,7 +666,7 @@ def make_map(
     map_proto.name = name
     map_proto.key_type = key_type
     if key_type == TensorProto.STRING:
-        map_proto.string_keys.extend(keys)
+        map_proto.string_keys.extend(_to_bytes(key) for key in keys)
     elif key_type in valid_key_int_types:
         map_proto.keys.extend(keys)
     map_proto.values.CopyFrom(values)
