@@ -670,6 +670,8 @@ def make_map(
         map_proto.string_keys.extend(_to_bytes(key) for key in keys)
     elif key_type in valid_key_int_types:
         map_proto.keys.extend(keys)
+    else:
+        raise TypeError("The key type in the input map is not supported.")
     map_proto.values.CopyFrom(values)
     return map_proto
 
