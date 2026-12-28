@@ -689,7 +689,7 @@ static bool BuildContextDependentFunctionBodyGeGLU(
 
   FunctionBuilder builder(functionProto);
   if (T == TensorProto_DataType_FLOAT16 || T == TensorProto_DataType_BFLOAT16) {
-    const int64_t U = TensorProto_DataType_FLOAT;
+    constexpr int64_t U = TensorProto_DataType_FLOAT;
     builder.Add("A32 = Cast (A)", "to", U)
         .Add("B32 = Cast (B)", "to", U)
         .Add("GeluGate = Gelu <approximate: string = @approximate> (A32)")
@@ -2921,7 +2921,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             const TensorProto* dft_length = ctx.getInputData(dft_length_arg_index);
             if (dft_length == nullptr) {
               // If we cannot read the dft_length, we cannot infer shape on the signal axis
-              result_shape_proto.mutable_dim(axis_idx)->clear_dim_value();
+              result_shape_proto.mutable_dim(axis_idx)->clear_value();
             } else {
               if (dft_length->dims_size() != 0) {
                 fail_shape_inference("dft_length input must be a scalar.");

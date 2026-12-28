@@ -1,0 +1,5 @@
+# Tools for building the source distribution in the release workflow.
+# requirements-release_sdist.txt pins them with hashes; regenerate it with the
+# command at its top after changing this file.
+build
+pip

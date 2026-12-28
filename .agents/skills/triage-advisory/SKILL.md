@@ -10,7 +10,7 @@ See also: [SECURITY.md](../../../SECURITY.md)
 ONNX's disclosure policy turns on whether a report is easily discoverable. This skill
 answers that reproducibly, for one advisory or a batch.
 
-**Is it "publicly known"?** SECURITY.md: *"Bugs, even safety-critical ones, that are
+**Is it "publicly known"?** SECURITY.md: *"Security vulnerabilities that are
 easily discovered using widely available tooling are considered publicly known"* —
 those belong in **public issues/PRs**, not private advisories.
 
@@ -31,6 +31,24 @@ gh api /repos/onnx/onnx/security-advisories/GHSA-xxxx-xxxx-xxxx \
 gh api /repos/onnx/onnx/security-advisories --paginate \
   --jq '.[] | select(.state=="triage") | [.created_at, .ghsa_id, .summary] | @tsv' | sort -r | head -5
 ```
+
+## Check fix status first
+
+Before running the discoverability test, check whether the report still applies, using fresh refs rather than a stale local checkout:
+
+```bash
+git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/rel-*:refs/remotes/origin/rel-*' --tags
+```
+
+1. Use the latest published stable ONNX release as the support baseline (see [GitHub Releases](https://github.com/onnx/onnx/releases/latest)). A release candidate, weekly build, or commit on `main` is a distinct version. If the bug is already fixed in a published stable release or the code no longer ships, close the report without an advisory or CVE, citing the Supported Versions section of SECURITY.md.
+2. Check `origin/main` and any open `origin/rel-*` branch for an existing fix, for example with `git log -S'<pattern>' origin/main`. If a fix has already merged, name the PR and the release that will ship it.
+3. Check existing advisories for the same root cause, and dispose of duplicates against the earliest accepted one.
+
+### Verify the advisory version fields
+
+- Record the reporter's package and observed version or commit separately from the affected release range. If the version is missing, says only “latest”, or conflicts with the package metadata, mark it unknown in the private triage notes and ask for the installed version or source SHA. Keep the report open while its applicability is unclear.
+- For each affected package, compare the draft advisory's **Affected versions** with release evidence. Check that the range includes confirmed affected releases and excludes confirmed unaffected ones. One observation establishes only that version. Record any unknown boundary in the draft notes.
+- Record **Patched versions** only once a release containing the fix is published. Until then, leave the field empty and link the fix in the private notes. Before publication, reconcile both structured fields with the advisory text and cite the release establishing the fix.
 
 ## Discoverability test (blind agent)
 
@@ -68,8 +86,7 @@ rediscovered this instance and trigger.
 ## Output
 
 Per advisory, produce a one-row verdict: **GHSA · reporter's severity · found? how fast?**
+Include the reported package/version, confirmed affected versions, and first published fixed version alongside the verdict. Mark missing evidence as unknown and an unreleased fix as pending.
 Then a recommended disposition: *downgrade to public issue* (easily discovered) or *retain
 private* (specific instance is non-trivial to find). Cite the SECURITY.md clause for each
 call.
-
-Optionally check whether the bug is already fixed on the current branch before disposing.
