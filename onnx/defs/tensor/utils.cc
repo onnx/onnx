@@ -581,7 +581,12 @@ std::function<void(OpSchema&)> PadDocGenerator(
         if (axes_initializer == nullptr)
           return; // can't do shape inference then
 
-        axes = ParseData<int64_t>(axes_initializer);
+        if (axes_initializer->data_type() == TensorProto::INT32) {
+          const auto axes_data = ParseData<int32_t>(axes_initializer);
+          axes.assign(axes_data.begin(), axes_data.end());
+        } else {
+          axes = ParseData<int64_t>(axes_initializer);
+        }
         checkAxesRange(axes, input_rank);
         adjustNegativeAxes(axes, input_rank);
         checkDuplicateAxes(axes, input_rank);

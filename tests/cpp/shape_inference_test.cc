@@ -697,6 +697,26 @@ agraph (float[1, 196608] m) => (float[?, ?, ?] z)
   RunReshapeShapeInfTest(modelStr, expectedShape);
 }
 
+TEST(ShapeInferenceTest, PadInt32AxesPreserveOrder) {
+  const char* modelStr = R"ONNX(
+<ir_version: 8, opset_import: [ "" : 18 ]>
+agraph (float[2, 3, 4] x) => (float[?, ?, ?] y)
+<int64[4] pads = {1, 2, 0, 3}, int32[2] axes = {-1, 1}>
+{
+    y = Pad(x, pads, , axes)
+}
+)ONNX";
+
+  ModelProto model;
+  ParseAndInfer(model, modelStr);
+  ASSERT_EQ(model.graph().output_size(), 1);
+  const auto& shape = model.graph().output(0).type().tensor_type().shape();
+  ASSERT_EQ(shape.dim_size(), 3);
+  EXPECT_EQ(shape.dim(0).dim_value(), 2);
+  EXPECT_EQ(shape.dim(1).dim_value(), 8);
+  EXPECT_EQ(shape.dim(2).dim_value(), 5);
+}
+
 TEST(ShapeInferenceTest, CheckShapesAndTypesTest) {
 #ifndef ONNX_NO_EXCEPTIONS
   // Tensor element types mismatch should cause an exception.
