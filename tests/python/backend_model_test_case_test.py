@@ -1,29 +1,22 @@
 # Copyright (c) ONNX Project Contributors
 #
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for the model test-case generators in onnx.backend.test.case.model.
-
-The backend test suite runs the data committed under
-onnx/backend/test/data/{real,simple}. That data is written by the generators in
-onnx.backend.test.case.model through ``backend-test-tools generate-data``. These
-tests run the generators themselves, so a generator that fails, produces an
-invalid model, expects wrong outputs, or has no committed data is caught.
-"""
+"""Validate model generators and temporary exports without committed fixtures."""
 
 from __future__ import annotations
 
 import argparse
-import filecmp
-import os
+import json
+import sys
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 
 import onnx
-from onnx import checker
+from onnx import checker, numpy_helper
 from onnx.backend.test import cmd_tools
 from onnx.backend.test.case import model as model_cases
-from onnx.backend.test.loader import DATA_DIR
 from onnx.backend.test.runner import Runner
 from onnx.reference import ReferenceEvaluator
 
@@ -41,6 +34,7 @@ def _case_id(case: TestCase) -> str:
 
 
 def test_case_names_are_unique() -> None:
+    assert _SIMPLE_CASES
     names = [case.name for case in _CASES]
     assert len(names) == len(set(names))
 
@@ -71,8 +65,7 @@ def test_simple_case_outputs_match_reference(case: TestCase) -> None:
     assert case.data_sets
     evaluator = ReferenceEvaluator(case.model)
     for inputs, expected in case.data_sets:
-        # Like the backend runner, feed the leading inputs only; the remaining
-        # graph inputs fall back to their initializers.
+        # The remaining graph inputs fall back to their initializers.
         feeds = dict(zip(evaluator.input_names[: len(inputs)], inputs, strict=True))
         actual = evaluator.run(None, feeds)
         assert isinstance(actual, list)
@@ -86,29 +79,79 @@ def generated_data_dir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
     return output
 
 
+def test_generated_case_names(generated_data_dir: pathlib.Path) -> None:
+    assert {
+        path.relative_to(generated_data_dir).as_posix()
+        for path in generated_data_dir.glob("*/*")
+    } == {f"{case.kind}/{case.name}" for case in _CASES}
+
+
 @pytest.mark.parametrize("case", _CASES, ids=_case_id)
-def test_committed_data_matches_generator(
+def test_generated_data_round_trip(
     case: TestCase, generated_data_dir: pathlib.Path
 ) -> None:
-    committed = os.path.join(DATA_DIR, case.kind, case.name)
-    generated = os.path.join(generated_data_dir, case.kind, case.name)
-    assert os.path.isdir(committed), (
-        f"{case.name} has no committed test data. Run "
-        "'backend-test-tools generate-data' and commit the new directory."
+    generated = generated_data_dir / case.kind / case.name
+    if case.kind == "real":
+        # Real cases export metadata only; no model download is needed.
+        assert {path.name for path in generated.iterdir()} == {"data.json"}
+        assert json.loads((generated / "data.json").read_text()) == {
+            "url": case.url,
+            "model_name": case.model_name,
+            "rtol": case.rtol,
+            "atol": case.atol,
+        }
+        return
+
+    assert case.model is not None
+    assert case.data_sets
+    # Compare the complete model, including its IR version and opset imports.
+    assert onnx.load(generated / "model.onnx") == case.model
+    assert {path.name for path in generated.iterdir()} == {
+        "model.onnx",
+        *(f"test_data_set_{i}" for i in range(len(case.data_sets))),
+    }
+    for i, (inputs, outputs) in enumerate(case.data_sets):
+        data_dir = generated / f"test_data_set_{i}"
+        assert {path.name for path in data_dir.iterdir()} == {
+            *(f"input_{j}.pb" for j in range(len(inputs))),
+            *(f"output_{j}.pb" for j in range(len(outputs))),
+        }
+        for prefix, values, infos in (
+            ("input", inputs, case.model.graph.input),
+            ("output", outputs, case.model.graph.output),
+        ):
+            for j, expected in enumerate(values):
+                tensor = onnx.load_tensor(data_dir / f"{prefix}_{j}.pb")
+                assert tensor.name == infos[j].name
+                actual = numpy_helper.to_array(tensor)
+                np.testing.assert_array_equal(actual, expected, strict=True)
+                if np.issubdtype(expected.dtype, np.floating):
+                    # Array equality alone does not distinguish +0.0 from -0.0.
+                    np.testing.assert_array_equal(
+                        np.signbit(actual), np.signbit(expected)
+                    )
+
+
+def test_generate_data_cli_replaces_existing_case(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _SIMPLE_CASES[0]
+    monkeypatch.setattr(model_cases, "collect_testcases", lambda: [case])
+    monkeypatch.setattr(
+        sys, "argv", ["backend-test-tools", "generate-data", "--output", str(tmp_path)]
     )
-    for root, _dirs, files in os.walk(generated):
-        rel = os.path.relpath(root, generated)
-        for name in files:
-            committed_file = os.path.join(committed, rel, name)
-            generated_file = os.path.join(root, name)
-            assert os.path.isfile(committed_file), f"missing {committed_file}"
-            if name == "model.onnx":
-                # ir_version and opset defaults follow the onnx release that
-                # generated the file; the graph must not change.
-                assert (
-                    onnx.load(committed_file).graph == onnx.load(generated_file).graph
-                ), f"{committed_file} differs from its generator"
-            else:
-                assert filecmp.cmp(committed_file, generated_file, shallow=False), (
-                    f"{committed_file} differs from its generator"
-                )
+    cmd_tools.main()
+    generated = tmp_path / case.kind / case.name
+    original = {
+        path.relative_to(generated): path.read_bytes()
+        for path in generated.rglob("*")
+        if path.is_file()
+    }
+    (generated / "obsolete.pb").write_bytes(b"obsolete")
+    (generated / "test_data_set_0" / "input_0.pb").write_bytes(b"corrupt")
+    cmd_tools.main()
+    assert {
+        path.relative_to(generated): path.read_bytes()
+        for path in generated.rglob("*")
+        if path.is_file()
+    } == original
