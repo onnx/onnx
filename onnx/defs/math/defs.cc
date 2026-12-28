@@ -689,7 +689,7 @@ static bool BuildContextDependentFunctionBodyGeGLU(
 
   FunctionBuilder builder(functionProto);
   if (T == TensorProto_DataType_FLOAT16 || T == TensorProto_DataType_BFLOAT16) {
-    const int64_t U = TensorProto_DataType_FLOAT;
+    constexpr int64_t U = TensorProto_DataType_FLOAT;
     builder.Add("A32 = Cast (A)", "to", U)
         .Add("B32 = Cast (B)", "to", U)
         .Add("GeluGate = Gelu <approximate: string = @approximate> (A32)")

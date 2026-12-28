@@ -337,9 +337,10 @@ def make_model(graph: GraphProto, **kwargs: Any) -> ModelProto:
 # if not specified, using a best-effort-basis.
 def make_model_gen_version(graph: GraphProto, **kwargs: Any) -> ModelProto:
     ir_version_field = "ir_version"
-    if ir_version_field not in kwargs:
-        opset_imports_field = "opset_imports"
-        imports = kwargs.get(opset_imports_field, [])
+    imports = kwargs.get("opset_imports")
+    # Without opset_imports, make_model imports the latest opset and sets the
+    # latest IR version to match.
+    if ir_version_field not in kwargs and imports is not None:
         kwargs[ir_version_field] = find_min_ir_version_for(imports)
     return make_model(graph, **kwargs)
 
@@ -666,7 +667,7 @@ def make_map(
     map_proto.name = name
     map_proto.key_type = key_type
     if key_type == TensorProto.STRING:
-        map_proto.string_keys.extend(keys)
+        map_proto.string_keys.extend(_to_bytes(key) for key in keys)
     elif key_type in valid_key_int_types:
         map_proto.keys.extend(keys)
     map_proto.values.CopyFrom(values)

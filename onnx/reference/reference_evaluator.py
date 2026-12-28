@@ -337,7 +337,7 @@ class ReferenceEvaluator:
                 return f"{a.dtype}:{a.shape}:{','.join(map(str, elements))}..."
             return f"{a.dtype}:{a.shape}:{elements}"
         if hasattr(a, "append"):
-            return ", ".join(map(self._log_arg, a))
+            return ", ".join(str(self._log_arg(item)) for item in a)
         return a
 
     def _log(self, level: int, pattern: str, *args: list[Any]) -> None:

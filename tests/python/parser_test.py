@@ -242,6 +242,46 @@ class TestBasicFunctions:
         assert node.domain == "SomeDomain"
         assert node.op_type == "SomeOp"
 
+    def test_parse_list_of_tensors_graphs_and_types(self):
+        node = onnx.parser.parse_node(
+            """
+            y = custom_domain.Foo <
+                tensors = [float[1] {1.0}, int64[2] {2, 3}],
+                graphs: graphs = [g (float[1] a) => (float[1] b) { b = Identity (a) }],
+                types = [float[2], int64]
+            > ()
+            """
+        )
+        tensors, graphs, types = node.attribute
+        assert tensors.type == onnx.AttributeProto.TENSORS
+        assert [onnx.numpy_helper.to_array(t).tolist() for t in tensors.tensors] == [
+            [1.0],
+            [2, 3],
+        ]
+        assert graphs.type == onnx.AttributeProto.GRAPHS
+        assert [g.name for g in graphs.graphs] == ["g"]
+        assert types.type == onnx.AttributeProto.TYPE_PROTOS
+        assert [t.tensor_type.elem_type for t in types.type_protos] == [
+            TensorProto.FLOAT,
+            TensorProto.INT64,
+        ]
+
+    def test_print_and_parse_list_of_tensors(self):
+        node = onnx.helper.make_node(
+            "Foo",
+            [],
+            ["y"],
+            domain="custom_domain",
+            ts=[onnx.numpy_helper.from_array(np.array([1, 2], dtype=np.float32))],
+        )
+        parsed = onnx.parser.parse_node(onnx.printer.to_text(node))
+        (attr,) = parsed.attribute
+        assert attr.type == onnx.AttributeProto.TENSORS
+        (tensor,) = attr.tensors
+        np.testing.assert_array_equal(
+            onnx.numpy_helper.to_array(tensor), np.array([1, 2], dtype=np.float32)
+        )
+
     def test_parse_float_attribute_from_int_literal(self):
         model = onnx.parser.parse_model(
             """
