@@ -1032,6 +1032,40 @@ class TestReferenceEvaluator:
         (got,) = sess.run(None, {"X": a, "A": a, "B": b})
         assert_allclose(got, expected)
 
+    def test_local_function_overloads(self) -> None:
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            graph (float[2] x) => (float[2] y, float[2] z, float[2] w) {
+                y = local.Transform(x)
+                z, w = local.ApplyBoth(x)
+            }
+            <opset_import: ["" : 18], domain: "local">
+            Transform (x) => (y) {
+                y = Identity(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "neg">
+            Transform (x) => (y) {
+                y = Neg(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "abs">
+            Transform (x) => (y) {
+                y = Abs(x)
+            }
+            <opset_import: ["" : 18, "local" : 1], domain: "local">
+            ApplyBoth (x) => (a, b) {
+                a = local.Transform:neg(x)
+                b = local.Transform:abs(x)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([-2, 3], dtype=np.float32)
+        y, z, w = ReferenceEvaluator(model).run(None, {"x": x})
+        assert_array_equal(y, x)
+        assert_array_equal(z, -x)
+        assert_array_equal(w, np.abs(x))
+
     def test_nested_local_functions(self):
         m = parser.parse_model(
             """
