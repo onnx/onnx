@@ -11,8 +11,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-import onnx
-from onnx import AttributeProto, TensorProto, helper
+from onnx import (
+    AttributeProto,
+    FunctionProto,
+    SparseTensorProto,
+    TensorProto,
+    defs,
+    helper,
+)
 from onnx.reference import ReferenceEvaluator, op_run
 from onnx.reference.ops._op_list import Cast_19, Relu, TopK_11
 
@@ -39,7 +45,7 @@ def _probe(**attributes: Any) -> Probe:
     return Probe(node, _run_params())
 
 
-def _sparse_tensor() -> onnx.SparseTensorProto:
+def _sparse_tensor() -> SparseTensorProto:
     return helper.make_sparse_tensor(
         helper.make_tensor("v", TensorProto.FLOAT, [2], [1.5, 2.5]),
         helper.make_tensor("i", TensorProto.INT64, [2], [1, 3]),
@@ -47,7 +53,7 @@ def _sparse_tensor() -> onnx.SparseTensorProto:
     )
 
 
-def _repeat_function() -> onnx.FunctionProto:
+def _repeat_function() -> FunctionProto:
     node = helper.make_node("Concat", ["x", "x"], ["y"])
     node.attribute.append(
         helper.make_attribute_ref("axis", AttributeProto.INT, ref_attr_name="along")
@@ -189,7 +195,7 @@ def test_function_node_checks_its_inputs() -> None:
 
 
 def test_infer_name() -> None:
-    latest = onnx.defs.onnx_opset_version()
+    latest = defs.onnx_opset_version()
     assert Relu.infer_name()[0] == "Relu"
     assert Cast_19.infer_name() == ("Cast", 19)
     assert Probe.infer_name() == ("Probe", latest)
