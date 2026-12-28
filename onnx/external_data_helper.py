@@ -12,6 +12,7 @@ from typing import IO, TYPE_CHECKING
 
 import onnx.checker as onnx_checker
 import onnx.onnx_cpp2py_export.checker as c_checker
+from onnx import _mapping, helper
 from onnx.onnx_pb import (
     AttributeProto,
     FunctionProto,
@@ -169,13 +170,23 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
 
     After this call, tensor.raw_data holds the loaded bytes and tensor no longer
     describes external data: data_location is reset to DEFAULT and external_data is
-    cleared.
+    cleared. If the data is too short for a fixed-width tensor, a ValueError
+    is raised before the tensor is modified.
 
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    tensor.raw_data = _read_external_data_bytes(tensor, base_dir)
+    data = _read_external_data_bytes(tensor, base_dir)
+    dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
+    if dtype is not None and tensor.data_type != TensorProto.STRING:
+        required = helper._raw_data_size(tensor, dtype.np_dtype)
+        if len(data) < required:
+            raise ValueError(
+                f"External data for tensor {tensor.name!r} is too small: "
+                f"expected at least {required} bytes, got {len(data)}"
+            )
+    tensor.raw_data = data
     tensor.data_location = TensorProto.DEFAULT
     del tensor.external_data[:]
 
