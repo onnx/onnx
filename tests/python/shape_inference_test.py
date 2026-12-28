@@ -5755,37 +5755,45 @@ class TestShapeInference(TestShapeInferenceHelper):
                     graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 6)]
                 )
 
-    def test_topk_default_axis(self) -> None:
-        graph = self._make_graph(
-            [("x", TensorProto.FLOAT, (3, 4, 5, 10))],
-            [make_node("TopK", ["x", "k"], ["y", "z"])],
+    def _make_topk_graph(
+        self, version: int, x_shape: Sequence[int | None], k: int, axis: int | None
+    ) -> onnx.GraphProto:
+        # TopK-1 takes k as an attribute and predates the two-input Reshape
+        # used by _make_graph.
+        if version == 1:
+            node = make_node("TopK", ["x"], ["y", "z"], k=k, axis=axis)
+            initializer = []
+        else:
+            node = make_node("TopK", ["x", "k"], ["y", "z"], axis=axis)
+            initializer = [make_tensor("k", TensorProto.INT64, (1,), (k,))]
+        return make_graph(
+            [node],
+            "test",
+            [make_tensor_value_info("x", TensorProto.FLOAT, x_shape)],
             [],
-            initializer=[make_tensor("k", TensorProto.INT64, (1,), (2,))],
+            initializer=initializer,
         )
+
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["TopK"][1]))
+    @pytest.mark.parametrize(
+        ("axis", "expected"),
+        [(None, (3, 4, 5, 2)), (2, (3, 4, 2, 10)), (-2, (3, 4, 2, 10))],
+    )
+    def test_topk(self, version, axis, expected) -> None:
+        graph = self._make_topk_graph(version, (3, 4, 5, 10), k=2, axis=axis)
         self._assert_inferred(
             graph,
             [
-                make_tensor_value_info("y", TensorProto.FLOAT, (3, 4, 5, 2)),
-                make_tensor_value_info("z", TensorProto.INT64, (3, 4, 5, 2)),
+                make_tensor_value_info("y", TensorProto.FLOAT, expected),
+                make_tensor_value_info("z", TensorProto.INT64, expected),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_topk(self) -> None:
-        graph = self._make_graph(
-            [("x", TensorProto.FLOAT, (3, 4, 5, 10))],
-            [make_node("TopK", ["x", "k"], ["y", "z"], axis=2)],
-            [],
-            initializer=[make_tensor("k", TensorProto.INT64, (1,), (2,))],
-        )
-        self._assert_inferred(
-            graph,
-            [
-                make_tensor_value_info("y", TensorProto.FLOAT, (3, 4, 2, 10)),
-                make_tensor_value_info("z", TensorProto.INT64, (3, 4, 2, 10)),
-            ],
-        )
-
-    def test_topk_raw_data(self) -> None:
+    @pytest.mark.parametrize(
+        "version", [v for v in all_versions_for("TopK") if v >= 10]
+    )
+    def test_topk_raw_data(self, version) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (3, 4, 5, 10))],
             [make_node("TopK", ["x", "k"], ["y", "z"], axis=2)],
@@ -5806,9 +5814,13 @@ class TestShapeInference(TestShapeInferenceHelper):
                 make_tensor_value_info("y", TensorProto.FLOAT, (3, 4, 3, 10)),
                 make_tensor_value_info("z", TensorProto.INT64, (3, 4, 3, 10)),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    def test_topk_missing_k_value_output_rank_check(self) -> None:
+    @pytest.mark.parametrize(
+        "version", [v for v in all_versions_for("TopK") if v >= 10]
+    )
+    def test_topk_missing_k_value_output_rank_check(self, version) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (3, 4, 5, 10)), ("k", TensorProto.INT64, (1,))],
             [make_node("TopK", ["x", "k"], ["y", "z"], axis=2)],
@@ -5824,22 +5836,19 @@ class TestShapeInference(TestShapeInferenceHelper):
                     "z", TensorProto.INT64, (None, None, None, None)
                 ),
             ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize("version", sorted(ALL_OP_VERSIONS["TopK"][1]))
     @pytest.mark.parametrize("k_value", [0, -1])
     @pytest.mark.parametrize("known_axis_dim", [True, False])
     def test_topk_rejects_non_positive_k(
-        self, k_value: int, known_axis_dim: bool
+        self, version: int, k_value: int, known_axis_dim: bool
     ) -> None:
         x_shape = (3, 4, 5, 10) if known_axis_dim else (3, 4, None, 10)
-        graph = self._make_graph(
-            [("x", TensorProto.FLOAT, x_shape)],
-            [make_node("TopK", ["x", "k"], ["y", "z"], axis=2)],
-            [],
-            initializer=[make_tensor("k", TensorProto.INT64, (1,), (k_value,))],
-        )
+        graph = self._make_topk_graph(version, x_shape, k=k_value, axis=2)
         with pytest.raises(onnx.shape_inference.InferenceError):
-            self._inferred(graph)
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
 
     @pytest.mark.parametrize(
         ("a_shape", "b_shape", "c_shape", "transA", "transB", "expected"),
@@ -6100,6 +6109,53 @@ class TestShapeInference(TestShapeInferenceHelper):
             graph,
             [make_tensor_value_info("out", TensorProto.FLOAT, (13, 17))],
             opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", [11, 13])
+    def test_reduce_sum_axes_attribute_or_input(self, version: int) -> None:
+        # ReduceSum moved axes from an attribute to an input in opset 13.
+        if version == 11:
+            node = make_node("ReduceSum", ["x"], ["y"], axes=[-2], keepdims=0)
+            initializer = []
+        else:
+            node = make_node("ReduceSum", ["x", "axes"], ["y"], keepdims=0)
+            initializer = [make_tensor("axes", TensorProto.INT64, [1], [-2])]
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, ("batch", 3, 5))],
+            [node],
+            [],
+            initializer=initializer,
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, ("batch", 5))],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("omit_axes", [False, True])
+    @pytest.mark.parametrize("noop", [0, 1])
+    def test_reduce_sum_13_empty_axes(self, noop: int, omit_axes: bool) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, ("batch", 3, 5))],
+            [
+                make_node(
+                    "ReduceSum",
+                    ["x"] if omit_axes else ["x", "axes"],
+                    ["y"],
+                    keepdims=0,
+                    noop_with_empty_axes=noop,
+                )
+            ],
+            [],
+            initializer=[]
+            if omit_axes
+            else [make_tensor("axes", TensorProto.INT64, [0], [])],
+        )
+        expected = ("batch", 3, 5) if noop else ()
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, expected)],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, 13)],
         )
 
     def test_reduce_op_shape_2_axis_opset13(self) -> None:
