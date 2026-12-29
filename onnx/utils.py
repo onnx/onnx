@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING
 import onnx.checker
 import onnx.helper
 import onnx.shape_inference
+from onnx.external_data_helper import (
+    _ExternalDataContext,
+    _load_external_data_for_model,
+)
 
 if TYPE_CHECKING:
     from onnx.onnx_pb import (
@@ -264,10 +268,15 @@ def extract_model(
             os.remove(inferred_path)
         onnx.load_external_data_for_model(model, os.path.dirname(input_path))
     elif infer_shapes:
-        model = onnx.load(input_path, load_external_data=False)
-        model = onnx.shape_inference.infer_shapes(model)
         base_dir = os.path.dirname(input_path)
-        onnx.load_external_data_for_model(model, base_dir)
+        external_data_context = _ExternalDataContext(base_dir)
+        model = onnx._load_model(
+            input_path,
+            load_external_data=False,
+            _external_data_context=external_data_context,
+        )
+        model = onnx.shape_inference.infer_shapes(model)
+        _load_external_data_for_model(model, base_dir, _context=external_data_context)
     else:
         model = onnx.load(input_path)
 

@@ -50,6 +50,28 @@ onnx.save_model(onnx_model, "path/to/save/the/model.onnx", save_as_external_data
 # Then the onnx_model has converted raw data as external data and saved to specific directory
 ```
 
+Saving replaces the previous contents of every external data file it writes: the
+first tensor written to a file in a save truncates it, and later tensors of the
+same save are appended. Saving a model again to the same path produces the same
+files rather than appending to them. If the model still refers to data that is
+not loaded (for example, it was loaded with `load_external_data=False`) and that
+data is in a file the save would write, the save fails before changing any file;
+load the external data first with `load_external_data_for_model`, or save to a
+different location.
+
+A file that already exists at `location` is replaced. ONNX 1.18 to 1.23 raised
+`FileExistsError` in `convert_model_to_external_data` (and so in `save_model`)
+when a file named `location` existed, but checked that name against the current
+working directory instead of the model's directory, so re-saving a model failed
+or succeeded depending on where it was run from. Since ONNX 1.24, that error is
+no longer raised.
+
+The external data location must not be the model file itself, under any
+spelling: for a model saved to `dir/model.onnx`, `location="model.onnx"` and
+`location="./model.onnx"` are rejected, because writing the external data and
+writing the model would overwrite each other. The save then fails with a
+`ValidationError` before changing any file.
+
 ## onnx.checker for Models with External Data
 
 For what the checker verifies about external data, and how to check a model whose external data files are not available, see [Checking models with external data](docsgen/source/api/checker.md#checking-models-with-external-data).
