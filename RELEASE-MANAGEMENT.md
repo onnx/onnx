@@ -57,6 +57,17 @@ Planned changes for future releases as listed in the table below are subject to 
 | 1.22 | 3.10, 3.11, 3.12-abi3, 3.14 (win, mac, linux), 3.14 pyodide | 17 | 3.24 | v25.1 | manylinux_2_28 |
 | *1.23* | | | | | |
 
+### Win32 wheel deprecation
+
+Announce the deprecation of official 32-bit Windows (`win32`) wheels in ONNX
+1.25, the last release series that ships them. ONNX 1.26 and later will ship
+Windows wheels for x86-64 and ARM64 only. The `onnx-weekly` package follows this
+policy when `main` advances to 1.26.
+
+See the [installation guidance](INSTALL.md#win32-wheel-deprecation) for migration
+instructions and the [release checklist](docs/OnnxReleases.md#create-release-branch)
+for the build-matrix transition.
+
 
 Releases
 --------

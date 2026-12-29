@@ -23,6 +23,7 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
    * To generate good release notes, it is helpful if pull requests have meaningful names and corresponding labels. Labels can also be added retrospectively to PRs that have already been merged.
    * The labels used can be found [here](https://github.com/onnx/onnx/blob/main/.github/release.yml)
    * The preliminary release notes one gets if one drafts a release on GitHub.
+* Include the [Win32 wheel deprecation](../INSTALL.md#win32-wheel-deprecation) in the ONNX 1.25 release notes: 1.25 is the last release series with `win32` wheels; ONNX 1.26 and later require 64-bit Python on Windows to install official wheels.
 
 ## Create Release Branch
 
@@ -35,6 +36,7 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
 
 * After cutting the release branch:
     1. Create PR to set [VERSION_NUMBER](/VERSION_NUMBER) file in `main` to the next future release, `X.Y+1.0`.
+        * When advancing `main` to 1.26.0, remove `cp311-win32` and `cp312-win32` from [the Windows wheel build matrix](../.github/workflows/release_windows_cibw.yml), together with any Win32-only cibuildwheel overrides in [pyproject.toml](../pyproject.toml). Keep the Win32 builds on the 1.25 release branch. Confirm that 1.26 development and release-candidate artifacts contain no `win32` wheels and still include x86-64 and ARM64 wheels.
     1. Create PR to set `VERSION_NUMBER` file in the new release's branch to `X.Y.Zrc1`.
         * For example the first release candidate for 1.16.0 would be `1.16.0rc1`
     1. Bump opset version for ai.onnx domain in `onnx/defs/operator_sets.h` and `onnx/defs/schema.h` for use by future operator additions and changes.

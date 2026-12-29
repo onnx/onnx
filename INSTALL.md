@@ -16,6 +16,19 @@ pip install onnx  # or pip install onnx[reference] for optional reference implem
 
 [ONNX weekly packages](https://pypi.org/project/onnx-weekly/) are published in PyPI to enable experimentation and early testing.
 
+### Win32 wheel deprecation
+
+ONNX 1.25 is the last release series that ships official Python wheels for
+32-bit Windows (`win32`). Starting with ONNX 1.26, these wheels will no longer
+be published. The same change applies to `onnx-weekly` when development moves
+to 1.26.
+
+To continue receiving ONNX wheels, install 64-bit Python for x86-64 or ARM64
+on a compatible Windows system and recreate your virtual environment with
+that interpreter. A 32-bit Python interpreter on 64-bit Windows still requires
+`win32` wheels; upgrading the ONNX package alone does not change the interpreter
+architecture.
+
 ## vcpkg packages
 
 ONNX is in the maintenance list of [vcpkg](https://github.com/microsoft/vcpkg), you can easily use vcpkg to build and install it.
