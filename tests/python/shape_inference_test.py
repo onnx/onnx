@@ -1182,7 +1182,10 @@ class TestShapeInference(TestShapeInferenceHelper):
             )
         else:
             graph = self._make_graph(
-                [("x", TensorProto.FLOAT, (1, None)), ("scales", TensorProto.FLOAT, (2,))],
+                [
+                    ("x", TensorProto.FLOAT, (1, None)),
+                    ("scales", TensorProto.FLOAT, (2,)),
+                ],
                 [make_node(op_type, ["x", "scales"], ["y"])],
                 [],
                 initializer=[make_tensor("scales", TensorProto.FLOAT, (2,), scales)],
