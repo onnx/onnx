@@ -381,8 +381,7 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
-    # Transpose-1 infers no output shape for a scalar input.
-    @pytest.mark.parametrize("version", all_versions_for("Transpose", since=13))
+    @pytest.mark.parametrize("version", all_versions_for("Transpose"))
     def test_transpose_scalar(self, version) -> None:
         graph = self._make_graph(
             [("X", TensorProto.FLOAT, ())],
