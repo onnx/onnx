@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 from functools import partial
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -72,17 +73,31 @@ def test_vectorized_interpolation_matches_scalar_definition(
     assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize("axes", [[2, 3], [1, 3]])
-@pytest.mark.parametrize("budget", [0, 100_000])
-def test_axes_result_does_not_depend_on_chunking(monkeypatch, axes, budget):
+@pytest.mark.parametrize(
+    ("axes", "budget", "expected_calls"),
+    [
+        # A budget of 0 processes the 15 or 18 batch slices one by one.
+        pytest.param([2, 3], 0, 15, id="contiguous_slices"),
+        pytest.param([1, 3], 0, 18, id="permuted_slices"),
+        # A budget of 20_000 allows 6 slices per chunk; 15 leaves a partial chunk.
+        pytest.param([2, 3], 20_000, 3, id="contiguous_chunks"),
+        pytest.param([1, 3], 20_000, 3, id="permuted_chunks"),
+    ],
+)
+def test_axes_result_does_not_depend_on_chunking(
+    monkeypatch, axes, budget, expected_calls
+):
     x = np.random.default_rng(0).uniform(size=(3, 5, 6, 7)).astype(np.float32)
     sizes = np.array([9, 4], dtype=np.int64)
     expected = Resize.eval(x, None, None, sizes, mode="linear", axes=axes)
 
     monkeypatch.setattr(op_resize, "_AXES_INTERPOLATION_MEMORY_BUDGET", budget)
     monkeypatch.setattr(op_resize, "_MIN_AXES_INTERPOLATION_CHUNK_SIZE", 1)
+    interpolate = Mock(wraps=op_resize._interpolate_nd)
+    monkeypatch.setattr(op_resize, "_interpolate_nd", interpolate)
     actual = Resize.eval(x, None, None, sizes, mode="linear", axes=axes)
 
+    assert interpolate.call_count == expected_calls
     assert_array_equal(actual, expected)
 
 
