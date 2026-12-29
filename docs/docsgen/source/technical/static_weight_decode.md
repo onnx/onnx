@@ -17,12 +17,14 @@ for lookups and expert selection, it can also skip decoding unselected weights.
 This guide covers fixed weight shapes and layouts. Batch sizes, token counts,
 and selections can still vary at runtime. The examples use opset 29, including
 DequantizePacked and GroupedMatMul. Operator calls below are schematic:
-attributes are written as named arguments, and letters in weight shapes stand
-for literal integer dimensions supplied by the exporter.
+attributes are written as named arguments. Tensor annotations use
+`name: element_type[dimensions]`; for example, `X: float[T,K]` has element type
+FLOAT and shape `[T,K]`. Letters in weight shapes stand for literal integer
+dimensions supplied by the exporter.
 
 ## Decode representations
 
-[DequantizePacked](../operators/onnx__DequantizePacked.md) consumes a rank-one
+{ref}`DequantizePacked <l-onnx-doc-DequantizePacked>` consumes a rank-one
 UINT8 payload containing consecutive quantization blocks:
 
 ```text
@@ -36,7 +38,7 @@ must be divisible by `b`, and the payload length is
 `product(shape[:-1]) * (shape[-1] / b) * s`. For Q4_0, `b=32` and `s=18`.
 The packed layout fixes how the backend locates blocks and their scales.
 
-[DequantizeLinear](../operators/onnx__DequantizeLinear.md) operates on a typed
+{ref}`DequantizeLinear <l-onnx-doc-DequantizeLinear>` operates on a typed
 quantized tensor that already has the logical weight shape. For example,
 an FP8 tensor of shape `[O,K]` with blocks of `B` elements along `K` uses:
 
@@ -61,22 +63,22 @@ Query, key, value, attention-output, MLP, and vocabulary-output projections
 all use the same weight-decode/matrix-product pattern:
 
 ```text
-W [K,O] = DequantizePacked(packed, format=..., shape=[K,O])
-Y [T,O] = MatMul(X [T,K], W)
+W: float[K,O] = DequantizePacked(packed, format=..., shape=[K,O])
+Y: float[T,O] = MatMul(X: float[T,K], W)
 ```
 
-[MatMul](../operators/onnx__MatMul.md) also preserves leading activation
-dimensions: `X [batch,tokens,K]` gives `Y [batch,tokens,O]`.
+{ref}`MatMul <l-onnx-doc-MatMul>` also preserves leading activation
+dimensions: `X: float[batch,tokens,K]` gives `Y: float[batch,tokens,O]`.
 These activation dimensions may be symbolic. With packed `[K,O]` weights,
 `O` must be block-aligned. For typed FP8 `[K,O]` weights, blocks along the
 contraction dimension instead use `DequantizeLinear(axis=0, block_size=B)`
 with scales `[ceil(K/B),O]`.
 
-Weights stored as output rows fit [Gemm](../operators/onnx__Gemm.md) directly:
+Weights stored as output rows fit {ref}`Gemm <l-onnx-doc-Gemm>` directly:
 
 ```text
-W [O,K] = DequantizePacked(packed, format=..., shape=[O,K])
-Y [T,O] = Gemm(X [T,K], W, bias [O], transB=1)
+W: float[O,K] = DequantizePacked(packed, format=..., shape=[O,K])
+Y: float[T,O] = Gemm(X: float[T,K], W, bias: float[O], transB=1)
 ```
 
 This uses the default `alpha=1` and `beta=1`; `K` is block-aligned.
@@ -89,12 +91,12 @@ reusing each tile across activation rows as appropriate.
 
 ## Convolutions
 
-[Conv](../operators/onnx__Conv.md) consumes weights in
+{ref}`Conv <l-onnx-doc-Conv>` consumes weights in
 `[Cout,Cin/group,kH,kW]` order for a two-dimensional convolution:
 
 ```text
-W [Cout,Cin/group,kH,kW] = DequantizeLinear(fp8_filters, scales, axis=1, block_size=B)
-Y = Conv(X [batch,Cin,H,W], W, bias [Cout], group=group)
+W: float[Cout,Cin/group,kH,kW] = DequantizeLinear(fp8_filters, scales, axis=1, block_size=B)
+Y = Conv(X: float[batch,Cin,H,W], W, bias: float[Cout], group=group)
 ```
 
 For these FP8 blocks along the input-channel axis, scales have shape
@@ -109,7 +111,7 @@ is block-aligned. For filters with a smaller innermost dimension, an exporter
 can pack flattened output-channel rows:
 
 ```text
-rows [Cout,R] = DequantizePacked(packed, format=..., shape=[Cout,R])
+rows: float[Cout,R] = DequantizePacked(packed, format=..., shape=[Cout,R])
 W = Reshape(rows, filter_shape)
 Y = Conv(X, W, bias, group=group)
 ```
@@ -121,11 +123,11 @@ flattened layout; it does not change the block-alignment rules.
 
 ## Embeddings and learned lookup tables
 
-[Gather](../operators/onnx__Gather.md) expresses an embedding lookup:
+{ref}`Gather <l-onnx-doc-Gather>` expresses an embedding lookup:
 
 ```text
-table [V,H] = DequantizePacked(packed_table, format=..., shape=[V,H])
-embeddings [N,H] = Gather(table, token_ids [N], axis=0)
+table: float[V,H] = DequantizePacked(packed_table, format=..., shape=[V,H])
+embeddings: float[N,H] = Gather(table, token_ids: int64[N], axis=0)
 ```
 
 `H` is block-aligned and each row consists of independently decodable blocks.
@@ -140,12 +142,12 @@ index order, repeated indices, and negative-index handling.
 
 ## Selected-expert projections
 
-[GroupedMatMul](../operators/onnx__GroupedMatMul.md) selects weight matrices
+{ref}`GroupedMatMul <l-onnx-doc-GroupedMatMul>` selects weight matrices
 for each input row:
 
 ```text
-weights [E,O,K] = DequantizePacked(packed_experts, format=..., shape=[E,O,K])
-Y [M,S,O] = GroupedMatMul(X [M,K], weights, expert_ids [M,S], transB=1)
+weights: float[E,O,K] = DequantizePacked(packed_experts, format=..., shape=[E,O,K])
+Y: float[M,S,O] = GroupedMatMul(X: float[M,K], weights, expert_ids: int64[M,S], transB=1)
 ```
 
 The integer `expert_ids` values lie in `[0,E)`. `E`, `O`, and `K` are fixed
@@ -166,11 +168,11 @@ A backend can extend a matched decode/compute pattern through pointwise
 consumers to reduce intermediate activation traffic:
 
 ```text
-W = DequantizePacked(packed, format=..., shape=[K,O])
-P [T,O] = MatMul(X [T,K], W)
-A [T,O] = Add(P, bias [O])
-H [T,O] = Relu(A)
-Y [T,O] = Add(H, residual [T,O])
+W: float[K,O] = DequantizePacked(packed, format=..., shape=[K,O])
+P: float[T,O] = MatMul(X: float[T,K], W)
+A: float[T,O] = Add(P, bias: float[O])
+H: float[T,O] = Relu(A)
+Y: float[T,O] = Add(H, residual: float[T,O])
 ```
 
 Gemm, Conv, and GroupedMatMul also accept bias directly in the layouts shown

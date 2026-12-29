@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+from onnx.reference.ops._op_common_rnn import get_rnn_activations
 
 
 class CommonGRU(OpRun):
@@ -14,12 +15,6 @@ class CommonGRU(OpRun):
         self.n_outputs = len(onnx_node.output)
         self.number_of_gates = 3
 
-    def f(self, x):
-        return 1 / (1 + np.exp(-x))
-
-    def g(self, x):
-        return np.tanh(x)
-
     def _run_forward(
         self,
         X: np.ndarray,
@@ -27,6 +22,7 @@ class CommonGRU(OpRun):
         B: np.ndarray,
         W: np.ndarray,
         H_0: np.ndarray,
+        activations: list,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run a single forward pass of the GRU.
 
@@ -34,6 +30,7 @@ class CommonGRU(OpRun):
         inputs. (And returns Y, Yh without it.)
         """
         h_list = []
+        act_f, act_g = activations
 
         [w_z, w_r, w_h] = np.split(W, 3)
         [r_z, r_r, r_h] = np.split(R, 3)
@@ -47,15 +44,15 @@ class CommonGRU(OpRun):
         for x in X:
             gates = np.dot(x, gates_w) + np.dot(H_t, gates_r) + gates_b
             z, r = np.split(gates, 2, -1)
-            z = self.f(z)
-            r = self.f(r)
-            h_default = self.g(
+            z = act_f(z)
+            r = act_f(r)
+            h_default = act_g(
                 np.dot(x, np.transpose(w_h))
                 + np.dot(r * H_t, np.transpose(r_h))
                 + w_bh
                 + r_bh
             )
-            h_linear = self.g(
+            h_linear = act_g(
                 np.dot(x, np.transpose(w_h))
                 + r * (np.dot(H_t, np.transpose(r_h)) + r_bh)
                 + w_bh
@@ -77,6 +74,7 @@ class CommonGRU(OpRun):
         W: np.ndarray,
         H_0: np.ndarray,
         num_directions: int,
+        activations: list,
     ) -> tuple[np.ndarray, np.ndarray]:
         if self.direction not in {"forward", "reverse", "bidirectional"}:
             raise RuntimeError(f"Unknown direction {self.direction!r}.")
@@ -94,6 +92,7 @@ class CommonGRU(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                activations[0],
             )
             Y = np.expand_dims(Y, 1)
             Y_h = np.expand_dims(Y_h, 0)
@@ -104,6 +103,7 @@ class CommonGRU(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                activations[0],
             )
             Y = np.flip(Y, axis=0)
             Y = np.expand_dims(Y, 1)
@@ -115,6 +115,7 @@ class CommonGRU(OpRun):
                 B[0],
                 W[0],
                 H_0[0],
+                activations[0],
             )
             Yb, Yb_h = self._run_forward(
                 np.flip(X, axis=0),
@@ -122,6 +123,7 @@ class CommonGRU(OpRun):
                 B[1],
                 W[1],
                 H_0[1],
+                activations[1],
             )
             Yb = np.flip(Yb, axis=0)
             Y = np.stack([Yf, Yb], axis=1)
@@ -141,9 +143,9 @@ class CommonGRU(OpRun):
         B=None,
         sequence_lens=None,  # noqa: ARG002
         initial_h=None,
-        activation_alpha=None,  # noqa: ARG002
-        activation_beta=None,  # noqa: ARG002
-        activations=None,  # noqa: ARG002
+        activation_alpha=None,
+        activation_beta=None,
+        activations=None,
         clip=None,  # noqa: ARG002
         direction=None,  # noqa: ARG002
         hidden_size=None,
@@ -177,7 +179,17 @@ class CommonGRU(OpRun):
         B = b
         H_0 = h_0
 
-        Y, Y_h = self._step(X, R, B, W, H_0, num_directions=num_directions)
+        functions = get_rnn_activations(
+            "GRU",
+            activations,
+            activation_alpha,
+            activation_beta,
+            ("Sigmoid", "Tanh"),
+            num_directions,
+        )
+        Y, Y_h = self._step(
+            X, R, B, W, H_0, num_directions=num_directions, activations=functions
+        )
         Y = Y.astype(X.dtype)
         return (Y,) if self.n_outputs == 1 else (Y, Y_h.astype(X.dtype))
 
