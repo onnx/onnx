@@ -9,10 +9,11 @@ from onnx.reference.ops._op_common_window import _CommonWindow
 
 
 class BlackmanWindow(_CommonWindow):
-    r"""Blankman windowing function.
+    r"""Blackman windowing function.
 
-    Returns :math:`\\omega_n = 0.42 - 0.5 \\cos \\left( \\frac{2\\pi n}{N-1} \\right) + 0.08 \\cos \\left( \\frac{4\\pi n}{N-1} \\right)`
-    where *N* is the window length.
+    Returns :math:`\omega_n = 0.42 - 0.5 \cos \left( \frac{2\pi n}{D} \right) + 0.08 \cos \left( \frac{4\pi n}{D} \right)`
+    where *N* is the window length, :math:`D = N` for a periodic window and
+    :math:`D = N - 1` for a symmetric window.
 
     See `blackman_window <https://pytorch.org/docs/stable/generated/torch.blackman_window.html>`_
     """

@@ -4,7 +4,6 @@
 #include "onnx/defs/sequence/utils.h"
 
 #include <algorithm>
-#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,7 +57,7 @@ std::function<void(OpSchema&)> SplitToSequenceOpGenerator(
           const auto& inputShape = input0_type->tensor_type().shape();
 
           int r = inputShape.dim_size();
-          int axis = static_cast<int>(getAttribute(ctx, "axis", 0));
+          int64_t axis = getAttribute(ctx, "axis", 0);
           if (axis < -r || axis > r - 1) {
             fail_shape_inference("Invalid value of attribute 'axis'. Rank=", r, " Value=", axis);
           }
@@ -101,7 +100,7 @@ std::function<void(OpSchema&)> SplitToSequenceOpGenerator(
                 fail_shape_inference("Input 'split' can not be empty.");
               }
 
-              const auto& splitDim = inputShape.dim(axis);
+              const auto& splitDim = inputShape.dim(static_cast<int>(axis));
               if (!splitDim.has_dim_value()) {
                 // Unable to verify nor infer exact split dimension size.
                 return -1;
@@ -121,7 +120,12 @@ std::function<void(OpSchema&)> SplitToSequenceOpGenerator(
                 return -1;
               } else {
                 // split is 1-D tensor
-                int64_t splitSizesSum = std::accumulate(splitSizes.begin(), splitSizes.end(), static_cast<int64_t>(0));
+                int64_t splitSizesSum = 0;
+                for (const int64_t splitSize : splitSizes) {
+                  if (checked_add_overflow(splitSizesSum, splitSize, &splitSizesSum)) {
+                    fail_shape_inference("Sum of split values is too large.");
+                  }
+                }
                 if (splitDimValue != splitSizesSum) {
                   fail_shape_inference(
                       "Sum of split values not equal to 'input' dim size on 'axis'. 'axis' dim size=",
@@ -145,7 +149,7 @@ std::function<void(OpSchema&)> SplitToSequenceOpGenerator(
                                     ->mutable_tensor_type()
                                     ->mutable_shape();
             *outputShape = inputShape;
-            auto* dim = outputShape->mutable_dim(axis);
+            auto* dim = outputShape->mutable_dim(static_cast<int>(axis));
             // Tensors in sequence could not have different shapes explicitly.
             // Only assign dim_value when all chunks have the same shape.
             if (splitSize > 0) {

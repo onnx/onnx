@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import google.protobuf.message
 import numpy as np
-import typing_extensions
 
 import onnx
-from onnx import _mapping, defs
+from onnx import _lineage, _mapping, defs
+from onnx._deprecated import deprecated
 from onnx.onnx_data_pb import MapProto, OptionalProto, SequenceProto
 from onnx.onnx_pb import (
     AttributeProto,
@@ -78,6 +78,9 @@ VERSION_TABLE: VersionTableType = [
     ("1.21.0", 13, 26, 5, 1),
     ("1.22.0", 13, 27, 5, 1),
     ("1.23.0", 14, 28, 5, 1),
+    ("1.23.1", 14, 28, 5, 1),
+    ("1.23.2", 14, 28, 5, 1),
+    ("1.24.0", 14, 29, 5, 1),
 ]
 
 VersionMapType = dict[tuple[str, int], int]
@@ -235,7 +238,8 @@ def make_graph(
     graph.name = name
     graph.input.extend(inputs)
     graph.output.extend(outputs)
-    graph.initializer.extend(initializer)
+    for tensor in initializer:
+        graph.initializer.add().CopyFrom(tensor)
     graph.sparse_initializer.extend(sparse_initializer)
     graph.value_info.extend(value_info)
     if doc_string:
@@ -333,9 +337,10 @@ def make_model(graph: GraphProto, **kwargs: Any) -> ModelProto:
 # if not specified, using a best-effort-basis.
 def make_model_gen_version(graph: GraphProto, **kwargs: Any) -> ModelProto:
     ir_version_field = "ir_version"
-    if ir_version_field not in kwargs:
-        opset_imports_field = "opset_imports"
-        imports = kwargs.get(opset_imports_field, [])
+    imports = kwargs.get("opset_imports")
+    # Without opset_imports, make_model imports the latest opset and sets the
+    # latest IR version to match.
+    if ir_version_field not in kwargs and imports is not None:
         kwargs[ir_version_field] = find_min_ir_version_for(imports)
     return make_model(graph, **kwargs)
 
@@ -362,6 +367,119 @@ def set_model_props(model: ModelProto, dict_value: dict[str, str]) -> None:
     set_metadata_props(model, dict_value)
 
 
+def get_model_lineage(model: ModelProto) -> list[dict[str, Any]]:
+    """Return the tool lineage recorded in the model's ``onnx.lineage`` metadata.
+
+    The lineage lists the tools that produced and processed the model, oldest
+    first. See docs/MetadataProps.md#model-lineage.
+
+    Args:
+        model: The model to read.
+
+    Returns:
+        The lineage entries, or an empty list if the model has no lineage.
+
+    Raises:
+        ValueError: If the ``onnx.lineage`` value is not valid, or the key
+            occurs more than once.
+    """
+    values = [
+        entry.value
+        for entry in model.metadata_props
+        if entry.key == _lineage.LINEAGE_KEY
+    ]
+    if not values:
+        return []
+    if len(values) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    return _lineage.parse(values[0])
+
+
+def append_model_lineage(
+    model: ModelProto,
+    tool: str,
+    version: str,
+    action: str,
+    *,
+    details: dict[str, Any] | None = None,
+    timestamp: str | None = None,
+    input_sha256: str | None = None,
+    set_producer: bool = True,
+) -> None:
+    """Record that a tool processed the model, in its ``onnx.lineage`` metadata.
+
+    Appends an entry to the JSON array stored under the ``onnx.lineage`` key of
+    ``model.metadata_props``, creating the key if needed. Existing entries are
+    kept. See docs/MetadataProps.md#model-lineage.
+
+    Entries must not contain local file paths, user names, host names or other
+    personal data.
+
+    Args:
+        model: The model to update in place.
+        tool: The name of the tool, for example ``"onnx.version_converter"``.
+        version: The version of the tool.
+        action: What the tool did, for example ``"export"``, ``"convert"``,
+            ``"quantize"``, ``"optimize"`` or ``"compile"``.
+        details: Optional tool-defined information, such as the options used.
+            Must be serializable to a JSON object.
+        timestamp: Optional time of processing, preferably in ISO 8601 format
+            in UTC. Omit it for reproducible output.
+        input_sha256: Optional SHA-256 digest of the input model file, as 64
+            lowercase hexadecimal digits.
+        set_producer: If True, also set ``producer_name`` and
+            ``producer_version`` to ``tool`` and ``version``, since they name
+            the tool that wrote the model.
+
+    Raises:
+        ValueError: If an argument is invalid, or the model already has an
+            invalid lineage.
+        TypeError: If ``details`` cannot be serialized to JSON.
+    """
+    entry: dict[str, Any] = {"tool": tool, "version": version, "action": action}
+    if timestamp is not None:
+        entry["timestamp"] = timestamp
+    if details is not None:
+        entry["details"] = details
+    if input_sha256 is not None:
+        entry["input_sha256"] = input_sha256
+    lineage_props = [
+        prop for prop in model.metadata_props if prop.key == _lineage.LINEAGE_KEY
+    ]
+    if len(lineage_props) > 1:
+        raise ValueError(f"{_lineage.LINEAGE_KEY} occurs more than once")
+    lineage_prop = lineage_props[0] if lineage_props else None
+    value = _lineage.append(lineage_prop.value if lineage_prop else None, entry)
+
+    if lineage_prop is None:
+        model.metadata_props.add(key=_lineage.LINEAGE_KEY, value=value)
+    else:
+        lineage_prop.value = value
+    if set_producer:
+        model.producer_name = tool
+        model.producer_version = version
+
+
+def _raw_data_size(tensor: TensorProto, np_dtype: np.dtype) -> int:
+    """Return the number of bytes needed for fixed-width raw tensor data."""
+    data_type = tensor.data_type
+    if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
+        bits_per_element = 6
+    elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
+        bits_per_element = 4
+    elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
+        bits_per_element = 2
+    else:
+        bits_per_element = np_dtype.itemsize * 8
+    count = (
+        tensor.segment.end - tensor.segment.begin
+        if tensor.HasField("segment")
+        else math.prod(tensor.dims)
+    )
+    # Round packed data up to a whole byte without losing integer precision.
+    return (count * bits_per_element + 7) // 8
+
+
 def make_tensor(
     name: str,
     data_type: int,
@@ -379,7 +497,8 @@ def make_tensor(
         name: tensor name
         data_type: a value such as onnx.TensorProto.FLOAT
         dims: shape
-        vals: values
+        vals: values. For STRING tensors, str values are UTF-8 encoded and bytes
+            values are stored unchanged.
         raw: if True, vals contains the serialized content of the tensor,
             otherwise, vals should be a list of values of the type defined by ``data_type``.
 
@@ -397,19 +516,7 @@ def make_tensor(
     np_dtype = tensor_dtype_to_np_dtype(data_type)
 
     if raw:
-        # NumPy doesn't have INT2/INT4/FP4/FP6. It is packed in couples to UINT8 buffers.
-        if data_type in {TensorProto.FLOAT6E2M3, TensorProto.FLOAT6E3M2}:
-            bits_per_element = 6
-        elif data_type in {TensorProto.UINT4, TensorProto.INT4, TensorProto.FLOAT4E2M1}:
-            bits_per_element = 4
-        elif data_type in {TensorProto.UINT2, TensorProto.INT2}:
-            bits_per_element = 2
-        else:
-            bits_per_element = np_dtype.itemsize * 8
-        # Integer ceil(n * bits_per_element / 8): avoids the float-multiplication
-        # precision loss for large n that a `math.ceil(fraction * n)` formula
-        # would be susceptible to.
-        expected_size_bytes = -(-math.prod(dims) * bits_per_element // 8)
+        expected_size_bytes = _raw_data_size(tensor, np_dtype)
         if isinstance(vals, np.ndarray):
             if data_type in {
                 TensorProto.INT4,
@@ -439,9 +546,8 @@ def make_tensor(
     assert not raw, "Bug: raw should be False at this point."
 
     if data_type == TensorProto.STRING:
-        vals = np.array(vals).flatten()
-        if len(vals) != 0:
-            vals = np.vectorize(_to_bytes)(vals)  # Convert to bytes
+        vals = np.array(vals, dtype=object).flatten()
+        vals = np.vectorize(_to_bytes, otypes=[object])(vals)
     elif data_type in {
         TensorProto.FLOAT8E4M3FN,
         TensorProto.FLOAT8E4M3FNUZ,
@@ -569,7 +675,7 @@ def make_map(
     map_proto.name = name
     map_proto.key_type = key_type
     if key_type == TensorProto.STRING:
-        map_proto.string_keys.extend(keys)
+        map_proto.string_keys.extend(_to_bytes(key) for key in keys)
     elif key_type in valid_key_int_types:
         map_proto.keys.extend(keys)
     map_proto.values.CopyFrom(values)
@@ -676,7 +782,8 @@ def make_attribute(
                 )
 
         if attr_type == AttributeProto.INTS:
-            attr.ints.extend(value)
+            # bool is a numbers.Integral, but protobuf>=7 rejects bools in int fields
+            attr.ints.extend(int(v) if isinstance(v, bool) else v for v in value)
             attr.type = AttributeProto.INTS
         elif attr_type == AttributeProto.FLOATS:
             attr.floats.extend(value)
@@ -1032,7 +1139,6 @@ def printable_attribute(
     elif attr.HasField("i"):
         content.append(str_int(attr.i))
     elif attr.HasField("s"):
-        # TODO: Bit nervous about Python 2 / Python 3 determinism implications
         content.append(repr(_sanitize_str(attr.s)))
     elif attr.HasField("t"):
         if len(attr.t.dims) > 0:
@@ -1053,7 +1159,6 @@ def printable_attribute(
     elif attr.ints:
         content.append(str_list(str_int, attr.ints))
     elif attr.strings:
-        # TODO: Bit nervous about Python 2 / Python 3 determinism implications
         content.append(str(list(map(_sanitize_str, attr.strings))))
     elif attr.tensors:
         content.append("[<Tensor>, ...]")
@@ -1154,9 +1259,7 @@ def printable_node(
     return prefix + " ".join(content)
 
 
-@typing_extensions.deprecated(
-    "Deprecated since 1.19. Consider using onnx.printer.to_text() instead."
-)
+@deprecated("Deprecated since 1.19. Consider using onnx.printer.to_text() instead.")
 def printable_graph(graph: GraphProto, prefix: str = "") -> str:
     """Display a GraphProto as a string.
 
@@ -1247,7 +1350,7 @@ def strip_doc_string(proto: google.protobuf.message.Message) -> None:
         if descriptor.name == "doc_string":
             proto.ClearField(descriptor.name)
         elif descriptor.type == descriptor.TYPE_MESSAGE:
-            if descriptor.label == descriptor.LABEL_REPEATED:
+            if descriptor.is_repeated:
                 for x in getattr(proto, descriptor.name):
                     strip_doc_string(x)
             elif proto.HasField(descriptor.name):
@@ -1315,7 +1418,7 @@ def tensor_dtype_to_string(tensor_dtype: int) -> str:
     return _mapping.TENSOR_TYPE_MAP[tensor_dtype].name
 
 
-@functools.lru_cache(None)
+@functools.cache
 def tensor_dtype_to_field(tensor_dtype: int) -> str:
     """Convert a TensorProto's data_type to corresponding field name for storage. It can be used while making tensors.
 
@@ -1339,7 +1442,7 @@ def tensor_dtype_to_field(tensor_dtype: int) -> str:
     ]
 
 
-@functools.lru_cache(None)
+@functools.cache
 def np_dtype_to_tensor_dtype(np_dtype: np.dtype) -> TensorProto.DataType:
     """Convert a numpy's dtype to corresponding tensor type. It can be used while converting numpy arrays to tensors.
 

@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #ifdef _WIN32
@@ -21,6 +22,38 @@ using ONNX_NAMESPACE::ScopedFd;
 
 namespace ONNX_NAMESPACE::Test {
 
+TEST(CHECKER, OptionalMapOfTensors) {
+  checker::CheckerContext ctx;
+  OptionalProto optional;
+  optional.set_elem_type(OptionalProto::MAP);
+  checker::check_optional(optional, ctx);
+
+  auto* map = optional.mutable_map_value();
+  map->set_key_type(TensorProto::INT64);
+  map->add_keys(5);
+  auto* values = map->mutable_values();
+  values->set_elem_type(SequenceProto::TENSOR);
+  auto* tensor = values->add_tensor_values();
+  tensor->set_data_type(TensorProto::FLOAT);
+  tensor->add_float_data(1.0F);
+  checker::check_optional(optional, ctx);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  MapProto mixed_keys = *map;
+  mixed_keys.add_string_keys("five");
+  mixed_keys.mutable_values()->add_tensor_values()->CopyFrom(*tensor);
+  EXPECT_THROW(checker::check_map(mixed_keys, ctx), checker::ValidationError);
+
+  MapProto invalid_key_type = *map;
+  invalid_key_type.set_key_type(TensorProto::FLOAT);
+  EXPECT_THROW(checker::check_map(invalid_key_type, ctx), checker::ValidationError);
+
+  // The key and value counts still match. Validation must reach the nested tensor.
+  tensor->clear_data_type();
+  EXPECT_THROW(checker::check_optional(optional, ctx), checker::ValidationError);
+#endif
+}
+
 TEST(CHECKER, ValidDataLocationTest) {
 #ifndef ONNX_NO_EXCEPTIONS
   EXPECT_THROW(
@@ -35,6 +68,57 @@ TEST(CHECKER, ValidDataLocationTest) {
   EXPECT_THROW(
       ONNX_NAMESPACE::checker::resolve_external_data_location("localfolder", "sub/example", "tensor_name"),
       ONNX_NAMESPACE::checker::ValidationError);
+#endif
+}
+
+TEST(CHECKER, ValidationErrorCodeTest) {
+#ifndef ONNX_NO_EXCEPTIONS
+  namespace error_code = ONNX_NAMESPACE::checker::error_code;
+  auto code_of = [](const ModelProto& model) -> std::string {
+    try {
+      ONNX_NAMESPACE::checker::check_model(model);
+    } catch (const ONNX_NAMESPACE::checker::ValidationError& e) {
+      return std::string(e.code());
+    }
+    return "<no error>";
+  };
+
+  ModelProto model;
+  EXPECT_EQ(code_of(model), error_code::kIrVersionMissing);
+
+  model.set_ir_version(-1);
+  EXPECT_EQ(code_of(model), error_code::kIrVersionInvalid);
+  model.set_ir_version(std::numeric_limits<int64_t>::min());
+  EXPECT_EQ(code_of(model), error_code::kIrVersionInvalid);
+
+  model.set_ir_version(10);
+  EXPECT_EQ(code_of(model), error_code::kOpsetImportMissing);
+
+  model.add_opset_import()->set_version(21);
+  EXPECT_EQ(code_of(model), error_code::kRequiredFieldEmpty);
+
+  try {
+    ONNX_NAMESPACE::checker::resolve_external_data_location("localfolder", "..", "tensor_name");
+    ADD_FAILURE() << "expected a ValidationError";
+  } catch (const ONNX_NAMESPACE::checker::ValidationError& e) {
+    EXPECT_EQ(e.code(), error_code::kExternalDataLocationInvalid);
+  }
+
+  ONNX_NAMESPACE::checker::ValidationError error("message");
+  EXPECT_TRUE(error.code().empty());
+  // OpSchema::Verify sets the code itself, so other callers get it too.
+  const auto* add_schema = OpSchemaRegistry::Schema("Add", 21);
+  ASSERT_NE(add_schema, nullptr);
+  NodeProto node;
+  node.set_op_type("Add");
+  node.add_input("x");
+  node.add_output("y");
+  try {
+    add_schema->Verify(node);
+    ADD_FAILURE() << "expected a ValidationError";
+  } catch (const ONNX_NAMESPACE::checker::ValidationError& e) {
+    EXPECT_EQ(e.code(), error_code::kNodeSchemaMismatch);
+  }
 #endif
 }
 
