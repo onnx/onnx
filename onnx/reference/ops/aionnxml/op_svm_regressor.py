@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import numpy as np
+
 from onnx.reference.ops.aionnxml._op_run_aionnxml import OpRunAiOnnxMl
 from onnx.reference.ops.aionnxml.op_svm_helper import SVMCommon
 
@@ -23,6 +25,10 @@ class SVMRegressor(OpRunAiOnnxMl):
         rho=None,
         support_vectors=None,
     ):
+        if X.ndim == 1:
+            X = X.reshape(1, -1)
+        if X.dtype != np.float64:
+            X = X.astype(np.float32)
         svm = SVMCommon(
             coefficients=coefficients,
             kernel_params=kernel_params,
@@ -39,5 +45,5 @@ class SVMRegressor(OpRunAiOnnxMl):
         res = svm.run_reg(X)
 
         if post_transform in (None, "NONE"):
-            return (res,)
+            return (res.astype(np.float32),)
         raise NotImplementedError(f"post_transform={post_transform!r} not implemented.")
