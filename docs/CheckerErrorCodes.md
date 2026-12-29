@@ -26,6 +26,7 @@ Not every rule has a code yet. Errors from rules without one have `code` set to 
 |---|---|
 | `ir-version-missing` | The model does not set `ir_version`. |
 | `ir-version-unsupported` | The model's `ir_version` is newer than this version of ONNX supports. |
+| `ir-version-invalid` | The model's `ir_version` is negative. |
 | `metadata-props-duplicate-key` | Two `metadata_props` entries of the model have the same key. |
 | `required-field-missing` | A field the specification requires is not set. |
 | `required-field-empty` | A field the specification requires to be non-empty is empty, such as a graph or initializer name. |

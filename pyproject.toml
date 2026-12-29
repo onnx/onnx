@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-reference = ["Pillow>=12.2.0"]
+reference = ["Pillow>=13.0.0"]
 
 [project.urls]
 Homepage = "https://onnx.ai/"
@@ -113,6 +113,10 @@ ignore = ["W002"]
 [tool.pytest.ini_options]
 addopts = "--tb=short --color=yes"
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# Fuzz harnesses run under the fuzz workflow, which does not collect coverage.
+omit = ["onnx/fuzz/*"]
 
 [tool.mypy]
 follow_imports = "silent"

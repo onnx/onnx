@@ -109,7 +109,7 @@ class NameGenerator : private internal::Visitor {
   // of existing names. Returns the newly created name.
   std::string CreateNew(const std::string& suggested) {
     std::string name = suggested;
-    while (existing_names_.count(name) > 0) {
+    while (existing_names_.contains(name)) {
       name = suggested + "_" + std::to_string(index_++);
     }
     existing_names_.insert(name);
@@ -371,7 +371,7 @@ class ComputeInputs : private internal::Visitor {
 
   bool IsLocalVar(const std::string& name) const {
     for (const auto& scope : namescopes) {
-      if (scope.count(name) > 0) {
+      if (scope.contains(name)) {
         return true;
       }
     }
@@ -516,9 +516,9 @@ class VectorSet : public FunctionIdSet {
   VectorSet(FunctionIdVector&& function_ids, bool invert) : function_ids_(std::move(function_ids)), invert_(invert) {}
 
   bool Contains(const std::string& function_domain, const std::string& function_name) const override {
-    bool found =
-        std::find(function_ids_.begin(), function_ids_.end(), std::make_pair(function_domain, function_name)) !=
-        function_ids_.end();
+    bool found = std::any_of(function_ids_.begin(), function_ids_.end(), [&](const auto& id) {
+      return id.first == function_domain && id.second == function_name;
+    });
     return invert_ ? !found : found;
   }
 
@@ -531,6 +531,19 @@ constexpr int64_t kNoConversion = -1;
 using FunctionMap = std::unordered_map<FunctionImplId, std::pair<const FunctionProto*, int64_t>>;
 
 using NodeList = google::protobuf::RepeatedPtrField<NodeProto>;
+
+void AddSchemaDefaultAttributes(NodeProto& node, const OpSchema& schema) {
+  for (const auto& [name, attr] : schema.attributes()) {
+    if (attr.default_value.type() == AttributeProto::UNDEFINED) {
+      continue;
+    }
+    const auto& attributes = node.attribute();
+    if (std::none_of(
+            attributes.begin(), attributes.end(), [&](const AttributeProto& value) { return value.name() == name; })) {
+      *node.add_attribute() = attr.default_value;
+    }
+  }
+}
 
 struct InlinerImpl {
   ModelProto& model;
@@ -554,7 +567,7 @@ struct InlinerImpl {
 
   ~InlinerImpl() = default;
 
-  bool GetCallee(const NodeProto& node, FunctionProto& callee, int64_t& target_version) {
+  bool GetCallee(NodeProto& node, FunctionProto& callee, int64_t& target_version) {
     const std::string& domain = node.domain();
     const std::string& function_name = node.op_type();
     if (!to_inline.Contains(domain, function_name)) {
@@ -582,6 +595,7 @@ struct InlinerImpl {
         const FunctionProto* function_ptr = op_schema->GetFunction(domain_version, false);
         if (function_ptr != nullptr) {
           callee = *function_ptr;
+          AddSchemaDefaultAttributes(node, *op_schema);
           target_version = kNoConversion;
           return true;
         }
@@ -600,7 +614,11 @@ struct InlinerImpl {
         }
         ONNX_NAMESPACE::FunctionBodyBuildContextImpl function_body_ctx(node, input_types);
         target_version = kNoConversion;
-        return op_schema->BuildContextDependentFunction(function_body_ctx, callee, domain_version);
+        if (!op_schema->BuildContextDependentFunction(function_body_ctx, callee, domain_version)) {
+          return false;
+        }
+        AddSchemaDefaultAttributes(node, *op_schema);
+        return true;
       }
     }
     return false;
@@ -634,7 +652,7 @@ struct InlinerImpl {
           actual_parameters.insert(x);
         // Append valueinfos of called function
         for (const auto& callee_vi : callee.value_info()) {
-          if (actual_parameters.count(callee_vi.name()) == 0) {
+          if (!actual_parameters.contains(callee_vi.name())) {
             *value_infos.Add() = callee_vi;
           }
         }
@@ -682,7 +700,7 @@ struct InlinerImpl {
   static void RemoveInlinedFunctions(ModelProto& model, const FunctionMap& inlined) {
     auto* local_functions = model.mutable_functions();
     for (auto it = local_functions->begin(); it != local_functions->end();) {
-      if (inlined.count(GetFunctionImplId(*it)) > 0)
+      if (inlined.contains(GetFunctionImplId(*it)))
         it = local_functions->erase(it);
       else
         ++it;

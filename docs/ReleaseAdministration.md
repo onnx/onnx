@@ -29,12 +29,11 @@ the version that was just released to conserve project storage.
 The `onnx-weekly` and `onnx` projects have separate access control. Request
 access from an existing project owner when necessary.
 
-### TestPyPI Release Candidates
+### Legacy TestPyPI Release Candidates
 
-After the corresponding stable release and partner validation are complete,
-administrators may remove obsolete ONNX release-candidate distributions from
-TestPyPI. Retain candidates that are still needed to investigate the current
-release.
+New releases and release candidates are published directly to PyPI (and weekly
+previews to `onnx-weekly`). Administrators may remove historical
+release-candidate distributions from TestPyPI when they are no longer needed.
 
 1. Open the [ONNX TestPyPI release management page](https://test.pypi.org/manage/project/onnx/releases/).
 2. Select the obsolete release candidate and verify its version and files.
