@@ -8395,6 +8395,53 @@ class TestShapeInference(TestShapeInferenceHelper):
             )
 
     @pytest.mark.parametrize("version", all_versions_for("OneHot"))
+    @pytest.mark.parametrize("depth_type", [TensorProto.INT32, TensorProto.FLOAT])
+    def test_onehot_symbolic_indices_and_constant_depth(
+        self, version: int, depth_type: int
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("indices", TensorProto.INT64, ("batch", "length")),
+                ("depth", depth_type, ()),
+                ("values", TensorProto.BOOL, (2,)),
+            ],
+            [make_node("OneHot", ["indices", "depth", "values"], "Y", axis=-2)],
+            [],
+            initializer=[make_tensor("depth", depth_type, (), [3])],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("Y", TensorProto.BOOL, ("batch", 3, "length"))],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("OneHot"))
+    @pytest.mark.parametrize(
+        ("indices_shape", "depth_shape", "values_shape", "message"),
+        [
+            ((), (), (2,), "Indices tensor must have rank >= 1"),
+            ((2,), (1, 1), (2,), "Input 'depth' must be a scalar or rank 1 tensor"),
+            ((2,), (2,), (2,), "Input 'depth' must have at most one element"),
+            ((2,), (), (), "Input 'values' must be rank 1 tensor"),
+            ((2,), (), (3,), "Input 'values' must have exactly two elements"),
+        ],
+    )
+    def test_onehot_invalid_input_shapes(
+        self, version, indices_shape, depth_shape, values_shape, message
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("indices", TensorProto.INT64, indices_shape),
+                ("depth", TensorProto.INT64, depth_shape),
+                ("values", TensorProto.FLOAT, values_shape),
+            ],
+            [make_node("OneHot", ["indices", "depth", "values"], "Y")],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+    @pytest.mark.parametrize("version", all_versions_for("OneHot"))
     def test_onehot_negative_indices(self, version) -> None:
         # Negative 'indices' were forbidden before opset 11 and allowed (they
         # wrap around) from opset 11 onwards.
