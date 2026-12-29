@@ -1,6 +1,8 @@
-### Motivation and Context
+### Summary
 
-Fixes #
+### Motivation
+
+### Decisions made
 
 ### Use case
 
@@ -18,6 +20,10 @@ Maintainers use this section to prioritize reviews.
 Affected project or deployment:
 
 Who benefits:
+
+### Agentic usage
+
+(Model(s), reasoning effort, harness and version)
 
 ### Checklist
 

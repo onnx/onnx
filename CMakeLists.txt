@@ -83,10 +83,10 @@ if(NOT DEFINED ONNX_VERIFY_PROTO3)
 endif()
 
 if(NOT DEFINED CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD 20)
 else()
-  if(CMAKE_CXX_STANDARD VERSION_LESS 17)
-    message(FATAL_ERROR "At least C++17 is required.")
+  if(CMAKE_CXX_STANDARD VERSION_LESS 20)
+    message(FATAL_ERROR "At least C++20 is required.")
   endif()
 endif()
 
@@ -129,6 +129,17 @@ if(MSVC)
   )
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     add_compile_options(/Zc:lambda) # https://developercommunity.visualstudio.com/t/fatal--error-C1001:-Internal-compiler-er/10906076
+  endif()
+  # Reproducible builds: omit timestamps from object files and static libraries,
+  # and replace the PE TimeDateStamp with a hash of the output image. Set for the
+  # whole directory tree so that FetchContent dependencies get it too, and limited
+  # to the release configurations, which link without /INCREMENTAL.
+  add_compile_options($<$<CONFIG:Release,MinSizeRel>:/Brepro>)
+  add_link_options($<$<CONFIG:Release,MinSizeRel>:/Brepro>)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # Static libraries take archiver flags, which LINK_OPTIONS does not cover.
+    string(APPEND CMAKE_STATIC_LINKER_FLAGS_RELEASE " /Brepro")
+    string(APPEND CMAKE_STATIC_LINKER_FLAGS_MINSIZEREL " /Brepro")
   endif()
 endif()
 
@@ -691,11 +702,25 @@ if(ONNX_BUILD_PYTHON)
     endif()
     include(FetchContent)
     sbom_get_dep("nanobind" _nanobind)
+    # nanobind pulls in a git submodule (ext/robin_map), so it is fetched via
+    # GIT_REPOSITORY rather than a URL_HASH-verified tarball like the other
+    # dependencies above. A plain tag is a mutable ref that whoever controls
+    # the upstream repo can retarget, so pin to the tag's resolved commit
+    # (recorded as sbom.cdx.json's nanobind "hashes" entry) instead.
+    if(NOT _nanobind_SHA256)
+      message(FATAL_ERROR
+        "sbom.cdx.json's nanobind entry is missing a pinned commit hash; "
+        "refusing to fetch by mutable tag v${_nanobind_VERSION}.")
+    endif()
+    message(STATUS "Fetching nanobind v${_nanobind_VERSION} pinned at commit ${_nanobind_SHA256}")
+    # GIT_SHALLOW is deliberately omitted: shallow-fetching an arbitrary commit (rather
+    # than a branch/tag ref) relies on the remote allowing an unadvertised-object
+    # request (e.g. GitHub's uploadpack.allowReachableSHA1InWant), which is not
+    # universally supported. A full clone works against any git host.
     FetchContent_Declare(
       nanobind
       GIT_REPOSITORY ${_nanobind_URL}
-      GIT_TAG v${_nanobind_VERSION}
-      GIT_SHALLOW TRUE
+      GIT_TAG ${_nanobind_SHA256} # commit for tag v${_nanobind_VERSION}
     )
     FetchContent_MakeAvailable(nanobind)
   endif()

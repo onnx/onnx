@@ -4,10 +4,13 @@
 
 #include "onnx/defs/data_type_utils.h"
 
+#include <algorithm>
+#include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 
 namespace ONNX_NAMESPACE::Utils {
 namespace {
@@ -31,7 +34,58 @@ std::string_view StripParens(std::string_view str) {
   return StripWhitespace(str);
 }
 
-// Singleton wrapper around allowed data types.
+// Sorted table of DataType strings matching DataTypes defined in onnx.proto.
+constexpr std::array<std::pair<std::string_view, int32_t>, 28> kTypeStrToTensorDataType = {{
+    {"bfloat16", TensorProto_DataType_BFLOAT16},
+    {"bool", TensorProto_DataType_BOOL},
+    {"complex128", TensorProto_DataType_COMPLEX128},
+    {"complex64", TensorProto_DataType_COMPLEX64},
+    {"double", TensorProto_DataType_DOUBLE},
+    {"float", TensorProto_DataType_FLOAT},
+    {"float16", TensorProto_DataType_FLOAT16},
+    {"float4e2m1", TensorProto_DataType_FLOAT4E2M1},
+    {"float6e2m3", TensorProto_DataType_FLOAT6E2M3},
+    {"float6e3m2", TensorProto_DataType_FLOAT6E3M2},
+    {"float8e4m3fn", TensorProto_DataType_FLOAT8E4M3FN},
+    {"float8e4m3fnuz", TensorProto_DataType_FLOAT8E4M3FNUZ},
+    {"float8e5m2", TensorProto_DataType_FLOAT8E5M2},
+    {"float8e5m2fnuz", TensorProto_DataType_FLOAT8E5M2FNUZ},
+    {"float8e8m0", TensorProto_DataType_FLOAT8E8M0},
+    {"int16", TensorProto_DataType_INT16},
+    {"int2", TensorProto_DataType_INT2},
+    {"int32", TensorProto_DataType_INT32},
+    {"int4", TensorProto_DataType_INT4},
+    {"int64", TensorProto_DataType_INT64},
+    {"int8", TensorProto_DataType_INT8},
+    {"string", TensorProto_DataType_STRING},
+    {"uint16", TensorProto_DataType_UINT16},
+    {"uint2", TensorProto_DataType_UINT2},
+    {"uint32", TensorProto_DataType_UINT32},
+    {"uint4", TensorProto_DataType_UINT4},
+    {"uint64", TensorProto_DataType_UINT64},
+    {"uint8", TensorProto_DataType_UINT8},
+}};
+
+static_assert(
+    std::is_sorted(
+        kTypeStrToTensorDataType.begin(),
+        kTypeStrToTensorDataType.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; }),
+    "kTypeStrToTensorDataType must be sorted by key");
+
+constexpr std::optional<int32_t> FindTensorDataType(std::string_view type_str) {
+  const auto* const end = kTypeStrToTensorDataType.data() + kTypeStrToTensorDataType.size();
+  const auto* const it =
+      std::lower_bound(kTypeStrToTensorDataType.data(), end, type_str, [](const auto& entry, std::string_view key) {
+        return entry.first < key;
+      });
+  if (it != end && it->first == type_str) {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
+// Singleton wrapper around reverse data type mapping.
 // This implements construct on first use which is needed to ensure
 // static objects are initialized before use. Ops registration does not work
 // properly without this.
@@ -39,11 +93,7 @@ class TypesWrapper final {
  public:
   static TypesWrapper& GetTypesWrapper();
 
-  std::unordered_set<std::string>& GetAllowedDataTypes();
-
-  std::unordered_map<std::string, int32_t>& TypeStrToTensorDataType();
-
-  std::unordered_map<int32_t, std::string>& TensorDataTypeToTypeStr();
+  const std::unordered_map<int32_t, std::string>& TensorDataTypeToTypeStr() const;
 
   ~TypesWrapper() = default;
   TypesWrapper(const TypesWrapper&) = delete;
@@ -52,10 +102,19 @@ class TypesWrapper final {
  private:
   TypesWrapper();
 
-  std::unordered_map<std::string, int> type_str_to_tensor_data_type_;
-  std::unordered_map<int, std::string> tensor_data_type_to_type_str_;
-  std::unordered_set<std::string> allowed_data_types_;
+  std::unordered_map<int32_t, std::string> tensor_data_type_to_type_str_;
 };
+
+int32_t FromDataTypeStringView(std::string_view type_str) {
+  if (const auto data_type = FindTensorDataType(type_str)) {
+    return *data_type;
+  }
+  ONNX_THROW_EX(
+      std::invalid_argument(
+          std::string("DataTypeUtils::FromDataTypeString - Received invalid data type string '")
+              .append(type_str)
+              .append("'.")));
+}
 
 } // namespace
 
@@ -150,26 +209,26 @@ std::string DataTypeUtils::ToDataTypeString(int32_t tensor_data_type) {
 void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto) {
   auto s = StripWhitespace(type_str);
   type_proto.Clear();
-  if (s.substr(0, 3) == "seq") {
+  if (s.starts_with("seq")) {
     s = StripParens(s.substr(3));
     FromString(s, *type_proto.mutable_sequence_type()->mutable_elem_type());
     return;
-  } else if (s.substr(0, 8) == "optional") {
+  } else if (s.starts_with("optional")) {
     s = StripParens(s.substr(8));
     FromString(s, *type_proto.mutable_optional_type()->mutable_elem_type());
     return;
-  } else if (s.substr(0, 3) == "map") {
+  } else if (s.starts_with("map")) {
     s = StripParens(s.substr(3));
     const auto key_size = s.find(',');
     const auto key = StripWhitespace(s.substr(0, key_size));
     if (key_size != std::string_view::npos)
       s.remove_prefix(key_size + 1);
-    auto key_type = FromDataTypeString(std::string(key));
+    auto key_type = FromDataTypeStringView(key);
     type_proto.mutable_map_type()->set_key_type(key_type);
     FromString(s, *type_proto.mutable_map_type()->mutable_value_type());
     return;
   }
-  if (s.substr(0, 6) == "opaque") {
+  if (s.starts_with("opaque")) {
     auto* opaque_type = type_proto.mutable_opaque_type();
     s = StripParens(s.substr(6));
     if (!s.empty()) {
@@ -186,17 +245,17 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
     }
     return;
   }
-  if (s.substr(0, 13) == "sparse_tensor") {
+  if (s.starts_with("sparse_tensor")) {
     s = StripParens(s.substr(13));
-    auto e = FromDataTypeString(std::string(s));
+    auto e = FromDataTypeStringView(s);
     type_proto.mutable_sparse_tensor_type()->set_elem_type(e);
-  } else if (s.substr(0, 6) == "tensor") {
+  } else if (s.starts_with("tensor")) {
     s = StripParens(s.substr(6));
-    auto e = FromDataTypeString(std::string(s));
+    auto e = FromDataTypeStringView(s);
     type_proto.mutable_tensor_type()->set_elem_type(e);
   } else {
     // Scalar
-    auto e = FromDataTypeString(std::string(s));
+    auto e = FromDataTypeStringView(s);
     TypeProto::Tensor* t = type_proto.mutable_tensor_type();
     t->set_elem_type(e);
     // Call mutable_shape() to initialize a shape with no dimension.
@@ -205,20 +264,11 @@ void DataTypeUtils::FromString(std::string_view type_str, TypeProto& type_proto)
 } // namespace Utils
 
 bool DataTypeUtils::IsValidDataTypeString(const std::string& type_str) {
-  TypesWrapper& t = TypesWrapper::GetTypesWrapper();
-  const auto& allowedSet = t.GetAllowedDataTypes();
-  return (allowedSet.find(type_str) != allowedSet.end());
+  return FindTensorDataType(type_str).has_value();
 }
 
 int32_t DataTypeUtils::FromDataTypeString(const std::string& type_str) {
-  if (!IsValidDataTypeString(type_str)) {
-    ONNX_THROW_EX(
-        std::invalid_argument(
-            "DataTypeUtils::FromDataTypeString - Received invalid data type string '" + type_str + "'."));
-  }
-
-  TypesWrapper& t = TypesWrapper::GetTypesWrapper();
-  return t.TypeStrToTensorDataType()[type_str];
+  return FromDataTypeStringView(type_str);
 }
 
 namespace {
@@ -228,52 +278,14 @@ TypesWrapper& TypesWrapper::GetTypesWrapper() {
   return types;
 }
 
-std::unordered_set<std::string>& TypesWrapper::GetAllowedDataTypes() {
-  return allowed_data_types_;
-}
-
-std::unordered_map<std::string, int>& TypesWrapper::TypeStrToTensorDataType() {
-  return type_str_to_tensor_data_type_;
-}
-
-std::unordered_map<int, std::string>& TypesWrapper::TensorDataTypeToTypeStr() {
+const std::unordered_map<int32_t, std::string>& TypesWrapper::TensorDataTypeToTypeStr() const {
   return tensor_data_type_to_type_str_;
 }
 
 TypesWrapper::TypesWrapper() {
-  // DataType strings. These should match the DataTypes defined in onnx.proto
-  type_str_to_tensor_data_type_["float"] = TensorProto_DataType_FLOAT;
-  type_str_to_tensor_data_type_["float16"] = TensorProto_DataType_FLOAT16;
-  type_str_to_tensor_data_type_["bfloat16"] = TensorProto_DataType_BFLOAT16;
-  type_str_to_tensor_data_type_["double"] = TensorProto_DataType_DOUBLE;
-  type_str_to_tensor_data_type_["int8"] = TensorProto_DataType_INT8;
-  type_str_to_tensor_data_type_["int16"] = TensorProto_DataType_INT16;
-  type_str_to_tensor_data_type_["int32"] = TensorProto_DataType_INT32;
-  type_str_to_tensor_data_type_["int64"] = TensorProto_DataType_INT64;
-  type_str_to_tensor_data_type_["uint8"] = TensorProto_DataType_UINT8;
-  type_str_to_tensor_data_type_["uint16"] = TensorProto_DataType_UINT16;
-  type_str_to_tensor_data_type_["uint32"] = TensorProto_DataType_UINT32;
-  type_str_to_tensor_data_type_["uint64"] = TensorProto_DataType_UINT64;
-  type_str_to_tensor_data_type_["complex64"] = TensorProto_DataType_COMPLEX64;
-  type_str_to_tensor_data_type_["complex128"] = TensorProto_DataType_COMPLEX128;
-  type_str_to_tensor_data_type_["string"] = TensorProto_DataType_STRING;
-  type_str_to_tensor_data_type_["bool"] = TensorProto_DataType_BOOL;
-  type_str_to_tensor_data_type_["float8e4m3fn"] = TensorProto_DataType_FLOAT8E4M3FN;
-  type_str_to_tensor_data_type_["float8e4m3fnuz"] = TensorProto_DataType_FLOAT8E4M3FNUZ;
-  type_str_to_tensor_data_type_["float8e5m2"] = TensorProto_DataType_FLOAT8E5M2;
-  type_str_to_tensor_data_type_["float8e5m2fnuz"] = TensorProto_DataType_FLOAT8E5M2FNUZ;
-  type_str_to_tensor_data_type_["float8e8m0"] = TensorProto_DataType_FLOAT8E8M0;
-  type_str_to_tensor_data_type_["uint4"] = TensorProto_DataType_UINT4;
-  type_str_to_tensor_data_type_["int4"] = TensorProto_DataType_INT4;
-  type_str_to_tensor_data_type_["uint2"] = TensorProto_DataType_UINT2;
-  type_str_to_tensor_data_type_["int2"] = TensorProto_DataType_INT2;
-  type_str_to_tensor_data_type_["float4e2m1"] = TensorProto_DataType_FLOAT4E2M1;
-  type_str_to_tensor_data_type_["float6e2m3"] = TensorProto_DataType_FLOAT6E2M3;
-  type_str_to_tensor_data_type_["float6e3m2"] = TensorProto_DataType_FLOAT6E3M2;
-
-  for (auto& [type_str, data_type] : type_str_to_tensor_data_type_) {
-    tensor_data_type_to_type_str_[data_type] = type_str;
-    allowed_data_types_.insert(type_str);
+  tensor_data_type_to_type_str_.reserve(kTypeStrToTensorDataType.size());
+  for (const auto& [type_str, data_type] : kTypeStrToTensorDataType) {
+    tensor_data_type_to_type_str_.emplace(data_type, type_str);
   }
 }
 

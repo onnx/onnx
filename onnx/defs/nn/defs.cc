@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/assertions.h"
@@ -145,7 +146,7 @@ ONNX_API void convPoolShapeInference(
           }
           residual %= stride;
         }
-        if (i >= static_cast<int>(effective_kernel_shape.size())) {
+        if (std::cmp_greater_equal(i, effective_kernel_shape.size())) {
           fail_shape_inference("kernel shape should have ", input_dims_size, " values in ", ctx.getDisplayName(), ".");
         }
         int64_t total_pad = residual == 0 ? checkedSubtract(effective_kernel_shape[i], stride)
@@ -1945,7 +1946,7 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 ONNX_OPERATOR_SET_SCHEMA(
     Flatten,
-    25,
+    30,
     OpSchema()
         .SetDoc(kDoc_Flatten_ver24)
         .Input(0, "input", "A tensor of rank >= axis.", "T", OpSchema::Single, true, 1, OpSchema::Differentiable)
@@ -1963,8 +1964,8 @@ ONNX_OPERATOR_SET_SCHEMA(
             OpSchema::Differentiable)
         .TypeConstraint(
             "T",
-            OpSchema::all_tensor_types_ir13(),
-            "Constrain input and output to all tensor types up to IRv13.")
+            OpSchema::all_tensor_types_ir14(),
+            "Constrain input and output to all tensor types up to IRv14.")
         .Attr(
             "axis",
             "Indicate up to which input dimensions "

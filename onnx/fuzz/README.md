@@ -14,6 +14,7 @@ for crashes, hangs, and sanitizer violations.
 | `fuzz_checker.py` | `checker.check_model` | Raw bytes → protobuf parser |
 | `fuzz_compose.py` | `compose.merge_models` | Raw (length-prefixed model pair) **and** structured (toggle byte) |
 | `fuzz_external_data.py` | External-data metadata, read/write helpers, model loading, and `ModelContainer` | Structured bytes + disposable filesystem fixtures |
+| `fuzz_helpers.py` | `numpy_helper` conversions, `helper` constructors and printers, `serialization` formats, `utils.Extractor`, `tools.update_model_dims`, `tools.replace_constants` | Structured bytes, plus mutated serialized messages |
 | `fuzz_inliner.py` | `inliner.inline_local_functions`, `inline_selected_functions` (incl. schema functions) | Raw bytes **and** structured model with local functions (toggle byte) |
 | `fuzz_model_loader.py` | `load_model_from_string` + `checker.check_model` | Raw bytes → protobuf parser |
 | `fuzz_parser.py` | `parser.parse_model`, `parse_graph`, `parse_function`, `parse_node` | UTF-8 text (ONNX text format) |
@@ -42,8 +43,13 @@ The companion OSS-Fuzz project ([google/oss-fuzz#15382](https://github.com/googl
 clones this repository and runs each `fuzz_*.py` file via `compile_python_fuzzer`.
 The `build.sh` in that repo references these files from `$SRC/onnx/fuzz/` so that the
 harnesses are version-controlled here alongside the code they test.
-The current ONNX builder results are visible on the
-[OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+
+Anyone can check whether ONNX builds are passing on the
+[public OSS-Fuzz build-status dashboard](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx).
+Maintainers can view crash reports and fuzzer statistics in the
+[ClusterFuzz dashboard](https://oss-fuzz.com/). Sign in with the Google Account listed
+for you under `primary_contact` or `auto_ccs` in the
+[ONNX OSS-Fuzz project configuration](https://github.com/google/oss-fuzz/blob/master/projects/onnx/project.yaml).
 
 ## Running a harness locally
 
@@ -56,6 +62,7 @@ pip install atheris
 python onnx/fuzz/fuzz_checker.py -runs=1000
 python onnx/fuzz/fuzz_compose.py -runs=1000
 python onnx/fuzz/fuzz_external_data.py -runs=1000
+python onnx/fuzz/fuzz_helpers.py -runs=1000
 python onnx/fuzz/fuzz_inliner.py -runs=1000
 python onnx/fuzz/fuzz_parser.py -runs=1000
 python onnx/fuzz/fuzz_reference_ops.py -runs=1000
