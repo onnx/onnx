@@ -54,4 +54,6 @@ def test_image_decoder_undecodable_returns_empty(data, pixel_format, channels):
 def test_gif_is_decodable_by_unrestricted_pillow():
     # Guards the test above: the GIF is rejected by the allow-list, not
     # because Pillow cannot read it.
-    assert Image.open(io.BytesIO(_gif())).format == "GIF"
+    with Image.open(io.BytesIO(_gif())) as image:
+        image_format = image.format
+    assert image_format == "GIF"

@@ -73,6 +73,42 @@ static void Dump(const Type& t) {
   }
 }
 
+TEST(ShapeInferenceTest, UnionMapOfOptionalTensors) {
+  TypeProto source;
+  auto* map = source.mutable_map_type();
+  map->set_key_type(TensorProto::INT64);
+  auto* tensor = map->mutable_value_type()->mutable_optional_type()->mutable_elem_type()->mutable_tensor_type();
+  tensor->set_elem_type(TensorProto::FLOAT);
+  tensor->mutable_shape()->add_dim()->set_dim_value(2);
+  tensor->mutable_shape()->add_dim()->set_dim_value(3);
+
+  TypeProto target = source;
+  tensor->mutable_shape()->mutable_dim(1)->set_dim_value(4);
+  UnionTypeInfo(source, target);
+  const auto& result = target.map_type().value_type().optional_type().elem_type().tensor_type();
+  EXPECT_EQ(target.map_type().key_type(), TensorProto::INT64);
+  EXPECT_EQ(result.elem_type(), TensorProto::FLOAT);
+  ASSERT_EQ(result.shape().dim_size(), 2);
+  EXPECT_EQ(result.shape().dim(0).dim_value(), 2);
+  EXPECT_EQ(result.shape().dim(1).value_case(), TensorShapeProto_Dimension::VALUE_NOT_SET);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  TypeProto different_key = source;
+  different_key.mutable_map_type()->set_key_type(TensorProto::STRING);
+  EXPECT_THROW(UnionTypeInfo(different_key, target), InferenceError);
+
+  TypeProto missing_value = source;
+  missing_value.mutable_map_type()->clear_value_type();
+  EXPECT_THROW(UnionTypeInfo(missing_value, target), InferenceError);
+  EXPECT_THROW(UnionTypeInfo(source, missing_value), InferenceError);
+
+  TypeProto missing_element = source;
+  missing_element.mutable_map_type()->mutable_value_type()->mutable_optional_type()->clear_elem_type();
+  EXPECT_THROW(UnionTypeInfo(missing_element, target), InferenceError);
+  EXPECT_THROW(UnionTypeInfo(source, missing_element), InferenceError);
+#endif
+}
+
 TEST(ShapeInferenceTest, MergeShapeInfoHasShape) {
   // source has shape, target doesn't
   {

@@ -33,6 +33,7 @@ from onnx.external_data_helper import (
     convert_model_to_external_data,
     load_external_data_for_model,
     load_external_data_for_tensor,
+    remove_external_data_field,
     save_external_data,
     set_external_data,
     write_external_data_tensors,
@@ -863,9 +864,20 @@ class TestCheckExternalDataBounds:
 
         if payload_size == 16:
             checker.check_model(model_filename)
+            onnx.load(model_filename)
         else:
             with pytest.raises(checker.ValidationError, match="too small"):
                 checker.check_model(model_filename)
+            with pytest.raises(ValueError, match="too small"):
+                onnx.load(model_filename)
+
+    def test_short_length_preserves_external_reference(self) -> None:
+        path = self.create_test_model({"length": "12"}, self.value.tobytes())
+        tensor = onnx.load(path, load_external_data=False).graph.initializer[0]
+        before = tensor.SerializeToString()
+        with pytest.raises(ValueError, match="expected at least 24 bytes, got 12"):
+            load_external_data_for_tensor(tensor, self.temp_dir)
+        assert tensor.SerializeToString() == before
 
     def test_check_model_empty_segment(self) -> None:
         model_filename = self.create_test_model({}, b"")
@@ -875,6 +887,7 @@ class TestCheckExternalDataBounds:
         with open(model_filename, "wb") as model_file:
             model_file.write(model.SerializeToString())
         checker.check_model(model_filename)
+        onnx.load(model_filename)
 
     @pytest.mark.parametrize(
         ("external_data", "prefix", "suffix"),
@@ -2159,3 +2172,43 @@ class TestLoadExternalDataFileSizeValidation(TestLoadExternalDataBase):
 
         load_external_data_for_tensor(tensor, self.temp_dir)
         assert tensor.raw_data == raw
+
+
+class TestRemoveExternalDataField:
+    @staticmethod
+    def _make_tensor(entries: Sequence[tuple[str, str]]) -> TensorProto:
+        tensor = TensorProto(name="t", data_location=TensorProto.EXTERNAL)
+        for key, value in entries:
+            entry = tensor.external_data.add()
+            entry.key = key
+            entry.value = value
+        return tensor
+
+    @staticmethod
+    def _entries(tensor: TensorProto) -> list[tuple[str, str]]:
+        return [(entry.key, entry.value) for entry in tensor.external_data]
+
+    def test_removes_single_entry(self) -> None:
+        tensor = self._make_tensor(
+            [("location", "a.bin"), ("offset", "0"), ("length", "4")]
+        )
+        remove_external_data_field(tensor, "offset")
+        assert self._entries(tensor) == [("location", "a.bin"), ("length", "4")]
+
+    def test_removes_adjacent_duplicate_entries(self) -> None:
+        tensor = self._make_tensor(
+            [
+                ("location", "a.bin"),
+                ("basepath", "x"),
+                ("basepath", "y"),
+                ("basepath", "z"),
+                ("length", "4"),
+            ]
+        )
+        remove_external_data_field(tensor, "basepath")
+        assert self._entries(tensor) == [("location", "a.bin"), ("length", "4")]
+
+    def test_missing_key_is_noop(self) -> None:
+        tensor = self._make_tensor([("location", "a.bin")])
+        remove_external_data_field(tensor, "checksum")
+        assert self._entries(tensor) == [("location", "a.bin")]

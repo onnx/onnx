@@ -18,8 +18,8 @@
 #include <vector>
 
 #include "onnx/version_converter/BaseConverter.h"
-#include "onnx/version_converter/adapters/Attention_24_23.h"
-#include "onnx/version_converter/adapters/Attention_25_24.h"
+#include "onnx/version_converter/adapters/attention_24_23.h"
+#include "onnx/version_converter/adapters/attention_25_24.h"
 #include "onnx/version_converter/adapters/axes_attribute_to_input.h"
 #include "onnx/version_converter/adapters/axes_input_to_attribute.h"
 #include "onnx/version_converter/adapters/axis_attribute_to_input.h"
@@ -30,9 +30,12 @@
 #include "onnx/version_converter/adapters/cast_28_27.h"
 #include "onnx/version_converter/adapters/cast_9_8.h"
 #include "onnx/version_converter/adapters/clip_10_11.h"
+#include "onnx/version_converter/adapters/clip_11_10.h"
 #include "onnx/version_converter/adapters/compatible.h"
 #include "onnx/version_converter/adapters/dropout_11_12.h"
 #include "onnx/version_converter/adapters/extend_supported_types.h"
+#include "onnx/version_converter/adapters/gather_11_10.h"
+#include "onnx/version_converter/adapters/gemm_11_10.h"
 #include "onnx/version_converter/adapters/gemm_29_28.h"
 #include "onnx/version_converter/adapters/gemm_6_7.h"
 #include "onnx/version_converter/adapters/gemm_7_6.h"
@@ -40,14 +43,18 @@
 #include "onnx/version_converter/adapters/group_normalization_20_21.h"
 #include "onnx/version_converter/adapters/group_normalization_21_20.h"
 #include "onnx/version_converter/adapters/hamming_window.h"
+#include "onnx/version_converter/adapters/if_11_10.h"
 #include "onnx/version_converter/adapters/maxpool_8_7.h"
 #include "onnx/version_converter/adapters/mean_variance_normalization_29_28.h"
 #include "onnx/version_converter/adapters/nd_indices_29_28.h"
 #include "onnx/version_converter/adapters/no_previous_version.h"
+#include "onnx/version_converter/adapters/onehot_11_10.h"
 #include "onnx/version_converter/adapters/optional_ops.h"
 #include "onnx/version_converter/adapters/pad_10_11.h"
+#include "onnx/version_converter/adapters/pad_11_10.h"
 #include "onnx/version_converter/adapters/pad_18_17.h"
 #include "onnx/version_converter/adapters/pad_19_18.h"
+#include "onnx/version_converter/adapters/q_dq_13_12.h"
 #include "onnx/version_converter/adapters/q_dq_21_20.h"
 #include "onnx/version_converter/adapters/quantize_linear_28_27.h"
 #include "onnx/version_converter/adapters/range_27_26.h"
@@ -55,13 +62,17 @@
 #include "onnx/version_converter/adapters/reshape_4_5.h"
 #include "onnx/version_converter/adapters/reshape_5_4.h"
 #include "onnx/version_converter/adapters/resize_10_11.h"
+#include "onnx/version_converter/adapters/resize_11_10.h"
 #include "onnx/version_converter/adapters/resize_12_13.h"
 #include "onnx/version_converter/adapters/resize_18_17.h"
+#include "onnx/version_converter/adapters/scan_11_10.h"
 #include "onnx/version_converter/adapters/scan_8_9.h"
 #include "onnx/version_converter/adapters/scan_9_8.h"
 #include "onnx/version_converter/adapters/scatter_10_11.h"
 #include "onnx/version_converter/adapters/scatter_16_15.h"
 #include "onnx/version_converter/adapters/scatter_18_17.h"
+#include "onnx/version_converter/adapters/slice_10_9.h"
+#include "onnx/version_converter/adapters/slice_11_10.h"
 #include "onnx/version_converter/adapters/slice_9_10.h"
 #include "onnx/version_converter/adapters/softmax_12_13.h"
 #include "onnx/version_converter/adapters/softmax_13_12.h"
@@ -69,6 +80,7 @@
 #include "onnx/version_converter/adapters/split_13_12.h"
 #include "onnx/version_converter/adapters/split_17_18.h"
 #include "onnx/version_converter/adapters/sum_8_7.h"
+#include "onnx/version_converter/adapters/topk_10_9.h"
 #include "onnx/version_converter/adapters/topk_9_10.h"
 #include "onnx/version_converter/adapters/transformers.h"
 #include "onnx/version_converter/adapters/type_restriction.h"
@@ -141,6 +153,12 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
     }
 
+    registerAdaptersThroughOpset12();
+    registerAdaptersFromOpset13();
+  }
+
+ private:
+  void registerAdaptersThroughOpset12() {
     /******** 1 -> 2 ********/
     // Missing in this group: GlobalLpPool, LpPool, Pad, Split
 
@@ -307,7 +325,24 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Upsample_9_10>());
 
     /******** 10 -> 9 ********/
+    registerAdapter("AveragePool", 10, 9, RemoveAttribute(kceil_mode, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("Dropout", OpSetID(10), OpSetID(9)));
+    registerAdapter(std::make_unique<Slice_10_9>());
+    registerAdapter(std::make_unique<TopK_10_9>());
+    // MaxPool-10 added ceil_mode and dilations.
+    registerAdapter("MaxPool", 10, 9, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (node->hasAttribute(kceil_mode)) {
+        ONNX_ASSERTM(node->i(kceil_mode) == 0, "MaxPool in opset 9 has no ceil_mode; it must be 0")
+        node->removeAttribute(kceil_mode);
+      }
+      if (node->hasAttribute(kdilations)) {
+        for (int64_t dilation : node->is(kdilations)) {
+          ONNX_ASSERTM(dilation == 1, "MaxPool in opset 9 has no dilations; every dilation must be 1, got ", dilation)
+        }
+        node->removeAttribute(kdilations);
+      }
+      return node;
+    });
 
     /******** 10 -> 11 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(10), OpSetID(11)));
@@ -368,14 +403,56 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMax", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ArgMin", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Clip_11_10>());
+    // Compress-11 accepts a negative axis; Compress-9 does not.
+    registerAdapter("Compress", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (node->hasAttribute(kaxis)) {
+        const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+        if (axis < 0) {
+          ONNX_ASSERTM(
+              node->inputs()[0]->has_sizes(),
+              "Compress with a negative axis can be converted to opset 10 only when the input rank is known")
+          node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+        }
+      }
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("Concat", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Conv", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ConvTranspose", OpSetID(11), OpSetID(10)));
+    registerAdapter("DepthToSpace", 11, 10, RemoveAttribute(Symbol("mode"), std::string("DCR")));
     registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(11), OpSetID(10), equal_unallowed_types));
     registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Gather_11_10>());
+    registerAdapter(std::make_unique<Gemm_11_10>());
+    // Hardmax-11 accepts a negative axis; Hardmax-1 does not.
+    registerAdapter("Hardmax", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 1);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Hardmax with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
+    registerAdapter(std::make_unique<If_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("LogSoftmax", OpSetID(11), OpSetID(10)));
+    // Loop-11 allows a loop without loop-carried dependencies; Loop-1, which opset 10 uses, requires at least one.
+    registerAdapter("Loop", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      ONNX_ASSERTM(node->inputs().size() >= 3, "Loop in opset 10 requires at least one loop-carried dependency")
+      return node;
+    });
+    // LpPool-11 only clarified the documentation of auto_pad and strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("LpPool", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("MaxPool", OpSetID(11), OpSetID(10)));
+    // MaxUnpool-11 only documented the default of strides.
+    registerAdapter(std::make_unique<CompatibleAdapter>("MaxUnpool", OpSetID(11), OpSetID(10)));
+    // NonMaxSuppression-11 only clarified that boxes with IoU strictly greater than iou_threshold are suppressed.
+    registerAdapter(std::make_unique<CompatibleAdapter>("NonMaxSuppression", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<OneHot_11_10>());
+    registerAdapter(std::make_unique<Pad_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL1", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceL2", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceLogSum", OpSetID(11), OpSetID(10)));
@@ -386,7 +463,68 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceProd", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSum", OpSetID(11), OpSetID(10)));
     registerAdapter(std::make_unique<CompatibleAdapter>("ReduceSumSquare", OpSetID(11), OpSetID(10)));
+    registerAdapter(std::make_unique<Resize_11_10>());
+    registerAdapter(std::make_unique<Scan_11_10>());
+    registerAdapter(std::make_unique<Slice_11_10>());
     registerAdapter(std::make_unique<CompatibleAdapter>("Softmax", OpSetID(11), OpSetID(10)));
+    // Split-11 accepts a negative axis; Split-2 does not.
+    registerAdapter("Split", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      const int64_t axis = getValidatedAxis(node, node->inputs()[0], 0);
+      if (axis < 0) {
+        ONNX_ASSERTM(
+            node->inputs()[0]->has_sizes(),
+            "Split with a negative axis can be converted to opset 10 only when the input rank is known")
+        node->i_(kaxis, axis + static_cast<int64_t>(node->inputs()[0]->sizes().size()));
+      }
+      return node;
+    });
+    // Squeeze-11 accepts negative axes; Squeeze-1 does not.
+    registerAdapter("Squeeze", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      if (!node->hasAttribute(kaxes)) {
+        return node;
+      }
+      std::vector<int64_t> axes = node->is(kaxes);
+      const Value* data = node->inputs()[0];
+      for (int64_t& axis : axes) {
+        if (axis < 0) {
+          ONNX_ASSERTM(
+              data->has_sizes(),
+              "Squeeze with negative axes can be converted to opset 10 only when the input rank is known")
+          const auto rank = static_cast<int64_t>(data->sizes().size());
+          ONNX_ASSERTM(axis >= -rank, "Squeeze axis ", axis, " is out of range for an input of rank ", rank)
+          axis += rank;
+        }
+      }
+      // Squeeze-1 shape inference expects the axes in ascending order and
+      // without repeats; a negative and a non-negative axis may name the same
+      // dimension.
+      std::sort(axes.begin(), axes.end());
+      axes.erase(std::unique(axes.begin(), axes.end()), axes.end());
+      node->is_(kaxes, std::move(axes));
+      return node;
+    });
+    // TopK-11 added the largest and sorted attributes and integer data types.
+    registerAdapter("TopK", 11, 10, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
+      auto elem_type = node->inputs()[0]->elemType();
+      if (elem_type == TensorProto_DataType_UNDEFINED) {
+        // The values output shares the input type. The indices output is always int64.
+        elem_type = node->outputs()[0]->elemType();
+      }
+      ONNX_ASSERTM(
+          elem_type == TensorProto_DataType_UNDEFINED || elem_type == TensorProto_DataType_FLOAT16 ||
+              elem_type == TensorProto_DataType_FLOAT || elem_type == TensorProto_DataType_DOUBLE,
+          "TopK in opset 10 supports only float16, float and double data; got data type ",
+          elem_type)
+      for (const char* name : {"largest", "sorted"}) {
+        const Symbol attr(name);
+        if (node->hasAttribute(attr)) {
+          ONNX_ASSERTM(
+              node->i(attr) == 1, "TopK in opset 10 returns the largest values in sorted order; ", name, " must be 1")
+          node->removeAttribute(attr);
+        }
+      }
+      return node;
+    });
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(11), OpSetID(10)));
 
     /******** 11 -> 12 ********/
@@ -410,12 +548,15 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("ArgMin", 12, 11, RemoveAttribute(kselect_last_index, 0));
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(12), OpSetID(11)));
     registerAdapter(std::make_unique<TypeRestriction>("Clip", OpSetID(12), OpSetID(11), int_unallowed_types));
+    registerAdapter("GatherND", 12, 11, RemoveAttribute(Symbol("batch_dims"), 0));
     registerAdapter(std::make_unique<TypeRestriction>("Min", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("Max", OpSetID(12), OpSetID(11), int_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("MaxPool", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMax", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
+  }
 
+  void registerAdaptersFromOpset13() {
     /******** 12 -> 13 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Abs", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(12), OpSetID(13)));
@@ -588,6 +729,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Split_13_12>());
     registerAdapter(std::make_unique<Softmax_13_12>("Softmax"));
     registerAdapter(std::make_unique<Softmax_13_12>("LogSoftmax"));
+    registerAdapter(std::make_unique<QDQ_13_12>("QuantizeLinear"));
+    registerAdapter(std::make_unique<QDQ_13_12>("DequantizeLinear"));
 
     /******** 13 -> 14 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(13), OpSetID(14)));
@@ -692,51 +835,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<Scatter_18_17>("ScatterElements"));
     registerAdapter(std::make_unique<Scatter_18_17>("ScatterND"));
 
-    /******** 18 -> 19 ********/
-    registerAdapter(std::make_unique<CompatibleAdapter>("Equal", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Cast", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("CastLike", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("DequantizeLinear", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Identity", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("If", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Loop", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Pad", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("QuantizeLinear", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Reshape", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Resize", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Scan", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(18), OpSetID(19)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Size", OpSetID(18), OpSetID(19)));
-
-    /******** 19 -> 18 ********/
-    const std::vector<TensorProto_DataType> float8_unallowed_types = {
-        TensorProto_DataType_FLOAT8E4M3FN,
-        TensorProto_DataType_FLOAT8E4M3FNUZ,
-        TensorProto_DataType_FLOAT8E5M2,
-        TensorProto_DataType_FLOAT8E5M2FNUZ};
-    const std::vector<TensorProto_DataType> string_unallowed_types = {TensorProto_DataType_STRING};
-    // Opset 19 introduced float8 support across a number of ops. When downgrading
-    // to 18 we must reject models that actually use those new element types.
-    registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(19), OpSetID(18)));
-    registerAdapter(std::make_unique<TypeRestriction>("Constant", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Cast", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("CastLike", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(
-        std::make_unique<TypeRestriction>("DequantizeLinear", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(
-        std::make_unique<TypeRestriction>("QuantizeLinear", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(19), OpSetID(18), string_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Identity", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("If", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Loop", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Reshape", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<CompatibleAdapter>("Resize", OpSetID(19), OpSetID(18)));
-    registerAdapter(std::make_unique<TypeRestriction>("Scan", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Shape", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<TypeRestriction>("Size", OpSetID(19), OpSetID(18), float8_unallowed_types));
-    registerAdapter(std::make_unique<Pad_19_18>());
+    /******** 18 <-> 19 ********/
+    registerOpset19Adapters();
 
     /******** 19 -> 20 ********/
     registerAdapter(std::make_unique<AxisAttributeToInput>("DFT", OpSetID(19), OpSetID(20), 2, 1));
@@ -799,7 +899,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(20), OpSetID(21)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(20), OpSetID(21)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(20), OpSetID(21)));
-    registerAdapter(std::make_unique<CompatibleAdapter>("GroupNormalization", OpSetID(20), OpSetID(21)));
 
     /******** 21 -> 20 ********/
     const std::vector<TensorProto_DataType> q_dqmm_20_unallowed_types = {
@@ -1234,10 +1333,49 @@ class DefaultVersionConverter : public BaseVersionConverter {
           "Keep opset 29 or decompose the mean into scatter sums and counts.")
       return node;
     });
+
+    /******** 29 -> 30 ********/
+    registerAdapter(std::make_unique<CompatibleAdapter>("BitCast", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("CastLike", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Constant", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("ConstantOfShape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Flatten", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Identity", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("If", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Loop", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Pad", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Reshape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Scan", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Size", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Squeeze", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Transpose", OpSetID(29), OpSetID(30)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Unsqueeze", OpSetID(29), OpSetID(30)));
+
+    /******** 30 -> 29 ********/
+    // These ops gained FLOAT6E2M3/FLOAT6E3M2 in opset 30; opset 29 does not accept them.
+    const std::vector<TensorProto_DataType> fp6_types = {
+        TensorProto_DataType_FLOAT6E2M3, TensorProto_DataType_FLOAT6E3M2};
+    registerAdapter(std::make_unique<TypeRestriction>("BitCast", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("CastLike", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Constant", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("ConstantOfShape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Flatten", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Identity", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("If", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Loop", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Pad", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Reshape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Scan", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Shape", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Size", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Squeeze", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Transpose", OpSetID(30), OpSetID(29), fp6_types));
+    registerAdapter(std::make_unique<TypeRestriction>("Unsqueeze", OpSetID(30), OpSetID(29), fp6_types));
+
     registerLinearAttentionAdapters();
   }
 
- private:
   void registerLinearAttentionAdapters() {
     registerAdapter("LinearAttention", 28, 29, [](const std::shared_ptr<Graph>& /*unused*/, Node* node) {
       const auto& inputs = node->inputs();
@@ -1284,6 +1422,101 @@ class DefaultVersionConverter : public BaseVersionConverter {
       }
       return node;
     });
+  }
+
+  void registerOpset19Adapters() {
+    /******** 18 -> 19 ********/
+    for (const char* op :
+         {"Equal",
+          "AveragePool",
+          "Cast",
+          "CastLike",
+          "Constant",
+          "DequantizeLinear",
+          "Identity",
+          "If",
+          "Loop",
+          "Pad",
+          "Reshape",
+          "Resize",
+          "Scan",
+          "Shape",
+          "Size"}) {
+      registerAdapter(std::make_unique<CompatibleAdapter>(op, OpSetID(18), OpSetID(19)));
+    }
+    registerAdapter("QuantizeLinear", 18, 19, [](const std::shared_ptr<Graph>&, Node* node) {
+      ONNX_ASSERTM(node->inputs().size() >= 2, "QuantizeLinear node must have at least 2 inputs")
+      const auto x_type = node->inputs()[0]->elemType();
+      const auto scale_type = node->inputs()[1]->elemType();
+      ONNX_ASSERTM(
+          x_type == TensorProto_DataType_UNDEFINED || scale_type == TensorProto_DataType_UNDEFINED ||
+              x_type == scale_type,
+          "QuantizeLinear in opset 19 requires 'x' and 'y_scale' to have the same data type.")
+      return node;
+    });
+
+    /******** 19 -> 18 ********/
+    const std::vector<TensorProto_DataType> float8_unallowed_types = {
+        TensorProto_DataType_FLOAT8E4M3FN,
+        TensorProto_DataType_FLOAT8E4M3FNUZ,
+        TensorProto_DataType_FLOAT8E5M2,
+        TensorProto_DataType_FLOAT8E5M2FNUZ};
+    const std::vector<TensorProto_DataType> q_dq_19_unallowed_types = {
+        TensorProto_DataType_FLOAT16,
+        TensorProto_DataType_BFLOAT16,
+        TensorProto_DataType_FLOAT8E4M3FN,
+        TensorProto_DataType_FLOAT8E4M3FNUZ,
+        TensorProto_DataType_FLOAT8E5M2,
+        TensorProto_DataType_FLOAT8E5M2FNUZ};
+    const std::vector<TensorProto_DataType> string_unallowed_types = {TensorProto_DataType_STRING};
+    const auto strip_saturate = RemoveAttribute(Symbol("saturate"));
+
+    // Opset 19 introduced float8 support (and float16/bfloat16 for Q/DQ) along
+    // with the float8-only 'saturate' attribute. When downgrading to 18, reject
+    // unsupported element types and strip 'saturate' since it has no effect on
+    // non-float8 types.
+    registerAdapter(std::make_unique<CompatibleAdapter>("AveragePool", OpSetID(19), OpSetID(18)));
+    registerAdapter(std::make_unique<CompatibleAdapter>("Resize", OpSetID(19), OpSetID(18)));
+    registerAdapter(std::make_unique<TypeRestriction>("Equal", OpSetID(19), OpSetID(18), string_unallowed_types));
+    registerAdapter(
+        std::make_unique<TypeRestriction>("DequantizeLinear", OpSetID(19), OpSetID(18), q_dq_19_unallowed_types));
+    for (const char* op : {"Constant", "Identity", "If", "Loop", "Reshape", "Scan", "Shape", "Size"}) {
+      registerAdapter(std::make_unique<TypeRestriction>(op, OpSetID(19), OpSetID(18), float8_unallowed_types));
+    }
+    registerAdapter(
+        "Cast", 19, 18, [float8_unallowed_types, strip_saturate](const std::shared_ptr<Graph>& graph, Node* node) {
+          TypeRestriction("Cast", OpSetID(19), OpSetID(18), float8_unallowed_types).adapt(graph, node);
+          if (node->hasAttribute(kto)) {
+            const auto to = static_cast<TensorProto_DataType>(node->i(kto));
+            ONNX_ASSERTM(
+                std::find(float8_unallowed_types.begin(), float8_unallowed_types.end(), to) ==
+                    float8_unallowed_types.end(),
+                "Attribute to of operator 'Cast' uses DataType (",
+                to,
+                "), which is unallowed for Opset Version 18.")
+          }
+          return strip_saturate(graph, node);
+        });
+    registerAdapter(
+        "CastLike", 19, 18, [float8_unallowed_types, strip_saturate](const std::shared_ptr<Graph>& graph, Node* node) {
+          TypeRestriction("CastLike", OpSetID(19), OpSetID(18), float8_unallowed_types).adapt(graph, node);
+          return strip_saturate(graph, node);
+        });
+    registerAdapter(
+        "QuantizeLinear",
+        19,
+        18,
+        [q_dq_19_unallowed_types, strip_saturate](const std::shared_ptr<Graph>& graph, Node* node) {
+          TypeRestriction("QuantizeLinear", OpSetID(19), OpSetID(18), q_dq_19_unallowed_types).adapt(graph, node);
+          if (node->inputs().size() >= 2) {
+            const auto scale_type = node->inputs()[1]->elemType();
+            ONNX_ASSERTM(
+                scale_type == TensorProto_DataType_UNDEFINED || scale_type == TensorProto_DataType_FLOAT,
+                "QuantizeLinear in opset 18 requires 'y_scale' to have data type FLOAT.")
+          }
+          return strip_saturate(graph, node);
+        });
+    registerAdapter(std::make_unique<Pad_19_18>());
   }
 
  public:

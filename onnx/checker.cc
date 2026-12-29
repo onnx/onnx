@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/file_utils.h"
@@ -108,6 +109,9 @@ static int min_ir_version_for_data_type(int32_t data_type) {
 }
 
 static void check_data_type_ir_version(int32_t data_type, std::string_view name, const CheckerContext& ctx) {
+  if (data_type != TensorProto::UNDEFINED && !TensorProto::DataType_IsValid(data_type)) {
+    fail_check("Data type ", data_type, " used by '", name, "' is not a valid TensorProto::DataType.");
+  }
   const int min_ir_version = min_ir_version_for_data_type(data_type);
   // A non-positive IR version means the context does not carry one (e.g. a
   // default-constructed CheckerContext), so there is nothing to check against.
@@ -161,6 +165,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kTensorType: {
       const auto& type = value_info.type().tensor_type();
       enforce_has_field(type, elem_type);
+      if (type.elem_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'elem_type' of 'tensor_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, shape);
     } break;
     case TypeProto::kOptionalType: {
@@ -174,6 +181,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kMapType: {
       const auto& type = value_info.type().map_type();
       enforce_has_field(type, key_type);
+      if (type.key_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'key_type' of 'map_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, value_type);
     } break;
     case TypeProto::kOpaqueType: {
@@ -183,6 +193,9 @@ void check_value_info(const ValueInfoProto& value_info, const CheckerContext& ct
     case TypeProto::kSparseTensorType: {
       const auto& type = value_info.type().sparse_tensor_type();
       enforce_has_field(type, elem_type);
+      if (type.elem_type() == TensorProto::UNDEFINED) {
+        fail_check("Field 'elem_type' of 'sparse_tensor_type' must not be UNDEFINED.");
+      }
       enforce_has_field(type, shape);
     } break;
 
@@ -415,7 +428,7 @@ static void check_external_data_size(
     available = requested;
   }
   const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-  if (expected_bytes > 0 && available < static_cast<std::uintmax_t>(expected_bytes)) {
+  if (expected_bytes > 0 && std::cmp_less(available, expected_bytes)) {
     if (file_size.has_value() || length.has_value()) {
       fail_check_with_code(
           error_code::kExternalDataOutOfRange,
@@ -605,7 +618,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored in raw_data field");
     }
     const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-    if (expected_bytes > 0 && static_cast<int64_t>(tensor.raw_data().size()) < expected_bytes) {
+    if (expected_bytes > 0 && std::cmp_less(tensor.raw_data().size(), expected_bytes)) {
       fail_check(
           "TensorProto (tensor name: ",
           tensor.name(),
@@ -739,8 +752,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::FLOAT4E2M1:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 8 4-bit elements.
-          const int64_t expected_int32s = (nelem / 8) + (nelem % 8 != 0);
+          // Each int32_data entry stores one byte = two 4-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 2) + (nelem % 2 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -757,8 +770,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::INT2:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 16 2-bit elements.
-          const int64_t expected_int32s = (nelem / 16) + (nelem % 16 != 0);
+          // Each int32_data entry stores one byte = four 2-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 4) + (nelem % 4 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -1031,13 +1044,13 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
     switch (indices.dims().size()) {
       case 1:
         // Indices in linearized format
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") has ", indices.dims(0), " values, but NNZ is ", nnz);
         }
         break;
       case 2:
         // Check COO-style index. E.g., an index for a 3D tensor is a 3-tuple.
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") first dimension size does not equal NNZ.");
         }
         if (indices.dims(1) != dense_rank) {
@@ -1068,7 +1081,7 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
           break;
         }
       }
-      if (static_cast<uint64_t>(nnz) > static_cast<uint64_t>(dense_size)) {
+      if (std::cmp_greater(nnz, dense_size)) {
         fail_check(
             "Sparse tensor (",
             values.name(),
@@ -1663,9 +1676,9 @@ void DetectCycleDFS(
     }
     auto it = call_graph.find(func);
     if (it != call_graph.end()) {
-      stack.push_back({func, it->second.begin(), it->second.end()});
+      stack.push_back({.func = func, .cur = it->second.begin(), .end = it->second.end()});
     } else {
-      stack.push_back({func, {}, {}});
+      stack.push_back({.func = func, .cur = {}, .end = {}});
     }
   };
 
@@ -1855,7 +1868,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
     check_function_default_has_value(function, attr);
-    if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
+    if (!attributes.emplace(attr.name(), FunctionAttribute{.default_value = &attr}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }
   }
@@ -1926,7 +1939,279 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
   print_warning_if_has_experimental(used_experimental_ops);
 }
 
+static bool is_valid_utf8(std::string_view s) {
+  size_t i = 0;
+  const size_t n = s.size();
+  while (i < n) {
+    const unsigned int c = static_cast<unsigned char>(s[i]);
+    if (c <= 0x7FU) {
+      ++i;
+    } else if (c >= 0xC2U && c <= 0xDFU) {
+      if (i + 1 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      if ((c1 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 2;
+    } else if (c >= 0xE0U && c <= 0xEFU) {
+      if (i + 2 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned int c2 = static_cast<unsigned char>(s[i + 2]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      if (c == 0xE0U && c1 < 0xA0U) {
+        return false; // Overlong 3-byte sequence
+      }
+      if (c == 0xEDU && c1 >= 0xA0U) {
+        return false; // UTF-16 surrogate half (U+D800..U+DFFF)
+      }
+      i += 3;
+    } else if (c >= 0xF0U && c <= 0xF4U) {
+      if (i + 3 >= n) {
+        return false;
+      }
+      const unsigned int c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned int c2 = static_cast<unsigned char>(s[i + 2]);
+      const unsigned int c3 = static_cast<unsigned char>(s[i + 3]);
+      if ((c1 & 0xC0U) != 0x80U || (c2 & 0xC0U) != 0x80U || (c3 & 0xC0U) != 0x80U) {
+        return false;
+      }
+      if (c == 0xF0U && c1 < 0x90U) {
+        return false; // Overlong 4-byte sequence
+      }
+      if (c == 0xF4U && c1 > 0x8FU) {
+        return false; // Beyond U+10FFFF
+      }
+      i += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void enforce_valid_utf8(std::string_view value, std::string_view field_path) {
+  if (!is_valid_utf8(value)) {
+    fail_check("Field '", field_path, "' contains invalid UTF-8.");
+  }
+}
+
+static void enforce_valid_utf8(std::string_view value, std::string_view prefix, std::string_view suffix) {
+  if (!is_valid_utf8(value)) {
+    fail_check("Field '", prefix, suffix, "' contains invalid UTF-8.");
+  }
+}
+
+static void check_utf8_string_entries(
+    const google::protobuf::RepeatedPtrField<StringStringEntryProto>& entries,
+    std::string_view prefix) {
+  for (const auto& entry : entries) {
+    enforce_valid_utf8(entry.key(), prefix, ".key");
+    enforce_valid_utf8(entry.value(), prefix, ".value");
+  }
+}
+
+static void check_utf8_tensor(const TensorProto& tensor, std::string_view prefix) {
+  enforce_valid_utf8(tensor.name(), prefix, ".name");
+  enforce_valid_utf8(tensor.doc_string(), prefix, ".doc_string");
+  check_utf8_string_entries(tensor.external_data(), prefix);
+  check_utf8_string_entries(tensor.metadata_props(), prefix);
+}
+
+static void check_utf8_type(const TypeProto& type, std::string_view prefix) {
+  enforce_valid_utf8(type.denotation(), prefix, ".denotation");
+  switch (type.value_case()) {
+    case TypeProto::kTensorType:
+      for (const auto& dim : type.tensor_type().shape().dim()) {
+        enforce_valid_utf8(dim.dim_param(), prefix, ".tensor_type.shape.dim.dim_param");
+        enforce_valid_utf8(dim.denotation(), prefix, ".tensor_type.shape.dim.denotation");
+      }
+      break;
+    case TypeProto::kSparseTensorType:
+      for (const auto& dim : type.sparse_tensor_type().shape().dim()) {
+        enforce_valid_utf8(dim.dim_param(), prefix, ".sparse_tensor_type.shape.dim.dim_param");
+        enforce_valid_utf8(dim.denotation(), prefix, ".sparse_tensor_type.shape.dim.denotation");
+      }
+      break;
+    case TypeProto::kSequenceType:
+      check_utf8_type(type.sequence_type().elem_type(), prefix);
+      break;
+    case TypeProto::kOptionalType:
+      check_utf8_type(type.optional_type().elem_type(), prefix);
+      break;
+    case TypeProto::kMapType:
+      check_utf8_type(type.map_type().value_type(), prefix);
+      break;
+    case TypeProto::kOpaqueType:
+      enforce_valid_utf8(type.opaque_type().domain(), prefix, ".opaque_type.domain");
+      enforce_valid_utf8(type.opaque_type().name(), prefix, ".opaque_type.name");
+      break;
+    default:
+      break;
+  }
+}
+
+static void check_utf8_value_info(const ValueInfoProto& vi, std::string_view prefix) {
+  enforce_valid_utf8(vi.name(), prefix, ".name");
+  enforce_valid_utf8(vi.doc_string(), prefix, ".doc_string");
+  if (vi.has_type()) {
+    check_utf8_type(vi.type(), prefix);
+  }
+  check_utf8_string_entries(vi.metadata_props(), prefix);
+}
+
+static void check_utf8_graph(const GraphProto& graph, std::string_view prefix);
+
+static void check_utf8_attribute(const AttributeProto& attr, std::string_view prefix) {
+  enforce_valid_utf8(attr.name(), prefix, ".name");
+  enforce_valid_utf8(attr.ref_attr_name(), prefix, ".ref_attr_name");
+  enforce_valid_utf8(attr.doc_string(), prefix, ".doc_string");
+  if (attr.has_t()) {
+    check_utf8_tensor(attr.t(), prefix);
+  }
+  for (const auto& t : attr.tensors()) {
+    check_utf8_tensor(t, prefix);
+  }
+  if (attr.has_sparse_tensor()) {
+    check_utf8_tensor(attr.sparse_tensor().values(), prefix);
+    check_utf8_tensor(attr.sparse_tensor().indices(), prefix);
+  }
+  for (const auto& st : attr.sparse_tensors()) {
+    check_utf8_tensor(st.values(), prefix);
+    check_utf8_tensor(st.indices(), prefix);
+  }
+  if (attr.has_g()) {
+    check_utf8_graph(attr.g(), prefix);
+  }
+  for (const auto& g : attr.graphs()) {
+    check_utf8_graph(g, prefix);
+  }
+  if (attr.has_tp()) {
+    check_utf8_type(attr.tp(), prefix);
+  }
+  for (const auto& tp : attr.type_protos()) {
+    check_utf8_type(tp, prefix);
+  }
+}
+
+static void check_utf8_node(const NodeProto& node, std::string_view prefix) {
+  for (const auto& in : node.input()) {
+    enforce_valid_utf8(in, prefix, ".node.input");
+  }
+  for (const auto& out : node.output()) {
+    enforce_valid_utf8(out, prefix, ".node.output");
+  }
+  enforce_valid_utf8(node.name(), prefix, ".node.name");
+  enforce_valid_utf8(node.op_type(), prefix, ".node.op_type");
+  enforce_valid_utf8(node.domain(), prefix, ".node.domain");
+  enforce_valid_utf8(node.overload(), prefix, ".node.overload");
+  enforce_valid_utf8(node.doc_string(), prefix, ".node.doc_string");
+  for (const auto& attr : node.attribute()) {
+    check_utf8_attribute(attr, prefix);
+  }
+  check_utf8_string_entries(node.metadata_props(), prefix);
+  for (const auto& cfg : node.device_configurations()) {
+    enforce_valid_utf8(cfg.configuration_id(), prefix, ".node.device_configurations.configuration_id");
+    for (const auto& spec : cfg.sharding_spec()) {
+      enforce_valid_utf8(spec.tensor_name(), prefix, ".node.device_configurations.sharding_spec.tensor_name");
+    }
+  }
+}
+
+static void check_utf8_graph(const GraphProto& graph, std::string_view prefix) {
+  enforce_valid_utf8(graph.name(), prefix, ".name");
+  enforce_valid_utf8(graph.doc_string(), prefix, ".doc_string");
+  for (const auto& node : graph.node()) {
+    check_utf8_node(node, prefix);
+  }
+  for (const auto& init : graph.initializer()) {
+    check_utf8_tensor(init, prefix);
+  }
+  for (const auto& sinit : graph.sparse_initializer()) {
+    check_utf8_tensor(sinit.values(), prefix);
+    check_utf8_tensor(sinit.indices(), prefix);
+  }
+  for (const auto& in : graph.input()) {
+    check_utf8_value_info(in, prefix);
+  }
+  for (const auto& out : graph.output()) {
+    check_utf8_value_info(out, prefix);
+  }
+  for (const auto& vi : graph.value_info()) {
+    check_utf8_value_info(vi, prefix);
+  }
+  for (const auto& ann : graph.quantization_annotation()) {
+    enforce_valid_utf8(ann.tensor_name(), prefix, ".quantization_annotation.tensor_name");
+    check_utf8_string_entries(ann.quant_parameter_tensor_names(), prefix);
+  }
+  check_utf8_string_entries(graph.metadata_props(), prefix);
+}
+
+static void check_utf8_strings(const ModelProto& model) {
+  enforce_valid_utf8(model.producer_name(), "model.producer_name");
+  enforce_valid_utf8(model.producer_version(), "model.producer_version");
+  enforce_valid_utf8(model.domain(), "model.domain");
+  enforce_valid_utf8(model.doc_string(), "model.doc_string");
+  for (const auto& opset : model.opset_import()) {
+    enforce_valid_utf8(opset.domain(), "model.opset_import.domain");
+  }
+  check_utf8_string_entries(model.metadata_props(), "model.metadata_props");
+  if (model.has_graph()) {
+    check_utf8_graph(model.graph(), "model.graph");
+  }
+  for (const auto& fn : model.functions()) {
+    enforce_valid_utf8(fn.name(), "model.functions.name");
+    enforce_valid_utf8(fn.domain(), "model.functions.domain");
+    enforce_valid_utf8(fn.overload(), "model.functions.overload");
+    enforce_valid_utf8(fn.doc_string(), "model.functions.doc_string");
+    for (const auto& in : fn.input()) {
+      enforce_valid_utf8(in, "model.functions.input");
+    }
+    for (const auto& out : fn.output()) {
+      enforce_valid_utf8(out, "model.functions.output");
+    }
+    for (const auto& attr : fn.attribute()) {
+      enforce_valid_utf8(attr, "model.functions.attribute");
+    }
+    for (const auto& attr : fn.attribute_proto()) {
+      check_utf8_attribute(attr, "model.functions.attribute_proto");
+    }
+    for (const auto& node : fn.node()) {
+      check_utf8_node(node, "model.functions");
+    }
+    for (const auto& opset : fn.opset_import()) {
+      enforce_valid_utf8(opset.domain(), "model.functions.opset_import.domain");
+    }
+    for (const auto& vi : fn.value_info()) {
+      check_utf8_value_info(vi, "model.functions.value_info");
+    }
+    check_utf8_string_entries(fn.metadata_props(), "model.functions.metadata_props");
+  }
+  for (const auto& ti : model.training_info()) {
+    if (ti.has_initialization()) {
+      check_utf8_graph(ti.initialization(), "model.training_info.initialization");
+    }
+    if (ti.has_algorithm()) {
+      check_utf8_graph(ti.algorithm(), "model.training_info.algorithm");
+    }
+    check_utf8_string_entries(ti.initialization_binding(), "model.training_info.initialization_binding");
+    check_utf8_string_entries(ti.update_binding(), "model.training_info.update_binding");
+  }
+  for (const auto& cfg : model.configuration()) {
+    enforce_valid_utf8(cfg.name(), "model.configuration.name");
+    for (const auto& dev : cfg.device()) {
+      enforce_valid_utf8(dev, "model.configuration.device");
+    }
+  }
+}
+
 static void check_model(const ModelProto& model, CheckerContext& ctx) {
+  check_utf8_strings(model);
   if (!model.ir_version()) {
     fail_check_with_code(error_code::kIrVersionMissing, "The model does not have an ir_version set properly.");
   }
@@ -2085,7 +2370,7 @@ static std::filesystem::path verify_path_containment(
   if (!base_str.empty() && base_str.back() != std::filesystem::path::preferred_separator) {
     base_str += std::filesystem::path::preferred_separator;
   }
-  if (canonical_data.native().find(base_str) != 0 && canonical_data != canonical_base) { // NOSONAR
+  if (!canonical_data.native().starts_with(base_str) && canonical_data != canonical_base) { // NOSONAR
     fail_check_with_code(
         error_code::kExternalDataLocationInvalid,
         "Tensor ",
@@ -2364,7 +2649,7 @@ static const std::unordered_set<std::string> experimental_ops = {
     "ScaledTanh"};
 
 bool check_is_experimental_op(const NodeProto& node) {
-  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") && experimental_ops.count(node.op_type());
+  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") && experimental_ops.contains(node.op_type());
 }
 
 #undef enforce_has_field
