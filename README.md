@@ -19,8 +19,56 @@ SPDX-License-Identifier: Apache-2.0
 to choose the right tools as their project evolves. ONNX provides an open source format for AI models, both deep learning and traditional ML. It defines an extensible computation graph model, as well as definitions of built-in operators and standard
 data types. Currently we focus on the capabilities needed for inferencing (scoring).
 
-ONNX is [widely supported](http://onnx.ai/supported-tools) and can be found in many frameworks, tools, and hardware. Enabling interoperability between different frameworks and streamlining the path from research to production helps increase the speed of innovation in the AI community. We invite the community to join us and further evolve ONNX.
+ONNX is [widely supported](https://onnx.ai/supported-tools) and can be found in many frameworks, tools, and hardware. Enabling interoperability between different frameworks and streamlining the path from research to production helps increase the speed of innovation in the AI community. We invite the community to join us and further evolve ONNX.
 
+# Join the community
+
+ONNX is built in the open by people from many companies, universities, and independent projects. Everyone is welcome: you do not need to be an expert or work for a member company to take part. Most work happens in Special Interest Groups (SIGs) and Working Groups (WGs). Their meetings are open to all, and listening in is a good way to start.
+
+## Special Interest Groups
+
+SIGs are long-lived groups that own a part of the project. Pick the one closest to your interests:
+
+| SIG | Focus |
+| --- | --- |
+| [Architecture & Infra](https://github.com/onnx/sigs/tree/main/infra) | Core ONNX format, build and CI systems, releases, and tools to test against the standard |
+| [Operators](https://github.com/onnx/sigs/tree/main/operators) | Operator definitions and documentation in the ONNX and ONNX-ML domains, and versioning |
+| [Converters](https://github.com/onnx/sigs/tree/main/converters) | Converters between ONNX and other frameworks |
+| [Compilers](https://github.com/onnx/sigs/tree/main/compilers) | Compiler technology for optimizing and lowering ONNX models |
+| [Optimizations](https://github.com/onnx/sigs/tree/main/optimizations) | Model optimization, such as quantization, pruning, and distillation |
+| [Models and Tutorials](https://github.com/onnx/sigs/tree/main/models-tutorials) | ONNX models and tutorials that help users get started |
+
+See [how to join a SIG](https://github.com/onnx/onnx/blob/main/community/sigs.md).
+
+## Working Groups
+
+Working Groups are temporary groups that tackle a topic across SIG boundaries and disband when their goal is met. See the [active working groups](https://github.com/onnx/working-groups#active-working-groups), [how to join one](https://github.com/onnx/onnx/blob/main/community/working-groups.md#joining-a-working-group), and [how to propose a new one](https://github.com/onnx/onnx/blob/main/community/working-groups.md#proposing-a-new-working-group).
+
+## Community meetings
+
+The schedules of the regular meetings of the Steering Committee, the working groups and the SIGs can be found on the [ONNX calendar](https://onnx.ai/calendar). Steering Committee meetings are open to everyone in the community, too.
+
+Community Meetups are held at least once a year. Agendas, slides, and recordings of previous meetups are in the [community-meetups repository](https://github.com/onnx/community-meetups).
+
+Support community participation by contributing to the [ONNX Community Travel Fund](https://crowdfunding.linuxfoundation.org/initiatives/onnx-community-travel-fund).
+
+## Discuss
+
+We encourage you to open [Issues](https://github.com/onnx/onnx/issues), start a [GitHub Discussion](https://github.com/onnx/onnx/discussions), or use [Slack](https://lfaifoundation.slack.com/) for more real-time discussion. If you have not joined Slack yet, use this [invite link](https://join.slack.com/t/lfaifoundation/shared_invite/zt-3wx5vohc3-MeSYi3_dscb~u~cqs7zlPg). Each SIG and WG has its own channel.
+
+## Contribute
+
+We encourage you to contribute feedback, ideas, documentation, and code. To get started:
+
+1. Read the [contribution guide](https://github.com/onnx/onnx/blob/main/CONTRIBUTING.md). It covers the development setup, testing, coding style, and the DCO sign-off that every commit needs.
+2. Look for an [issue labeled "good first issue"](https://github.com/onnx/onnx/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22), or ask in the Slack channel of the SIG you are interested in.
+3. If you think an operator should be added to the ONNX specification, read [this document](https://github.com/onnx/onnx/blob/main/docs/AddNewOp.md) first.
+
+## Governance and roadmap
+
+ONNX is a community project. Read about the [ONNX open governance model](https://github.com/onnx/onnx/blob/main/community/readme.md), including community roles and how the Steering Committee, SIGs, and WGs work.
+
+A roadmap process takes place every year. More details can be found in [ROADMAP.md](https://github.com/onnx/onnx/blob/main/ROADMAP.md).
 
 # Use ONNX
 
@@ -33,7 +81,7 @@ ONNX is [widely supported](http://onnx.ai/supported-tools) and can be found in m
 * [Overview](https://github.com/onnx/onnx/blob/main/docs/Overview.md)
 * [ONNX intermediate representation spec](https://github.com/onnx/onnx/blob/main/docs/IR.md)
 * [Versioning principles of the spec](https://github.com/onnx/onnx/blob/main/docs/Versioning.md)
-* [Operators documentation](https://github.com/onnx/onnx/blob/main/docs/Operators.md)
+* [Operators documentation](https://github.com/onnx/onnx/blob/main/docs/Operators.md) (main branch)
 * [Operators documentation](https://onnx.ai/onnx/operators/index.html) (latest release)
 * [Python API Overview](https://github.com/onnx/onnx/blob/main/docs/PythonAPIOverview.md)
 
@@ -42,42 +90,6 @@ ONNX is [widely supported](http://onnx.ai/supported-tools) and can be found in m
 * [Shape and Type Inference](https://github.com/onnx/onnx/blob/main/docs/ShapeInference.md)
 * [Graph Optimization](https://github.com/onnx/optimizer)
 * [Opset Version Conversion](https://github.com/onnx/onnx/blob/main/docs/docsgen/source/api/version_converter.md)
-
-# Contribute
-
-ONNX is a community project and the open governance model is described [here](https://github.com/onnx/onnx/blob/main/community/readme.md). We encourage you to join the effort and contribute feedback, ideas, and code. You can participate in the [Special Interest Groups](https://github.com/onnx/onnx/blob/main/community/sigs.md) and [Working Groups](https://github.com/onnx/onnx/blob/main/community/working-groups.md) to shape the future of ONNX.
-
-Check out our [contribution guide](https://github.com/onnx/onnx/blob/main/CONTRIBUTING.md) to get started.
-
-Support community participation by contributing to the [ONNX Community Travel Fund](https://crowdfunding.linuxfoundation.org/initiatives/onnx-community-travel-fund).
-
-If you think some operator should be added to ONNX specification, please read
-[this document](https://github.com/onnx/onnx/blob/main/docs/AddNewOp.md).
-
-# Community meetings
-
-The schedules of the regular meetings of the Steering Committee, the working groups and the SIGs can be found [here](https://onnx.ai/calendar)
-
-Community Meetups are held at least once a year. Content from previous community meetups are at:
-
-* 2020.04.09 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14091402/LF+AI+Day+-ONNX+Community+Virtual+Meetup+-+Silicon+Valley+-+2020+April+9>
-* 2020.10.14 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14092138/LF+AI+Day+-+ONNX+Community+Workshop+-+2020+October+14>
-* 2021.03.24 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14092424/Instructions+for+Event+Hosts+-+LF+AI+Data+Day+-+ONNX+Virtual+Community+Meetup+-+March+2021>
-* 2021.10.21 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14093194/LF+AI+Data+Day+ONNX+Community+Virtual+Meetup+-+October+2021>
-* 2022.06.24 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14093969/ONNX+Community+Day+-+2022+June+24>
-* 2023.06.28 <https://lf-aidata.atlassian.net/wiki/spaces/DL/pages/14094507/ONNX+Community+Day+2023+-+June+28>
-
-# Discuss
-
-We encourage you to open [Issues](https://github.com/onnx/onnx/issues), or use [Slack](https://lfaifoundation.slack.com/) (If you have not joined yet, please use this [link](https://join.slack.com/t/lfaifoundation/shared_invite/zt-3wx5vohc3-MeSYi3_dscb~u~cqs7zlPg) to join the group) for more real-time discussion.
-
-# Follow Us
-
-Stay up to date with the latest ONNX news. [[Facebook](https://www.facebook.com/onnxai/)] [[Twitter/X](https://twitter.com/onnxai)]
-
-# Roadmap
-
-A roadmap process takes place every year. More details can be found in [ROADMAP.md](ROADMAP.md).
 
 # Installation
 
@@ -89,57 +101,26 @@ pip install onnx # or pip install onnx[reference] for optional reference impleme
 
 [ONNX weekly packages](https://pypi.org/project/onnx-weekly/) are published in PyPI to enable experimentation and early testing.
 
-Detailed install instructions, including Common Build Options and Common Errors can be found [here](https://github.com/onnx/onnx/blob/main/INSTALL.md)
+The wheels are [abi3 compatible](https://github.com/onnx/onnx/blob/main/INSTALL.md#python-abi3-compatibility) for Python 3.12 and later. Detailed install instructions, including vcpkg and conda packages, building from source, Common Build Options and Common Errors can be found in [INSTALL.md](https://github.com/onnx/onnx/blob/main/INSTALL.md).
 
-# Python ABI3 Compatibility
+# Development and testing
 
-This package provides [abi3](https://docs.python.org/3/c-api/stable.html)-compatible wheels, allowing a single binary wheel to work across multiple Python versions (from 3.12 onwards).
+Instructions for building ONNX from source, running the Python and C++ tests, and following the coding style are in the [contribution guide](https://github.com/onnx/onnx/blob/main/CONTRIBUTING.md#development).
 
+# Security, SBOM and reproducible builds
 
-# Testing
+* [Security policy and how to report a vulnerability](https://github.com/onnx/onnx/blob/main/SECURITY.md)
+* [Software Bill of Materials (SBOM) and VEX](https://github.com/onnx/onnx/blob/main/SECURITY.md#software-bill-of-materials-sbom)
+* [Verifying releases with Sigstore attestations](https://github.com/onnx/onnx/blob/main/docs/ReleaseVerification.md)
+* [Reproducible build support](https://github.com/onnx/onnx/blob/main/docs/ReleaseVerification.md#reproducible-builds)
 
-ONNX uses [pytest](https://docs.pytest.org) as test driver. In order to run tests, you will first need to install `pytest`:
+# Follow Us
 
-```sh
-pip install pytest
-```
-
-After installing pytest, use the following command to run tests.
-
-```sh
-pytest
-```
-
-# Development
-
-Check out the [contributor guide](https://github.com/onnx/onnx/blob/main/CONTRIBUTING.md) for instructions.
-
-# Reproducible Build Support
-
-ONNX build and release workflows set
-[`SOURCE_DATE_EPOCH`](https://reproducible-builds.org/docs/source-date-epoch/)
-to the source commit timestamp. This removes timestamp-dependent variation from
-supported build steps and makes independent build comparison easier.
-
-`SOURCE_DATE_EPOCH` alone does not guarantee byte-for-byte identical artifacts
-across different environments. A reproducibility check must also use the same
-source revision, dependency versions, toolchain, target platform, and build
-configuration, and then compare the resulting artifacts.
-
-### Why this matters
-
-A fixed build timestamp removes one known source of nondeterminism. When
-independent builds use the same controlled inputs, their artifacts can be
-compared byte for byte, with cryptographic digests providing a practical
-shortcut. A byte-for-byte match demonstrates identical outputs, while a
-mismatch identifies a difference that needs investigation. This comparison
-complements release provenance attestations; it does not replace them.
-
-Release artifacts are available from [PyPI](https://pypi.org/project/onnx/).
+Stay up to date with the latest ONNX news. [[Facebook](https://www.facebook.com/onnxai/)] [[Twitter/X](https://twitter.com/onnxai)]
 
 # License
 
-[Apache License v2.0](LICENSE)
+[Apache License v2.0](https://github.com/onnx/onnx/blob/main/LICENSE)
 
 # Trademark
 Checkout [https://trademarks.justia.com](https://trademarks.justia.com/877/25/onnx-87725026.html) for the trademark.

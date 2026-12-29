@@ -16,6 +16,10 @@ pip install onnx  # or pip install onnx[reference] for optional reference implem
 
 [ONNX weekly packages](https://pypi.org/project/onnx-weekly/) are published in PyPI to enable experimentation and early testing.
 
+### Python ABI3 Compatibility
+
+This package provides [abi3](https://docs.python.org/3/c-api/stable.html)-compatible wheels, allowing a single binary wheel to work across multiple Python versions (from 3.12 onwards).
+
 ## vcpkg packages
 
 ONNX is in the maintenance list of [vcpkg](https://github.com/microsoft/vcpkg), you can easily use vcpkg to build and install it.
