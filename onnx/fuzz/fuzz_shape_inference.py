@@ -747,13 +747,15 @@ def _clear_defaults(message):
 
 
 def _value_types(graph):
+    # Ignore empty TypeProto entries (no `value` oneof set, e.g., from raw
+    # serialized fuzz inputs): only actual inferred types are checked.
     return {
         (path, value.name): _clear_defaults(
             onnx.TypeProto.FromString(value.type.SerializeToString())
         ).SerializeToString(deterministic=True)
         for path, nested, _ in _graph_types(graph)
         for value in (*nested.input, *nested.value_info, *nested.output)
-        if value.HasField("type")
+        if value.HasField("type") and value.type.WhichOneof("value") is not None
     }
 
 
