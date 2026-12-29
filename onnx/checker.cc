@@ -5,6 +5,7 @@
 #include "onnx/checker.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <filesystem> // NOLINT(build/c++17)
@@ -2635,7 +2636,7 @@ int64_t open_external_data(
 
 #endif
 
-static const std::unordered_set<std::string> experimental_ops = {
+constexpr std::array<std::string_view, 11> kExperimentalOps = {
     "ATen",
     "Affine",
     "ConstantFill",
@@ -2646,10 +2647,14 @@ static const std::unordered_set<std::string> experimental_ops = {
     "ImageScaler",
     "ParametricSoftplus",
     "Scale",
-    "ScaledTanh"};
+    "ScaledTanh",
+};
+
+static_assert(std::is_sorted(kExperimentalOps.begin(), kExperimentalOps.end()), "kExperimentalOps must be sorted");
 
 bool check_is_experimental_op(const NodeProto& node) {
-  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") && experimental_ops.contains(node.op_type());
+  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") &&
+      std::binary_search(kExperimentalOps.begin(), kExperimentalOps.end(), std::string_view(node.op_type()));
 }
 
 #undef enforce_has_field
