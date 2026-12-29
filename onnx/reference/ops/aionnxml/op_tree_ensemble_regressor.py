@@ -58,7 +58,8 @@ class TreeEnsembleRegressor(OpRunAiOnnxMl):
         # unused unless for debugging purposes
         self._tree = tr
         leaves_index = tr.leave_index_tree(X)
-        res = np.zeros((leaves_index.shape[0], n_targets), dtype=X.dtype)
+        # The output is tensor(float) for every input type.
+        res = np.zeros((leaves_index.shape[0], n_targets), dtype=np.float32)
         n_trees = len(set(tr.atts.nodes_treeids))
 
         target_index = {}
