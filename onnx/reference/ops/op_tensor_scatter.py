@@ -38,8 +38,10 @@ class TensorScatter(OpRun):
 
         for prefix_idx in np.ndindex(input_shape[:axis]):
             batch_idx = prefix_idx[0]
+            # Add in Python integers so the offset cannot overflow before wrapping.
+            start = int(write_indices[batch_idx])
             for sequence_idx in range(sequence_length):
-                cache_sequence_idx = write_indices[batch_idx] + sequence_idx
+                cache_sequence_idx = start + sequence_idx
                 if mode == "circular":
                     cache_sequence_idx = cache_sequence_idx % max_sequence_length
                 cache_idx = (*prefix_idx, cache_sequence_idx)
