@@ -5841,6 +5841,66 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize("version", all_versions_for("TopK", since=11))
+    @pytest.mark.parametrize("axis", [0, -2])
+    def test_topk_k_equals_axis_size(self, version: int, axis: int) -> None:
+        graph = self._make_topk_graph(version, (3, 5), k=3, axis=axis)
+        self._assert_inferred(
+            graph,
+            [
+                make_tensor_value_info("y", TensorProto.FLOAT, (3, 5)),
+                make_tensor_value_info("z", TensorProto.INT64, (3, 5)),
+            ],
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", all_versions_for("TopK", since=11))
+    @pytest.mark.parametrize(
+        ("axis", "k", "message"),
+        [
+            (2, 1, "Invalid value for attribute axis"),
+            (-3, 1, "Invalid value for attribute axis"),
+            (0, 4, "Axis has less than the requested k elements"),
+        ],
+    )
+    def test_topk_invalid_axis_or_k(
+        self, version: int, axis: int, k: int, message: str
+    ) -> None:
+        graph = self._make_topk_graph(version, (3, 5), k=k, axis=axis)
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
+    @pytest.mark.parametrize("version", all_versions_for("TopK", since=11))
+    @pytest.mark.parametrize(
+        ("k_dtype", "k_shape", "k_values", "message"),
+        [
+            (
+                TensorProto.INT64,
+                (),
+                [1],
+                "K input must be a one-dimensional tensor of size 1",
+            ),
+            (
+                TensorProto.INT64,
+                (2,),
+                [1, 2],
+                "K input must be a one-dimensional tensor of size 1",
+            ),
+            (TensorProto.FLOAT, (1,), [1.0], "K input must be of type int64"),
+        ],
+    )
+    def test_topk_invalid_k_initializer(
+        self, version, k_dtype, k_shape, k_values, message
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (3, 5))],
+            [make_node("TopK", ["x", "k"], ["y", "z"], axis=0)],
+            [],
+            initializer=[make_tensor("k", k_dtype, k_shape, k_values)],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(graph, opset_imports=[make_opsetid(ONNX_DOMAIN, version)])
+
     @pytest.mark.parametrize(
         "version", [v for v in all_versions_for("TopK") if v >= 10]
     )
