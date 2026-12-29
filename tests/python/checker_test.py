@@ -573,6 +573,56 @@ class TestChecker:
         default = onnx.AttributeProto(name="value", type=attr_type)
         checker.check_function(self._make_function_with_defaults([default]))
 
+    @pytest.mark.parametrize(
+        ("signature", "body"),
+        [
+            ("<k, m>(a, b) => (c, d)", "c = Add(a, b)  d = Sub(a, b)"),
+            # An empty name marks an omitted output, so it may be repeated.
+            ("(a, s) => (c)", 'c, "", "" = BatchNormalization(a, s, s, s, s)'),
+        ],
+        ids=["distinct_names", "omitted_outputs"],
+    )
+    def test_check_function_unique_names(self, signature: str, body: str) -> None:
+        checker.check_function(self._parse_function(signature, body))
+
+    @pytest.mark.parametrize(
+        ("signature", "body", "match"),
+        [
+            ("(a, a) => (c)", "c = Identity(a)", "'a' has been used multiple times"),
+            ("(a) => (c, c)", "c = Identity(a)", "duplicate outputs"),
+            ("<k, k>(a) => (c)", "c = Identity(a)", "duplicate attributes"),
+            (
+                "(a) => (c)",
+                "c = Identity(a)  c = Neg(a)",
+                "'c' has been used as output names multiple times",
+            ),
+            (
+                "(a) => (a)",
+                "a = Identity(a)",
+                "'a' has been used as output names multiple times",
+            ),
+        ],
+        ids=[
+            "inputs",
+            "outputs",
+            "attributes",
+            "node_outputs",
+            "node_output_reuses_input",
+        ],
+    )
+    def test_check_function_repeated_name(
+        self, signature: str, body: str, match: str
+    ) -> None:
+        function = self._parse_function(signature, body)
+        with pytest.raises(checker.ValidationError, match=match):
+            checker.check_function(function)
+
+    @staticmethod
+    def _parse_function(signature: str, body: str) -> onnx.FunctionProto:
+        return onnx.parser.parse_function(
+            f'<opset_import: ["" : 21], domain: "local"> f {signature} {{ {body} }}'
+        )
+
     def test_check_graph_ir_version_3(self) -> None:
         ctx = checker.C.CheckerContext()
         ctx.ir_version = 3
