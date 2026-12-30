@@ -451,6 +451,23 @@ def merge_models(
     return model
 
 
+def _subgraph_name_map(
+    outer_name_map: dict[str, str], sub_graph: GraphProto
+) -> dict[str, str]:
+    """Returns a copy of outer_name_map excluding names locally defined in sub_graph."""
+    local_names = {entry.name for entry in sub_graph.input}
+    local_names.update(init.name for init in sub_graph.initializer)
+    for sparse_init in sub_graph.sparse_initializer:
+        local_names.add(sparse_init.values.name)
+        # indices.name is not in ONNX lexical scope, but add_prefix_graph shares one
+        # flat name_map across value refs and sparse indices, so exclude it to keep
+        # rename_initializers=False intact.
+        local_names.add(sparse_init.indices.name)
+    for node in sub_graph.node:
+        local_names.update(node.output)
+    return {k: v for k, v in outer_name_map.items() if k and k not in local_names}
+
+
 def add_prefix_graph(
     graph: GraphProto,
     prefix: str,
@@ -480,7 +497,7 @@ def add_prefix_graph(
         rename_value_infos (bool): Whether to prefix value info names
         inplace (bool): If True, mutates the graph directly.
                         Otherwise, a copy will be created
-        name_map: (Dict): shared name_map in subgraph
+        name_map: (Dict): mapping of outer-scope names to prefixed names propagated into subgraphs
 
     Returns:
         GraphProto
@@ -520,13 +537,27 @@ def add_prefix_graph(
     if rename_nodes:
         for n in g.node:
             n.name = _prefixed(prefix, n.name)
-            for attribute in n.attribute:
-                if attribute.HasField("g"):
-                    add_prefix_graph(
-                        attribute.g, prefix, inplace=True, name_map=name_map
-                    )
-                for sub_g in attribute.graphs:
-                    add_prefix_graph(sub_g, prefix, inplace=True, name_map=name_map)
+
+    def _prefix_subgraph(sub_g: GraphProto) -> None:
+        add_prefix_graph(
+            sub_g,
+            prefix,
+            rename_nodes=rename_nodes,
+            rename_edges=rename_edges,
+            rename_inputs=rename_inputs,
+            rename_outputs=rename_outputs,
+            rename_initializers=rename_initializers,
+            rename_value_infos=rename_value_infos,
+            inplace=True,
+            name_map=_subgraph_name_map(name_map, sub_g),
+        )
+
+    for n in g.node:
+        for attribute in n.attribute:
+            if attribute.HasField("g"):
+                _prefix_subgraph(attribute.g)
+            for sub_g in attribute.graphs:
+                _prefix_subgraph(sub_g)
 
     if rename_initializers:
         for init in g.initializer:
