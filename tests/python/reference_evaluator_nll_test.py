@@ -48,20 +48,27 @@ def _negative_log_likelihood_loss(
     return loss
 
 
-@pytest.mark.parametrize("shape", [(0, 3), (0, 3, 2, 4)])
-@pytest.mark.parametrize("reduction", ["none", "sum"])
-def test_negative_log_likelihood_loss_empty_batch(shape, reduction):
-    x = np.empty(shape, dtype=np.float32)
+@pytest.mark.parametrize("shape", [(0, 3), (0, 3, 2), (0, 3, 2, 4), (0, 3, 2, 0, 4)])
+@pytest.mark.parametrize("dtype", [*_LOW_PRECISION, np.float32, np.float64])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("reduction", ["none", "sum", "mean"])
+def test_negative_log_likelihood_loss_empty_batch(shape, dtype, weighted, reduction):
+    x = np.empty(shape, dtype=dtype)
     target = np.empty((shape[0], *shape[2:]), dtype=np.int64)
+    weight = np.array([1, 2, 3], dtype=dtype) if weighted else None
 
-    loss = _negative_log_likelihood_loss(x, target, reduction=reduction)
+    # Use the masked path for mean to avoid NumPy's empty-slice warning.
+    ignore_index = _IGNORE_INDEX if reduction == "mean" else None
+    with np.errstate(invalid="ignore"):
+        loss = _negative_log_likelihood_loss(x, target, weight, reduction, ignore_index)
 
     assert loss.dtype == x.dtype
     if reduction == "none":
         assert loss.shape == target.shape
     else:
         assert loss.shape == ()
-        assert loss == 0
+        if reduction == "sum":
+            assert loss == 0
 
 
 def _many_targets(n=2, c=5, d=36000):
