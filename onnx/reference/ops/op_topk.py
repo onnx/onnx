@@ -21,27 +21,33 @@ def topk_sorted_implementation(X, k, axis, largest):
     k = int(k)
     if k <= 0:
         raise ValueError(f"k must be a single positive value, not {k!r}.")
-    # Used to tiebreak
-    ind_axis = np.indices(X.shape)[axis]
-    if largest:
-        ind_axis = -ind_axis
-    sorted_indices = np.lexsort((ind_axis, X), axis=axis)
-    sorted_values = np.take_along_axis(X, sorted_indices, axis=axis)
-    if largest:
-        sorted_indices = np.flip(sorted_indices, axis=axis)
-        sorted_values = np.flip(sorted_values, axis=axis)
-    ark = np.arange(k)
-    topk_sorted_indices = np.take(sorted_indices, ark, axis=axis)
-    topk_sorted_values = np.take(sorted_values, ark, axis=axis)
-    return topk_sorted_values, topk_sorted_indices
+    width = X.shape[axis]
+    if (
+        k == 1
+        and width
+        and X.dtype.kind in "iuf"
+        and (largest or X.dtype.kind != "f" or not np.isnan(X).any())
+    ):
+        # Both reductions choose the first equal element. For smallest,
+        # argmin would select a NaN before finite values, unlike sorting.
+        reduce = np.argmax if largest else np.argmin
+        indices = reduce(X, axis=axis, keepdims=True)
+    else:
+        # Stable sorting breaks ties by the lower index. For descending
+        # order reverse the input as well as the result to preserve ties.
+        data = np.flip(X, axis=axis) if largest else X
+        order = np.argsort(data, axis=axis, kind="stable")
+        if largest:
+            order = np.flip(order, axis=axis)
+        indices = np.take(order, np.arange(k), axis=axis)
+        if largest:
+            indices = width - 1 - indices
+    return np.take_along_axis(X, indices, axis=axis), indices
 
 
 class _CommonTopK(OpRun):
     def _common_run(self, data, ink, axis, largest=1):
         """Runtime for operator *TopK*.
-        The implementation is not the most efficient
-        as it sorts everything then extracts the top *k*
-        values.
 
         .. warning::
             ONNX specifications may be imprecise in case of negative value
@@ -58,9 +64,6 @@ class _CommonTopK(OpRun):
 class TopK_1(_CommonTopK):
     def _run(self, data, k=None, axis=None):
         """Runtime for operator *TopK*.
-        The implementation is not the most efficient
-        as it sorts everything then extracts the top *k*
-        values.
 
         .. warning::
             ONNX specifications may be imprecise in case of negative value
@@ -74,9 +77,6 @@ class TopK_1(_CommonTopK):
 class TopK_10(_CommonTopK):
     def _run(self, data, ink, axis=None):
         """Runtime for operator *TopK*.
-        The implementation is not the most efficient
-        as it sorts everything then extracts the top *k*
-        values.
 
         .. warning::
             ONNX specifications may be imprecise in case of negative value
@@ -98,9 +98,6 @@ class TopK_11(_CommonTopK):
     ):
         """Runtime for operator *TopK*.
 
-        The implementation is not the most efficient
-        as it sorts everything then extracts the top *k*
-        values.
 
         .. warning::
             ONNX specifications may be imprecise in case of negative value
