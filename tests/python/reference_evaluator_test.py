@@ -32,6 +32,7 @@ from onnx.backend.test.case.node.roialign import get_roi_align_input_values
 from onnx.checker import check_model
 from onnx.defs import onnx_opset_version
 from onnx.helper import (
+    make_attribute_ref,
     make_function,
     make_graph,
     make_model,
@@ -1032,6 +1033,40 @@ class TestReferenceEvaluator:
         (got,) = sess.run(None, {"X": a, "A": a, "B": b})
         assert_allclose(got, expected)
 
+    def test_local_function_overloads(self) -> None:
+        model = parser.parse_model(
+            """
+            <ir_version: 10, opset_import: ["" : 18, "local" : 1]>
+            graph (float[2] x) => (float[2] y, float[2] z, float[2] w) {
+                y = local.Transform(x)
+                z, w = local.ApplyBoth(x)
+            }
+            <opset_import: ["" : 18], domain: "local">
+            Transform (x) => (y) {
+                y = Identity(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "neg">
+            Transform (x) => (y) {
+                y = Neg(x)
+            }
+            <opset_import: ["" : 18], domain: "local", overload: "abs">
+            Transform (x) => (y) {
+                y = Abs(x)
+            }
+            <opset_import: ["" : 18, "local" : 1], domain: "local">
+            ApplyBoth (x) => (a, b) {
+                a = local.Transform:neg(x)
+                b = local.Transform:abs(x)
+            }
+            """
+        )
+        check_model(model)
+        x = np.array([-2, 3], dtype=np.float32)
+        y, z, w = ReferenceEvaluator(model).run(None, {"x": x})
+        assert_array_equal(y, x)
+        assert_array_equal(z, -x)
+        assert_array_equal(w, np.abs(x))
+
     def test_nested_local_functions(self):
         m = parser.parse_model(
             """
@@ -1259,6 +1294,49 @@ class TestReferenceEvaluator:
 
         expected = np.maximum(x, minimum) if inputs == "X, min" else x
         assert_array_equal(result, expected)
+
+    @pytest.mark.parametrize(
+        ("op_type", "name", "value"),
+        [
+            ("Elu", "alpha", 0.0),
+            ("Flatten", "axis", 0),
+            ("HardSigmoid", "alpha", 0.0),
+            ("HardSigmoid", "beta", 0.0),
+            ("Hardmax", "axis", 0),
+            ("LeakyRelu", "alpha", 0.0),
+            ("LogSoftmax", "axis", 0),
+            ("LpNormalization", "axis", 0),
+            ("Softmax", "axis", 0),
+            ("Swish", "alpha", 0.0),
+            ("ThresholdedRelu", "alpha", 0.0),
+        ],
+    )
+    def test_unary_attribute_ref(self, op_type, name, value):
+        opset_imports = [make_opsetid("", 24), make_opsetid("custom", 1)]
+        attr_type = (
+            AttributeProto.INT if isinstance(value, int) else AttributeProto.FLOAT
+        )
+        node = make_node(op_type, ["X"], ["Y"])
+        node.attribute.append(make_attribute_ref(name, attr_type))
+        func = make_function("custom", "F", ["X"], ["Y"], [node], opset_imports, [name])
+        X = make_tensor_value_info("X", TensorProto.FLOAT, None)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, None)
+        call = make_node("F", ["X"], ["Y"], domain="custom", **{name: value})
+        model = make_model(
+            make_graph([call], "g", [X], [Y]),
+            opset_imports=opset_imports,
+            functions=[func],
+        )
+        direct = make_model(
+            make_graph(
+                [make_node(op_type, ["X"], ["Y"], **{name: value})], "g", [X], [Y]
+            ),
+            opset_imports=opset_imports[:1],
+        )
+        x = np.array([[-1.0, 2.0], [3.0, -5.0]], dtype=np.float32)
+        expected = ReferenceEvaluator(direct).run(None, {"X": x})[0]
+        result = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert_allclose(result, expected)
 
     def test_reduce_sum_square_18(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
@@ -9066,22 +9144,38 @@ class TestReferenceEvaluator:
         assert actual.dtype == np.float16
         assert_array_equal(actual, np.ones((1, 2), dtype=np.float16))
 
-    def test_rms_normalization_output_has_scale_type(self):
+    @pytest.mark.parametrize(
+        ("stash_type", "scale_type"),
+        [
+            (None, TensorProto.FLOAT16),
+            # Double outputs expose rounding in the normalization stage.
+            (TensorProto.FLOAT16, TensorProto.DOUBLE),
+            (TensorProto.BFLOAT16, TensorProto.DOUBLE),
+            (TensorProto.DOUBLE, TensorProto.DOUBLE),
+        ],
+    )
+    def test_rms_normalization_output_has_scale_type(self, stash_type, scale_type):
         model = make_model(
             make_graph(
-                [make_node("RMSNormalization", ["X", "Scale"], ["Y"])],
+                [
+                    make_node(
+                        "RMSNormalization", ["X", "Scale"], ["Y"], stash_type=stash_type
+                    )
+                ],
                 "rms_normalization_mixed_types",
                 [
                     make_tensor_value_info("X", TensorProto.FLOAT, [2, 3]),
-                    make_tensor_value_info("Scale", TensorProto.FLOAT16, [3]),
+                    make_tensor_value_info("Scale", scale_type, [3]),
                 ],
-                [make_tensor_value_info("Y", TensorProto.FLOAT16, [2, 3])],
+                [make_tensor_value_info("Y", scale_type, [2, 3])],
             ),
             opset_imports=[make_opsetid("", 23)],
         )
         check_model(model, full_check=True)
         x = np.arange(6, dtype=np.float32).reshape(2, 3) - 2
-        scale = np.array([0.5, 1.0, 2.0], dtype=np.float16)
+        scale = np.array(
+            [0.5, 1.0, 2.0], dtype=onnx.helper.tensor_dtype_to_np_dtype(scale_type)
+        )
         feeds = {"X": x, "Scale": scale}
 
         (actual,) = ReferenceEvaluator(model).run(None, feeds)
@@ -9093,9 +9187,9 @@ class TestReferenceEvaluator:
         (expanded,) = ReferenceEvaluator(model, new_ops=[RMSNormalization]).run(
             None, feeds
         )
-        assert actual.dtype == np.float16
-        assert expanded.dtype == np.float16
-        assert_allclose(actual, expanded)
+        assert actual.dtype == scale.dtype
+        assert expanded.dtype == scale.dtype
+        assert_array_equal(actual, expanded)
 
     def test_layer_normalization_float16_uses_float32_stash(self):
         model = make_model(

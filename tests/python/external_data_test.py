@@ -864,9 +864,20 @@ class TestCheckExternalDataBounds:
 
         if payload_size == 16:
             checker.check_model(model_filename)
+            onnx.load(model_filename)
         else:
             with pytest.raises(checker.ValidationError, match="too small"):
                 checker.check_model(model_filename)
+            with pytest.raises(ValueError, match="too small"):
+                onnx.load(model_filename)
+
+    def test_short_length_preserves_external_reference(self) -> None:
+        path = self.create_test_model({"length": "12"}, self.value.tobytes())
+        tensor = onnx.load(path, load_external_data=False).graph.initializer[0]
+        before = tensor.SerializeToString()
+        with pytest.raises(ValueError, match="expected at least 24 bytes, got 12"):
+            load_external_data_for_tensor(tensor, self.temp_dir)
+        assert tensor.SerializeToString() == before
 
     def test_check_model_empty_segment(self) -> None:
         model_filename = self.create_test_model({}, b"")
@@ -876,6 +887,7 @@ class TestCheckExternalDataBounds:
         with open(model_filename, "wb") as model_file:
             model_file.write(model.SerializeToString())
         checker.check_model(model_filename)
+        onnx.load(model_filename)
 
     @pytest.mark.parametrize(
         ("external_data", "prefix", "suffix"),
