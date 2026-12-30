@@ -16,7 +16,7 @@ def compute_log_sum_exp(data, axes, keepdims):
     mx = data.max(axis=axes, keepdims=True)
     shift = np.where(np.isfinite(mx), mx, np.zeros_like(mx))
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        sub = np.subtract(data, shift)
+        sub = np.asarray(np.subtract(data, shift))
         exp = np.exp(sub, out=sub)
         mxs = np.sum(exp, axis=axes, keepdims=True, dtype=data.dtype)
         res = np.log(mxs) + shift

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -45,13 +46,16 @@ struct CapturedTensorScope {
 // the outer value's metadata even after model-level shape inference.
 void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const CapturedTensorScope* outer_scope) {
   assertNonNull(graph);
-  CapturedTensorScope scope{outer_scope, {}};
+  CapturedTensorScope scope{.parent = outer_scope, .values = {}};
   for (const auto& initializer : graph->initializers()) {
     scope.values[initializer.name()] = {
-        initializer.elem_type(), true, {initializer.sizes().begin(), initializer.sizes().end()}};
+        .elem_type = initializer.elem_type(),
+        .has_sizes = true,
+        .sizes = {initializer.sizes().begin(), initializer.sizes().end()}};
   }
   for (auto* input : graph->inputs()) {
-    scope.values[input->uniqueName()] = {input->elemType(), input->has_sizes(), input->sizes()};
+    scope.values[input->uniqueName()] = {
+        .elem_type = input->elemType(), .has_sizes = input->has_sizes(), .sizes = input->sizes()};
   }
   for (auto* node : graph->nodes()) {
     for (auto* output : node->outputs()) {
@@ -66,7 +70,8 @@ void PropagateCapturedTensorTypes(const std::shared_ptr<Graph>& graph, const Cap
           }
         }
       }
-      scope.values[output->uniqueName()] = {output->elemType(), output->has_sizes(), output->sizes()};
+      scope.values[output->uniqueName()] = {
+          .elem_type = output->elemType(), .has_sizes = output->has_sizes(), .sizes = output->sizes()};
     }
   }
   for (auto* node : graph->nodes()) {
@@ -98,7 +103,7 @@ void RegisterNewInitializersAsInputsForLegacyIR(const ModelProto& mp_in, ModelPr
     original_initializers.insert(init.name());
   }
   for (const auto& init : mp_out.graph().initializer()) {
-    if (original_initializers.count(init.name()) == 0 && existing_inputs.insert(init.name()).second) {
+    if (!original_initializers.contains(init.name()) && existing_inputs.insert(init.name()).second) {
       auto* input = mp_out.mutable_graph()->add_input();
       input->set_name(init.name());
       auto* tensor_type = input->mutable_type()->mutable_tensor_type();
@@ -192,15 +197,16 @@ void DefaultVersionConverter::convert_graph(
   // Identify index of the default domain ("" or "ai.onnx") in g.opset_versions.
   // ImportModelProto preserves domain strings verbatim from the proto, so both
   // spellings must be matched here (ConvertVersion also accepts both).
-  int domain_index = -1;
-  for (int i = 0; i < static_cast<int>(g->opset_versions_mutable().size()); i++) {
-    const std::string& dom = g->opset_versions_mutable()[i].domain();
+  std::optional<size_t> domain_index;
+  const auto& opset_versions = g->opset_versions_mutable();
+  for (size_t i = 0; i < opset_versions.size(); ++i) {
+    const std::string& dom = opset_versions[i].domain();
     if (dom.empty() || dom == "ai.onnx") {
       domain_index = i;
       break;
     }
   }
-  ONNX_ASSERTM(domain_index >= 0, "Graph has no default-domain (\"\" or \"ai.onnx\") opset entry")
+  ONNX_ASSERTM(domain_index.has_value(), "Graph has no default-domain (\"\" or \"ai.onnx\") opset entry")
   while (curr_version != target_version.version()) {
     debug(
         "curr_version: " + ONNX_NAMESPACE::to_string(curr_version) +
@@ -255,6 +261,7 @@ void DefaultVersionConverter::convert_graph(
         // Recursively convert any subgraph attributes
         for (const auto& attr : cur_op->attributeNames()) {
           if (cur_op->kindOf(attr) == AttributeKind::g) {
+            const EnclosingGraphScope scope(g.get());
             convert_graph(cur_op->g(attr), curr_id, next_id);
           }
         }
@@ -263,7 +270,7 @@ void DefaultVersionConverter::convert_graph(
     }
     // Update model version
     curr_version += step;
-    g->opset_versions_mutable()[static_cast<size_t>(domain_index)].incrementVersion(step);
+    g->opset_versions_mutable()[*domain_index].incrementVersion(step);
   }
 }
 
