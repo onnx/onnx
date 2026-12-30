@@ -1338,6 +1338,65 @@ class TestReferenceEvaluator:
         result = ReferenceEvaluator(model).run(None, {"X": x})[0]
         assert_allclose(result, expected)
 
+    @pytest.mark.parametrize(
+        ("op_type", "opset", "feeds", "output_shape", "attribute", "attributes"),
+        [
+            (
+                "GridSample",
+                20,
+                {
+                    "X": np.array([[[[1, 2], [3, 4]]]], dtype=np.float32),
+                    "grid": np.array([[[[-1, -1], [0, 0], [1, 1]]]], dtype=np.float32),
+                },
+                [1, 1, 1, 3],
+                "align_corners",
+                {"mode": "linear", "padding_mode": "zeros"},
+            ),
+            (
+                "RoiAlign",
+                16,
+                {
+                    "X": np.arange(1, 17, dtype=np.float32).reshape(1, 1, 4, 4),
+                    "rois": np.array([[0, 0, 2, 2]], dtype=np.float32),
+                    "batch_indices": np.array([0], dtype=np.int64),
+                },
+                [1, 1, 2, 2],
+                "sampling_ratio",
+                {"output_height": 2, "output_width": 2, "mode": "avg"},
+            ),
+        ],
+    )
+    def test_zero_function_attribute(
+        self, op_type, opset, feeds, output_shape, attribute, attributes
+    ):
+        names = list(feeds)
+        default_opset = make_opsetid("", opset)
+        inner = make_node(op_type, names, ["Y"], **attributes)
+        inner.attribute.append(make_attribute_ref(attribute, AttributeProto.INT))
+        function = make_function(
+            "custom", "F", names, ["Y"], [inner], [default_opset], [attribute]
+        )
+        call = make_node("F", names, ["linked"], domain="custom", **{attribute: 0})
+        direct = make_node(op_type, names, ["direct"], **attributes, **{attribute: 0})
+        inputs = [
+            make_tensor_value_info(
+                name, onnx.helper.np_dtype_to_tensor_dtype(value.dtype), value.shape
+            )
+            for name, value in feeds.items()
+        ]
+        outputs = [
+            make_tensor_value_info(name, TensorProto.FLOAT, output_shape)
+            for name in ("linked", "direct")
+        ]
+        model = make_model(
+            make_graph([call, direct], "g", inputs, outputs),
+            opset_imports=[default_opset, make_opsetid("custom", 1)],
+            functions=[function],
+        )
+        check_model(model, full_check=True)
+        linked_output, direct_output = ReferenceEvaluator(model).run(None, feeds)
+        assert_array_equal(linked_output, direct_output, strict=True)
+
     def test_reduce_sum_square_18(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         A = make_tensor_value_info("A", TensorProto.INT64, [None, None])

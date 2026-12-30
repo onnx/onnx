@@ -269,7 +269,9 @@ class RoiAlign(OpRun):
         mode = mode or self.mode
         output_height = output_height or self.output_height
         output_width = output_width or self.output_width
-        sampling_ratio = sampling_ratio or self.sampling_ratio
+        sampling_ratio = (
+            self.sampling_ratio if sampling_ratio is None else sampling_ratio
+        )
         spatial_scale = spatial_scale or self.spatial_scale
 
         num_channels = X.shape[1]
