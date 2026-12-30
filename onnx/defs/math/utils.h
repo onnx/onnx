@@ -29,6 +29,8 @@ std::function<void(OpSchema&)> TopKOpGenerator(std::vector<std::string> allowed_
 
 std::function<void(OpSchema&)> EinsumOpGenerator(std::vector<std::string> allowed_types);
 
+std::function<void(OpSchema&)> STFTOpGenerator(bool allow_rank2);
+
 // Unary elementwise ops on float types: T input -> T output, no attrs, no function body.
 std::function<void(OpSchema&)> UnaryFloatMathOpGenerator(
     const char* doc,

@@ -19,6 +19,16 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConversion):
+    def test_STFT_30_to_29(self) -> None:
+        self._test_op_downgrade(
+            "STFT",
+            from_opset=29,
+            input_shapes=[[2, 16], []],
+            input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
+            output_shapes=[[2, 1, 9, 2]],
+            strict_check=True,
+        )
+
     @pytest.mark.parametrize("has_bias", [False, True])
     def test_Gemm_29_to_28(self, has_bias) -> None:
         self._test_op_downgrade(
