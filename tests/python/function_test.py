@@ -300,3 +300,192 @@ class TestFunction:
             np.testing.assert_array_equal(
                 runner.run(None, {"X": x, "cond": np.array(condition)})[0], expected
             )
+
+
+class TestExtractFunctionOverloads:
+    @staticmethod
+    def _functions():
+        return [
+            onnx.helper.make_function(
+                domain,
+                "F",
+                ["x"],
+                ["y"],
+                [onnx.helper.make_node(op_type, ["x"], ["y"])],
+                [onnx.helper.make_opsetid("", 18)],
+                overload=overload,
+            )
+            for domain, overload, op_type in [
+                ("local", "", "Identity"),
+                ("local", "unused", "Relu"),
+                ("local", "neg", "Neg"),
+                ("local", "abs", "Abs"),
+                ("other", "neg", "Abs"),
+            ]
+        ]
+
+    @staticmethod
+    def _model(nodes, functions, output_names, with_condition=False):
+        inputs = [onnx.helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [2])]
+        if with_condition:
+            inputs.append(
+                onnx.helper.make_tensor_value_info("cond", onnx.TensorProto.BOOL, [])
+            )
+        return onnx.helper.make_model(
+            onnx.helper.make_graph(
+                nodes,
+                "overloaded_functions",
+                inputs,
+                [
+                    onnx.helper.make_tensor_value_info(
+                        name, onnx.TensorProto.FLOAT, [2]
+                    )
+                    for name in output_names
+                ],
+            ),
+            functions=functions,
+            opset_imports=[
+                onnx.helper.make_opsetid("", 18),
+                onnx.helper.make_opsetid("local", 1),
+                onnx.helper.make_opsetid("other", 1),
+            ],
+            ir_version=10,
+        )
+
+    @staticmethod
+    def _check_extraction(model, outputs, expected_functions, feeds, expected_values):
+        original = model.SerializeToString()
+        checker.check_model(model, full_check=True)
+        extracted = utils.Extractor(model).extract_model(
+            [value.name for value in model.graph.input], outputs
+        )
+        assert model.SerializeToString() == original
+        checker.check_model(extracted, full_check=True)
+        assert len(extracted.functions) == len(expected_functions)
+        assert {
+            (function.name, function.domain, function.overload)
+            for function in extracted.functions
+        } == expected_functions
+        for candidate in (model, extracted):
+            runner = ReferenceEvaluator(inliner.inline_local_functions(candidate))
+            actual_values = runner.run(outputs, feeds)
+            assert len(actual_values) == len(expected_values)
+            for actual, expected in zip(actual_values, expected_values, strict=True):
+                np.testing.assert_array_equal(actual, expected)
+        assert model.SerializeToString() == original
+
+    @pytest.mark.parametrize(
+        "outputs",
+        [("neg",), ("abs",), ("default",), ("neg", "abs", "default", "other", "again")],
+    )
+    def test_extract_direct_overloads(self, outputs) -> None:
+        calls = [
+            ("neg", "local", "neg"),
+            ("abs", "local", "abs"),
+            ("default", "local", ""),
+            ("other", "other", "neg"),
+            ("again", "local", "neg"),
+        ]
+        model = self._model(
+            [
+                onnx.helper.make_node(
+                    "F", ["X"], [output], domain=domain, overload=overload
+                )
+                for output, domain, overload in calls
+            ],
+            self._functions(),
+            [call[0] for call in calls],
+        )
+        x = np.array([-2, 3], dtype=np.float32)
+        values = {"neg": -x, "abs": abs(x), "default": x, "other": abs(x), "again": -x}
+        self._check_extraction(
+            model,
+            list(outputs),
+            {
+                ("F", domain, overload)
+                for output, domain, overload in calls
+                if output in outputs
+            },
+            {"X": x},
+            [values[output] for output in outputs],
+        )
+
+    def test_extract_nested_overloads(self) -> None:
+        wrapper = onnx.helper.make_function(
+            "local",
+            "Wrapper",
+            ["X"],
+            ["Y"],
+            [
+                onnx.helper.make_node(
+                    "F", ["X"], ["neg"], domain="local", overload="neg"
+                ),
+                onnx.helper.make_node("F", ["neg"], ["Y"], domain="local", overload=""),
+            ],
+            [onnx.helper.make_opsetid("local", 1)],
+            overload="nested",
+        )
+        model = self._model(
+            [
+                onnx.helper.make_node(
+                    "Wrapper", ["X"], ["Y"], domain="local", overload="nested"
+                )
+            ],
+            [*self._functions(), wrapper],
+            ["Y"],
+        )
+        x = np.array([-2, 3], dtype=np.float32)
+        self._check_extraction(
+            model,
+            ["Y"],
+            {("Wrapper", "local", "nested"), ("F", "local", "neg"), ("F", "local", "")},
+            {"X": x},
+            [-x],
+        )
+
+    @pytest.mark.parametrize("in_function", [False, True])
+    def test_extract_overloads_in_subgraphs(self, in_function) -> None:
+        branches = {}
+        for name, overload in [("then_branch", "neg"), ("else_branch", "abs")]:
+            branches[name] = onnx.helper.make_graph(
+                [
+                    onnx.helper.make_node(
+                        "F", ["X"], [name], domain="local", overload=overload
+                    )
+                ],
+                name,
+                [],
+                [onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [2])],
+            )
+        node = onnx.helper.make_node("If", ["cond"], ["Y"], **branches)
+        functions = self._functions()
+        expected_functions = {("F", "local", "neg"), ("F", "local", "abs")}
+        if in_function:
+            functions.append(
+                onnx.helper.make_function(
+                    "local",
+                    "Wrapper",
+                    ["X", "cond"],
+                    ["Y"],
+                    [node],
+                    [
+                        onnx.helper.make_opsetid("", 18),
+                        onnx.helper.make_opsetid("local", 1),
+                    ],
+                    overload="branches",
+                )
+            )
+            node = onnx.helper.make_node(
+                "Wrapper", ["X", "cond"], ["Y"], domain="local", overload="branches"
+            )
+            expected_functions.add(("Wrapper", "local", "branches"))
+        model = self._model([node], functions, ["Y"], with_condition=True)
+        x = np.array([-2, 3], dtype=np.float32)
+        for condition in (True, False):
+            self._check_extraction(
+                model,
+                ["Y"],
+                expected_functions,
+                {"X": x, "cond": np.array(condition)},
+                [-x if condition else abs(x)],
+            )
