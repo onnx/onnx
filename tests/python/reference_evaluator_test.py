@@ -5502,6 +5502,65 @@ class TestReferenceEvaluator:
         got = ref.run(None, {"X": data})
         np.testing.assert_array_equal(got[0], expected)
 
+    @pytest.mark.parametrize(
+        "cast_from, cast_to, data, expected",
+        [
+            # Halfway between two values: down to even, then up to even
+            (
+                TensorProto.FLOAT,
+                TensorProto.BFLOAT16,
+                [1 + 2**-8, 1 + 3 * 2**-8],
+                [1, 1 + 2**-6],
+            ),
+            (
+                TensorProto.FLOAT,
+                TensorProto.FLOAT16,
+                [1 + 2**-11, 1 + 3 * 2**-11],
+                [1, 1 + 2**-9],
+            ),
+            (
+                TensorProto.DOUBLE,
+                TensorProto.FLOAT,
+                [1 + 2**-24, 1 + 3 * 2**-24],
+                [1, 1 + 2**-22],
+            ),
+            (
+                TensorProto.INT64,
+                TensorProto.FLOAT,
+                [2**24 + 1, 2**24 + 3],
+                [2**24, 2**24 + 4],
+            ),
+            # Just above halfway: up to the nearest value
+            (
+                TensorProto.FLOAT,
+                TensorProto.BFLOAT16,
+                [1 + 2**-8 + 2**-20],
+                [1 + 2**-7],
+            ),
+            (
+                TensorProto.FLOAT,
+                TensorProto.FLOAT16,
+                [1 + 2**-11 + 2**-20],
+                [1 + 2**-10],
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_cast_rounds_to_nearest_even(
+        self, cast_from, cast_to, data, expected, sign
+    ):
+        X = make_tensor_value_info("X", cast_from, [None])
+        Y = make_tensor_value_info("Y", cast_to, [None])
+        model = make_model(
+            make_graph([make_node("Cast", ["X"], ["Y"], to=cast_to)], "g", [X], [Y])
+        )
+        dtype = onnx.helper.tensor_dtype_to_np_dtype
+        got = ReferenceEvaluator(model).run(
+            None, {"X": np.array(data, dtype=dtype(cast_from)) * sign}
+        )[0]
+        assert got.dtype == dtype(cast_to)
+        assert_array_equal(got.astype(np.float64), np.array(expected) * float(sign))
+
     def test_quantize_linear_e4m3(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None])
