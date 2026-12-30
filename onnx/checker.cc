@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "onnx/common/file_utils.h"
@@ -427,7 +428,7 @@ static void check_external_data_size(
     available = requested;
   }
   const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-  if (expected_bytes > 0 && available < static_cast<std::uintmax_t>(expected_bytes)) {
+  if (expected_bytes > 0 && std::cmp_less(available, expected_bytes)) {
     if (file_size.has_value() || length.has_value()) {
       fail_check_with_code(
           error_code::kExternalDataOutOfRange,
@@ -617,7 +618,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       fail_check("STRING data (tensor name: ", tensor.name(), ") should not be stored in raw_data field");
     }
     const int64_t expected_bytes = expected_raw_data_bytes(tensor, nelem);
-    if (expected_bytes > 0 && static_cast<int64_t>(tensor.raw_data().size()) < expected_bytes) {
+    if (expected_bytes > 0 && std::cmp_less(tensor.raw_data().size(), expected_bytes)) {
       fail_check(
           "TensorProto (tensor name: ",
           tensor.name(),
@@ -751,8 +752,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::FLOAT4E2M1:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 8 4-bit elements.
-          const int64_t expected_int32s = (nelem / 8) + (nelem % 8 != 0);
+          // Each int32_data entry stores one byte = two 4-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 2) + (nelem % 2 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -769,8 +770,8 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       case TensorProto::INT2:
         check_field(int32_data);
         if (nelem > 0) {
-          // Each int32 stores 4 bytes = 16 2-bit elements.
-          const int64_t expected_int32s = (nelem / 16) + (nelem % 16 != 0);
+          // Each int32_data entry stores one byte = four 2-bit elements (see TensorProto.int32_data).
+          const int64_t expected_int32s = (nelem / 4) + (nelem % 4 != 0);
           if (static_cast<int64_t>(tensor.int32_data().size()) < expected_int32s) {
             fail_check(
                 "TensorProto (tensor name: ",
@@ -1043,13 +1044,13 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
     switch (indices.dims().size()) {
       case 1:
         // Indices in linearized format
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") has ", indices.dims(0), " values, but NNZ is ", nnz);
         }
         break;
       case 2:
         // Check COO-style index. E.g., an index for a 3D tensor is a 3-tuple.
-        if (static_cast<size_t>(indices.dims(0)) != nnz) {
+        if (std::cmp_not_equal(indices.dims(0), nnz)) {
           fail_check("Sparse tensor indices (", indices.name(), ") first dimension size does not equal NNZ.");
         }
         if (indices.dims(1) != dense_rank) {
@@ -1080,7 +1081,7 @@ void check_sparse_tensor(const SparseTensorProto& sparse_tensor_proto, const Che
           break;
         }
       }
-      if (static_cast<uint64_t>(nnz) > static_cast<uint64_t>(dense_size)) {
+      if (std::cmp_greater(nnz, dense_size)) {
         fail_check(
             "Sparse tensor (",
             values.name(),
@@ -1675,9 +1676,9 @@ void DetectCycleDFS(
     }
     auto it = call_graph.find(func);
     if (it != call_graph.end()) {
-      stack.push_back({func, it->second.begin(), it->second.end()});
+      stack.push_back({.func = func, .cur = it->second.begin(), .end = it->second.end()});
     } else {
-      stack.push_back({func, {}, {}});
+      stack.push_back({.func = func, .cur = {}, .end = {}});
     }
   };
 
@@ -1867,7 +1868,7 @@ void check_function(const FunctionProto& function, const CheckerContext& ctx, co
       fail_check("function (", function.name(), ") default attribute '", attr.name(), "' must not use ref_attr_name.");
     }
     check_function_default_has_value(function, attr);
-    if (!attributes.emplace(attr.name(), FunctionAttribute{&attr}).second) {
+    if (!attributes.emplace(attr.name(), FunctionAttribute{.default_value = &attr}).second) {
       fail_check("function (", function.name(), ") should not have duplicate attributes specified.");
     }
   }
@@ -2369,7 +2370,7 @@ static std::filesystem::path verify_path_containment(
   if (!base_str.empty() && base_str.back() != std::filesystem::path::preferred_separator) {
     base_str += std::filesystem::path::preferred_separator;
   }
-  if (canonical_data.native().find(base_str) != 0 && canonical_data != canonical_base) { // NOSONAR
+  if (!canonical_data.native().starts_with(base_str) && canonical_data != canonical_base) { // NOSONAR
     fail_check_with_code(
         error_code::kExternalDataLocationInvalid,
         "Tensor ",
@@ -2648,7 +2649,7 @@ static const std::unordered_set<std::string> experimental_ops = {
     "ScaledTanh"};
 
 bool check_is_experimental_op(const NodeProto& node) {
-  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") && experimental_ops.count(node.op_type());
+  return (node.domain() == ONNX_DOMAIN || node.domain() == "ai.onnx") && experimental_ops.contains(node.op_type());
 }
 
 #undef enforce_has_field

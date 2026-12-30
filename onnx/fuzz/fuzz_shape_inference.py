@@ -27,6 +27,7 @@ type its type constraint takes from those inputs.
 from __future__ import annotations
 
 import functools
+import importlib
 import math
 import sys
 from typing import TYPE_CHECKING
@@ -35,6 +36,11 @@ import atheris
 
 if TYPE_CHECKING:
     from typing import Any
+
+# Imported before instrument_imports(): protobuf 7.37 and later load this
+# large generated module while onnx registers its descriptors, and
+# instrumenting it adds about 1.4 GB to the harness's memory under ASan.
+importlib.import_module("google.protobuf.descriptor_pb2")
 
 with atheris.instrument_imports():
     import onnx
