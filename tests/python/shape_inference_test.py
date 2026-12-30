@@ -623,7 +623,9 @@ class TestShapeInference(TestShapeInferenceHelper):
             self._inferred(graph)
 
     @staticmethod
-    def _model_with_output_type_attribute(op, inputs, **attrs) -> onnx.ModelProto:
+    def _model_with_output_type_attribute(
+        op, inputs, opset_imports=None, **attrs
+    ) -> onnx.ModelProto:
         # Regression models for #5960: the output type comes from an attribute.
         return make_model(
             make_graph(
@@ -634,7 +636,8 @@ class TestShapeInference(TestShapeInferenceHelper):
                     for name in inputs
                 ],
                 [make_empty_tensor_value_info("y")],
-            )
+            ),
+            opset_imports=opset_imports,
         )
 
     _DISALLOWED_OUTPUT_TYPE_ATTRIBUTES = pytest.mark.parametrize(
@@ -675,6 +678,53 @@ class TestShapeInference(TestShapeInferenceHelper):
             onnx.shape_inference.infer_shapes(
                 model, check_type=True, strict_mode=strict_mode
             )
+
+    @pytest.mark.parametrize(
+        ("op", "version", "inputs", "attrs"),
+        [
+            *(
+                ("Cast", version, ["x"], {"to": TensorProto.FLOAT16})
+                for version in all_versions_for("Cast")
+            ),
+            # Cast allows BFLOAT16 only since opset 13.
+            *(
+                ("Cast", version, ["x"], {"to": TensorProto.BFLOAT16})
+                for version in all_versions_for("Cast")
+                if version >= 13
+            ),
+            # QuantizeLinear has output_dtype only since opset 21.
+            *(
+                ("QuantizeLinear", version, ["x", "s"], {"output_dtype": dtype})
+                for version in all_versions_for("QuantizeLinear")
+                if version >= 21
+                for dtype in (TensorProto.INT16, TensorProto.UINT4)
+            ),
+            *(
+                (
+                    "RandomNormal",
+                    version,
+                    [],
+                    {"dtype": TensorProto.DOUBLE, "shape": [2]},
+                )
+                for version in (1, 22)
+            ),
+        ],
+    )
+    def test_allowed_output_type_attribute(self, op, version, inputs, attrs) -> None:
+        # check_type=True bypasses the validation of output types set from attributes.
+        model = self._model_with_output_type_attribute(
+            op,
+            inputs,
+            opset_imports=[make_opsetid(ONNX_DOMAIN, version)],
+            **attrs,
+        )
+        inferred = onnx.shape_inference.infer_shapes(
+            model, check_type=False, strict_mode=True
+        )
+        expected_type = next(
+            attrs[name] for name in ("to", "output_dtype", "dtype") if name in attrs
+        )
+        assert inferred.graph.output[0].type.tensor_type.elem_type == expected_type
 
     @pytest.mark.parametrize("version", all_versions_for("CastLike"))
     def test_cast_like(self, version) -> None:
