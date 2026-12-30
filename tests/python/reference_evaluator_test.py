@@ -6322,6 +6322,37 @@ class TestReferenceEvaluator:
         assert got.shape == expected.shape
         assert_array_equal(got.astype(np.float64), expected.astype(np.float64))
 
+    @pytest.mark.parametrize("dtype", [np.int32, np.int64, np.uint32, np.uint64])
+    @pytest.mark.parametrize("opset", [13, 18, onnx_opset_version()])
+    @pytest.mark.parametrize(
+        "op, data, expected",
+        [
+            ("ReduceMean", [1, 2], 1),
+            ("ReduceMean", [2, 3, 3], 2),
+            ("ReduceMean", [-1, -2], -1),
+            ("ReduceMean", [-7, 2], -2),
+            ("ReduceL2", [1, 2], 2),
+            ("ReduceL2", [2, 3], 3),
+            ("ReduceL2", [-3, 4], 5),
+        ],
+    )
+    def test_reduce_discards_fraction_of_integer_result(
+        self, op, data, expected, opset, dtype
+    ):
+        if min(data) < 0 and np.issubdtype(dtype, np.unsignedinteger):
+            pytest.skip("negative values need a signed type")
+        tensor_type = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(dtype))
+        X = make_tensor_value_info("X", tensor_type, [len(data)])
+        Y = make_tensor_value_info("Y", tensor_type, [])
+        model = make_model(
+            make_graph([make_node(op, ["X"], ["Y"], keepdims=0)], "g", [X], [Y]),
+            opset_imports=[make_opsetid("", opset)],
+        )
+        check_model(model)
+        got = ReferenceEvaluator(model).run(None, {"X": np.array(data, dtype=dtype)})[0]
+        assert got.dtype == dtype
+        assert got == expected
+
     @pytest.mark.parametrize("op", ["ReduceLogSum", "ReduceLogSumExp"])
     @pytest.mark.parametrize("opset", [13, 18, onnx_opset_version()])
     def test_reduce_log_sum_ops_reject_integer_input(self, op, opset):
