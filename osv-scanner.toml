@@ -1,0 +1,15 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Keep this exception aligned with .vex/onnx.openvex.json and reassess it if
+# ONNX's Pillow usage changes or a patched Pillow version becomes available.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = """
+ONNX's reference ImageDecoder opens images, converts them to RGB or grayscale,
+and returns NumPy arrays. Neither this path nor ONNX's image test-data generation
+invokes the affected ImageMath division or modulo operations. See the
+CVE-2026-137940 statement in .vex/onnx.openvex.json. This assessment covers
+Pillow as used by ONNX, not downstream applications' direct ImageMath usage.
+"""
