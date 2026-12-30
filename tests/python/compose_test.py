@@ -715,6 +715,86 @@ class TestComposeFunctions:
                 n.name == _prefixed(prefix, name) for g in pfx_graphs for n in g.node
             )
 
+    def test_add_prefix_subgraph_referencing_outer_initializers(self) -> None:
+        """Tests that subgraphs referencing outer initializers are renamed before recursion
+        so they do not collide with prefixed graph inputs.
+        """
+        model = _load_model(
+            """
+            <
+                ir_version: 8,
+                opset_import: [ "" : 18 ]
+            >
+            agraph (bool cond, float[1] x, float[1] y) => (float[1] out)
+            <float[1] p_x = {7.0}, float[1] p_y = {2.0}>
+            {
+                out = If (cond) <
+                    then_branch = then_g () => (float[1] z_then) {
+                        z_then = Sub(p_x, p_y)
+                    },
+                    else_branch = else_g () => (float[1] z_else) {
+                        z_else = Sub(x, y)
+                    }
+                >
+            }
+            """
+        )
+
+        prefixed = compose.add_prefix(model, "p_")
+        checker.check_model(prefixed)
+
+        assert [init.name for init in prefixed.graph.initializer] == ["p_p_x", "p_p_y"]
+        branches = {attr.name: attr.g for attr in prefixed.graph.node[0].attribute}
+        assert list(branches["then_branch"].node[0].input) == ["p_p_x", "p_p_y"]
+        assert list(branches["else_branch"].node[0].input) == ["p_x", "p_y"]
+
+        ref = ReferenceEvaluator(prefixed)
+        x_val = np.array([2.0], dtype=np.float32)
+        y_val = np.array([7.0], dtype=np.float32)
+        results = [
+            float(
+                ref.run(None, {"p_cond": np.array(c), "p_x": x_val, "p_y": y_val})[0][0]
+            )
+            for c in (True, False)
+        ]
+        assert results == [5.0, -5.0]
+
+        single_init_model = _load_model(
+            """
+            <
+                ir_version: 8,
+                opset_import: [ "" : 18 ]
+            >
+            agraph (bool cond, float[1] x) => (float[1] out)
+            <float[1] p_x = {7.0}>
+            {
+                out = If (cond) <
+                    then_branch = then_g () => (float[1] z_then) {
+                        z_then = Sub(x, p_x)
+                    },
+                    else_branch = else_g () => (float[1] z_else) {
+                        z_else = Identity(x)
+                    }
+                >
+            }
+            """
+        )
+
+        prefixed_single = compose.add_prefix(single_init_model, "p_")
+        checker.check_model(prefixed_single)
+
+        assert [init.name for init in prefixed_single.graph.initializer] == ["p_p_x"]
+        single_branches = {
+            attr.name: attr.g for attr in prefixed_single.graph.node[0].attribute
+        }
+        assert list(single_branches["then_branch"].node[0].input) == ["p_x", "p_p_x"]
+
+        ref_single = ReferenceEvaluator(prefixed_single)
+        (res_single,) = ref_single.run(
+            None, {"p_cond": np.array(True), "p_x": np.array([2.0], dtype=np.float32)}
+        )
+        assert float(res_single[0]) == -5.0
+
     def test_add_prefix_all(self) -> None:
         """Tests prefixing all names in the graph"""
         self._test_add_prefix(True, True, True, True, True, True)
