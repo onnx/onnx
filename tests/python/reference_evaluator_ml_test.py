@@ -283,6 +283,26 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert_allclose(got, expected, rtol=1e-6)
 
     @pytest.mark.parametrize("norm", ["MAX", "L1", "L2"])
+    @pytest.mark.parametrize("shape", [(0,), (3, 0), (0, 4), (0, 0)])
+    @pytest.mark.parametrize(
+        "tensor_type",
+        [TensorProto.FLOAT, TensorProto.DOUBLE, TensorProto.INT32, TensorProto.INT64],
+    )
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_normalizer_empty_input(self, norm, shape, tensor_type):
+        X = make_tensor_value_info("X", tensor_type, shape)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, shape)
+        node = make_node("Normalizer", ["X"], ["Y"], norm=norm, domain="ai.onnx.ml")
+        graph = make_graph([node], "ml", [X], [Y])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+
+        x = np.empty(shape, dtype=onnx.helper.tensor_dtype_to_np_dtype(tensor_type))
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+        assert got.shape == shape
+        assert got.dtype == np.float32
+
+    @pytest.mark.parametrize("norm", ["MAX", "L1", "L2"])
     @pytest.mark.parametrize(
         "dtype,tensor_type",
         [
