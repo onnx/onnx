@@ -58,6 +58,8 @@ T GetScalarValueFromTensor(const ONNX_NAMESPACE::TensorProto* t) {
 
 void MatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, int input1Idx, int input2Idx);
 
+void CumulativeOpShapeInference(ONNX_NAMESPACE::InferenceContext& ctx);
+
 void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx);
 
 int64_t MathOpTwoIntegers(std::string_view op_type, int64_t a, int64_t b);

@@ -1536,7 +1536,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             {types::UInt32, types::UInt64, types::Int32, types::Int64, types::Float, types::Double},
             "Input can be of any tensor type.")
         .TypeConstraint("T2", {types::Int32, types::Int64}, "axis tensor can be int32 or int64 only")
-        .TypeAndShapeInferenceFunction(ONNX_NAMESPACE::propagateShapeAndTypeFromFirstInput));
+        .TypeAndShapeInferenceFunction(defs::math::utils::CumulativeOpShapeInference));
 
 static TensorProto ToDimensionOneFloatTensor_old(float value) {
   auto t = ToTensor(std::vector<float>({value}));

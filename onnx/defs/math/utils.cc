@@ -545,4 +545,30 @@ Generates a {name} window as described in the paper https://ieeexplore.ieee.org/
   };
 }
 
+void CumulativeOpShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
+  propagateShapeAndTypeFromFirstInput(ctx);
+  if (!hasNInputShapes(ctx, 1) || !ctx.hasInput(1)) {
+    return;
+  }
+  const TensorProto* axis_tensor = ctx.getInputData(1);
+  if (axis_tensor == nullptr || axis_tensor->data_location() == TensorProto::EXTERNAL) {
+    return;
+  }
+  if (axis_tensor->data_type() != TensorProto::INT32 && axis_tensor->data_type() != TensorProto::INT64) {
+    return;
+  }
+  const auto& dims = axis_tensor->dims();
+  if (std::any_of(dims.begin(), dims.end(), [](int64_t dim) { return dim != 1; })) {
+    return;
+  }
+  const int64_t rank = getInputShape(ctx, 0).dim_size();
+  if (rank == 0) {
+    return;
+  }
+  const int64_t axis = GetScalarValueFromTensor<int64_t>(axis_tensor);
+  if (axis < -rank || axis >= rank) {
+    fail_shape_inference("axis ", axis, " is outside [-", rank, ", ", rank - 1, "] for the input tensor.");
+  }
+}
+
 } // namespace ONNX_NAMESPACE::defs::math::utils
