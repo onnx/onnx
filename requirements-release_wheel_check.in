@@ -1,0 +1,5 @@
+# Tools for validating built wheels in the release workflows.
+# requirements-release_wheel_check.txt pins them with hashes; regenerate it with the
+# command at its top after changing this file.
+abi3audit
+check-wheel-contents

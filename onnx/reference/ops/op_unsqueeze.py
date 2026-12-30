@@ -17,9 +17,7 @@ class Unsqueeze_1(OpRun):
         elif isinstance(axes, list):
             axes = tuple(axes)
         if isinstance(axes, (tuple, list)):
-            sq = data
-            for a in axes:
-                sq = np.expand_dims(sq, axis=a)
+            sq = np.expand_dims(data, axis=axes)
         else:
             raise TypeError("axes cannot be None for operator Unsqueeze (Unsqueeze_1).")
         return (sq,)

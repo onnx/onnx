@@ -447,7 +447,7 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
     // labels in alphabetic order (by ASCII value consistent with numpy, so Z < a).
     // Exclude any labels that occurred more than once, as these cancel out.
     for (const auto& [label, dim_idx] : label_maps) {
-      if (repeated_labels.count(label) == 0) {
+      if (!repeated_labels.contains(label)) {
         *output_shape.add_dim() = dims_value.dim(dim_idx);
       }
     }
