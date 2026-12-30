@@ -19,6 +19,7 @@ from onnx import (
     checker,
     compose,
     helper,
+    inliner,
     parser,
     version_converter,
 )
@@ -409,6 +410,100 @@ class TestComposeFunctions:
             ("com.microsoft", 1),
             ("custom", 1),
         ]
+
+    @pytest.mark.parametrize(
+        ("ir_version", "domain", "overload", "expect_overlap"),
+        [
+            pytest.param(9, "other", "first", False, id="ir9-different-domain"),
+            pytest.param(9, "local", "second", True, id="ir9-different-overload"),
+            pytest.param(10, "local", "second", False, id="ir10-different-overload"),
+            pytest.param(10, "other", "first", False, id="different-domain"),
+            pytest.param(10, "local", "", False, id="default-overload"),
+            pytest.param(10, "local", "first", True, id="duplicate"),
+        ],
+    )
+    def test_merge_models_local_function_identity(
+        self, ir_version: int, domain: str, overload: str, expect_overlap: bool
+    ) -> None:
+        def make_model(
+            input_name: str, output_name: str, domain: str, overload: str, op: str
+        ) -> ModelProto:
+            opset = helper.make_opsetid("", 13)
+            function = helper.make_function(
+                domain,
+                "Transform",
+                ["x"],
+                ["y"],
+                [helper.make_node(op, ["x"], ["y"])],
+                [opset],
+                overload=overload,
+            )
+            graph = helper.make_graph(
+                [
+                    helper.make_node(
+                        "Transform",
+                        [input_name],
+                        [output_name],
+                        domain=domain,
+                        overload=overload,
+                    )
+                ],
+                "graph",
+                [helper.make_tensor_value_info(input_name, TensorProto.FLOAT, [1])],
+                [helper.make_tensor_value_info(output_name, TensorProto.FLOAT, [1])],
+            )
+            return helper.make_model(
+                graph,
+                ir_version=ir_version,
+                opset_imports=[opset, helper.make_opsetid(domain, 1)],
+                functions=[function],
+            )
+
+        m1 = make_model("input", "intermediate", "local", "first", "Relu")
+        m2 = make_model("mapped", "output", domain, overload, "Neg")
+        checker.check_model(m1, full_check=True)
+        checker.check_model(m2, full_check=True)
+        if expect_overlap:
+            with pytest.raises(ValueError, match="overlapping local function"):
+                compose.merge_models(m1, m2, io_map=[("intermediate", "mapped")])
+            assert m1.functions[0].overload == "first"
+            assert m2.functions[0].overload == overload
+            return
+
+        merged = compose.merge_models(m1, m2, io_map=[("intermediate", "mapped")])
+        assert list(merged.functions) == [m1.functions[0], m2.functions[0]]
+        checker.check_model(merged, full_check=True)
+        evaluator = ReferenceEvaluator(inliner.inline_local_functions(merged))
+        (output,) = evaluator.run(None, {"input": np.array([2.0], dtype=np.float32)})
+        np.testing.assert_array_equal(output, np.array([-2.0], dtype=np.float32))
+
+    @pytest.mark.parametrize(("domain1", "domain2"), [("", "ai.onnx"), ("ai.onnx", "")])
+    def test_merge_models_standard_domain_aliases(
+        self, domain1: str, domain2: str
+    ) -> None:
+        def make_model(name: str, domain: str) -> ModelProto:
+            value = helper.make_tensor_value_info(name, TensorProto.FLOAT, [1])
+            graph = helper.make_graph([], name, [value], [value])
+            opset = helper.make_opsetid("", 13)
+            function = helper.make_function(
+                domain,
+                "Identity",
+                ["x"],
+                ["y"],
+                [helper.make_node("Identity", ["x"], ["y"])],
+                [opset],
+                overload="variant",
+            )
+            return helper.make_model(
+                graph, ir_version=10, opset_imports=[opset], functions=[function]
+            )
+
+        m1, m2 = make_model("a", domain1), make_model("b", domain2)
+        checker.check_model(m1, full_check=True)
+        checker.check_model(m2, full_check=True)
+        with pytest.raises(ValueError, match="overlapping local function"):
+            compose.merge_models(m1, m2, io_map=[])
+        assert (m1.functions[0].domain, m2.functions[0].domain) == (domain1, domain2)
 
     def test_add_prefix_to_inputs_outputs(self) -> None:
         """Tests prefixing inputs and outputs nodes."""
