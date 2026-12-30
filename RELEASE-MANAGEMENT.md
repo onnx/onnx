@@ -64,6 +64,11 @@ Announce the deprecation of official 32-bit Windows (`win32`) wheels in ONNX
 Windows wheels for x86-64 and ARM64 only. The `onnx-weekly` package follows this
 policy when `main` advances to 1.26.
 
+Users who still need Win32 wheels should [open an issue](https://github.com/onnx/onnx/issues/new)
+before ONNX 1.26, describing their use case and what prevents migration to
+64-bit Python. Review this feedback before removing the wheels to assess
+whether continued Win32 wheel publication is needed.
+
 See the [installation guidance](INSTALL.md#win32-wheel-deprecation) for migration
 instructions and the [release checklist](docs/OnnxReleases.md#create-release-branch)
 for the build-matrix transition.

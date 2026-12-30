@@ -36,7 +36,7 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
 
 * After cutting the release branch:
     1. Create PR to set [VERSION_NUMBER](/VERSION_NUMBER) file in `main` to the next future release, `X.Y+1.0`.
-        * When advancing `main` to 1.26.0, remove `cp311-win32` and `cp312-win32` from [the Windows wheel build matrix](../.github/workflows/release_windows_cibw.yml), together with any Win32-only cibuildwheel overrides in [pyproject.toml](../pyproject.toml). Keep the Win32 builds on the 1.25 release branch. Confirm that 1.26 development and release-candidate artifacts contain no `win32` wheels and still include x86-64 and ARM64 wheels.
+        * Before advancing `main` to 1.26.0, review the use cases reported in response to the [Win32 wheel deprecation notice](../INSTALL.md#win32-wheel-deprecation) and assess whether continued Win32 wheel publication is needed. If the removal proceeds, remove `cp311-win32` and `cp312-win32` from [the Windows wheel build matrix](../.github/workflows/release_windows_cibw.yml), together with any Win32-only cibuildwheel overrides in [pyproject.toml](../pyproject.toml). Keep the Win32 builds on the 1.25 release branch. Confirm that 1.26 development and release-candidate artifacts contain no `win32` wheels and still include x86-64 and ARM64 wheels.
     1. Create PR to set `VERSION_NUMBER` file in the new release's branch to `X.Y.Zrc1`.
         * For example the first release candidate for 1.16.0 would be `1.16.0rc1`
     1. Bump opset version for ai.onnx domain in `onnx/defs/operator_sets.h` and `onnx/defs/schema.h` for use by future operator additions and changes.

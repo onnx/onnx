@@ -23,6 +23,12 @@ ONNX 1.25 is the last release series that ships official Python wheels for
 be published. The same change applies to `onnx-weekly` when development moves
 to 1.26.
 
+If your project still needs Win32 wheels, please
+[open an issue](https://github.com/onnx/onnx/issues/new) before ONNX 1.26.
+Describe your project, how it uses ONNX, and what prevents migration to 64-bit
+Python. We will review this feedback before removing the wheels to assess
+whether continued Win32 wheel publication is needed.
+
 To continue receiving ONNX wheels, install 64-bit Python for x86-64 or ARM64
 on a compatible Windows system and recreate your virtual environment with
 that interpreter. A 32-bit Python interpreter on 64-bit Windows still requires
