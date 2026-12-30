@@ -27265,7 +27265,14 @@ This version of the operator has been available since version 22 of the default 
    the tensor according to kernel sizes, stride sizes, and pad lengths.
    Lp pooling consisting of computing the Lp norm on all values of a subset
    of the input tensor according to the kernel size and downsampling the
-   data into the output tensor Y for further processing. The output spatial shape will be following:
+   data into the output tensor Y for further processing. For the input values `x_j` in a window, the output value is:
+   ```
+   y = (sum_j(abs(x_j) ^ p)) ^ (1 / p)
+   ```
+   The absolute value is taken for every `p`, so negative inputs contribute their magnitude also when `p` is odd.
+   Padding contributes zero to the sum.
+
+   The output spatial shape will be following:
    ```
    output_spatial_shape[i] = floor((input_spatial_shape[i] + pad_shape[i] - {kernelSpatialShape}) / strides_spatial_shape[i] + 1)
    ```
@@ -27301,7 +27308,7 @@ This version of the operator has been available since version 22 of the default 
 <dt><tt>kernel_shape</tt> : list of ints (required)</dt>
 <dd>The size of the kernel along each axis.</dd>
 <dt><tt>p</tt> : int (default is 2)</dt>
-<dd>p value of the Lp norm used to pool over the input data.</dd>
+<dd>p value of the Lp norm used to pool over the input data. The result is undefined for values less than 1.</dd>
 <dt><tt>pads</tt> : list of ints</dt>
 <dd>Padding for the beginning and ending along each spatial axis, it can take any value greater than or equal to 0. The value represent the number of pixels added to the beginning and end part of the corresponding axis. `pads` format should be as follow [x1_begin, x2_begin...x1_end, x2_end,...], where xi_begin the number of pixels added at the beginning of axis `i` and xi_end, the number of pixels added at the end of axis `i`. This attribute cannot be used simultaneously with auto_pad attribute. If not present, the padding defaults to 0 along start and end of each spatial axis.</dd>
 <dt><tt>strides</tt> : list of ints</dt>

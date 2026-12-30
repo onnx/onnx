@@ -45,6 +45,24 @@ class LpPool(Base):
         expect(node, inputs=[x], outputs=[y], name="test_lppool_1d_default")
 
     @staticmethod
+    def export_lppool_1d_negative_values() -> None:
+        """input_shape: [1, 1, 3]
+        output_shape: [1, 1, 2]
+        """
+        node = onnx.helper.make_node(
+            "LpPool",
+            inputs=["x"],
+            outputs=["y"],
+            kernel_shape=[2],
+            p=1,
+        )
+        x = np.array([[[-1.0, 2.0, 1.0]]], dtype=np.float32)
+        # The absolute value is taken before summing: |-1| + |2| = 3, |2| + |1| = 3
+        y = np.array([[[3.0, 3.0]]], dtype=np.float32)
+
+        expect(node, inputs=[x], outputs=[y], name="test_lppool_1d_negative_values")
+
+    @staticmethod
     def export_lppool_2d_default() -> None:
         """input_shape: [1, 3, 32, 32]
         output_shape: [1, 3, 31, 31]

@@ -571,7 +571,14 @@ static std::function<void(OpSchema&)> LpPoolOpSchemaGenerator(const char* name) 
  the tensor according to kernel sizes, stride sizes, and pad lengths.
  Lp pooling consisting of computing the Lp norm on all values of a subset
  of the input tensor according to the kernel size and downsampling the
- data into the output tensor Y for further processing. The output spatial shape will be following:
+ data into the output tensor Y for further processing. For the input values `x_j` in a window, the output value is:
+ ```
+ y = (sum_j(abs(x_j) ^ p)) ^ (1 / p)
+ ```
+ The absolute value is taken for every `p`, so negative inputs contribute their magnitude also when `p` is odd.
+ Padding contributes zero to the sum.
+
+ The output spatial shape will be following:
  ```
  output_spatial_shape[i] = floor((input_spatial_shape[i] + pad_shape[i] - {kernelSpatialShape}) / strides_spatial_shape[i] + 1)
  ```
@@ -606,7 +613,10 @@ static std::function<void(OpSchema&)> LpPoolOpSchemaGenerator(const char* name) 
     schema.Attr("auto_pad", conv_auto_pad_doc, AttributeProto::STRING, std::string("NOTSET"));
     schema.Attr("pads", pads_doc, AttributeProto::INTS, OPTIONAL_VALUE);
     schema.Attr(
-        "p", "p value of the Lp norm used to pool over the input data.", AttributeProto::INT, static_cast<int64_t>(2));
+        "p",
+        "p value of the Lp norm used to pool over the input data. The result is undefined for values less than 1.",
+        AttributeProto::INT,
+        static_cast<int64_t>(2));
     schema.Attr(
         "ceil_mode",
         "Whether to use ceil or floor (default) to compute the output shape.",
