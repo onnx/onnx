@@ -73,7 +73,7 @@ class LinearClassifier(OpRunAiOnnxMl):
                 for j in range(scores.shape[1]):
                     scores[i, j] = compute_probit(scores[i, j])
         else:
-            raise NotImplementedError("Unknown post_transform: '{post_transform}'.")
+            raise NotImplementedError(f"Unknown post_transform: '{post_transform}'.")
 
         if scores.shape[1] > 1:
             labels = np.argmax(scores, axis=1)
@@ -90,11 +90,9 @@ class LinearClassifier(OpRunAiOnnxMl):
                     .ravel()
                 )
             elif classlabels_strings is not None:
-                labels = (
-                    np.where(scores >= threshold, classlabels_strings[0], "")
-                    .astype(np.int64)
-                    .ravel()
-                )
+                labels = np.where(
+                    scores >= threshold, classlabels_strings[0], ""
+                ).ravel()
             else:
                 labels = (scores >= threshold).astype(np.int64).ravel()
         return (labels, scores.astype(np.float32))
