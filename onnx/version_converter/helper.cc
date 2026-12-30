@@ -6,6 +6,10 @@
 
 #include "onnx/version_converter/helper.h"
 
+#include <cstdint>
+#include <limits>
+#include <ranges>
+#include <string>
 #include <vector>
 
 namespace ONNX_NAMESPACE::version_conversion {
@@ -76,5 +80,79 @@ void assertInputsAvailable(const ArrayRef<Value*>& inputs, const char* name, uin
     ONNX_ASSERTM(inputs[i]->has_sizes(), "Shape of input ", i, " is not available.")
     assertNotParams(inputs[i]->sizes());
   }
+}
+
+int64_t getValidatedAxis(const Node* node, const Value* input, int64_t default_axis) {
+  const int64_t axis = node->hasAttribute(kaxis) ? node->i(kaxis) : default_axis;
+  if (input->has_sizes()) {
+    const auto rank = static_cast<int64_t>(input->sizes().size());
+    ONNX_ASSERTM(
+        axis >= -rank && axis < rank,
+        "'axis' must be in [-rank, rank) for an input of rank ",
+        rank,
+        ". Its actual value is: ",
+        axis)
+  } else {
+    ONNX_ASSERTM(
+        axis >= std::numeric_limits<int>::min() && axis <= std::numeric_limits<int>::max(),
+        "'axis' is out of range. Its actual value is: ",
+        axis)
+  }
+  return axis;
+}
+
+EnclosingGraphScope::EnclosingGraphScope(const Graph* graph) {
+  stack().push_back(graph);
+}
+
+EnclosingGraphScope::~EnclosingGraphScope() {
+  stack().pop_back();
+}
+
+const std::vector<const Graph*>& EnclosingGraphScope::graphs() {
+  return stack();
+}
+
+std::vector<const Graph*>& EnclosingGraphScope::stack() {
+  thread_local std::vector<const Graph*> graphs;
+  return graphs;
+}
+
+const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
+  const Node* producer = value->node();
+  if (producer->kind() == kConstant && (producer->domain().empty() || producer->domain() == "ai.onnx")) {
+    return producer->hasAttribute(kvalue) ? &producer->t(kvalue) : nullptr;
+  }
+  if (graph.is_constant_initializer(value)) {
+    const auto it = graph.getInitializer(value->uniqueName());
+    return it != graph.initializers().end() ? &*it : nullptr;
+  }
+  if (producer->kind() != kCaptured) {
+    return nullptr;
+  }
+  // Look the captured name up in the enclosing graphs, innermost first. A
+  // graph that captures the name itself defers to the graphs around it.
+  const std::string& name = value->uniqueName();
+  for (const Graph* scope : std::views::reverse(EnclosingGraphScope::graphs())) {
+    const Graph& outer = *scope;
+    for (const Value* input : outer.inputs()) {
+      if (input->uniqueName() == name) {
+        // A graph input, including an initializer that an input may override.
+        return nullptr;
+      }
+    }
+    const auto initializer = outer.getInitializer(name);
+    if (initializer != outer.initializers().end()) {
+      return &*initializer;
+    }
+    for (const Node* node : outer.nodes()) {
+      for (const Value* output : node->outputs()) {
+        if (output->uniqueName() == name && node->kind() != kCaptured) {
+          return FindConstantTensor(outer, output);
+        }
+      }
+    }
+  }
+  return nullptr;
 }
 } // namespace ONNX_NAMESPACE::version_conversion

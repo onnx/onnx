@@ -3,7 +3,9 @@
 # Look up a dependency by name in sbom.cdx.json and set URL, SHA256, and VERSION
 # variables in the caller's scope. For example:
 #   sbom_get_dep("abseil-cpp" _absl)
-# sets _absl_URL, _absl_SHA256, _absl_VERSION.
+# sets _absl_URL, _absl_SHA256, _absl_VERSION. _SHA256 holds whatever is in the
+# component's first "hashes" entry verbatim (e.g. a git-fetched dependency like
+# nanobind records a pinned commit SHA-1 there, not a tarball's SHA-256).
 function(sbom_get_dep dep_name prefix)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sbom.cdx.json" _sbom)
   string(JSON _count LENGTH "${_sbom}" "components")
@@ -17,7 +19,7 @@ function(sbom_get_dep dep_name prefix)
       string(JSON _version GET "${_sbom}" "components" ${_i} "version")
       set(${prefix}_URL "${_url}" PARENT_SCOPE)
       set(${prefix}_VERSION "${_version}" PARENT_SCOPE)
-      # SHA256 is optional (e.g. git-only deps like nanobind).
+      # hashes is optional; some components may not have a pinned hash recorded.
       string(JSON _hash_count ERROR_VARIABLE _err LENGTH "${_sbom}" "components" ${_i} "hashes")
       if(_hash_count AND _hash_count GREATER 0)
         string(JSON _sha256 GET "${_sbom}" "components" ${_i} "hashes" 0 "content")
@@ -75,6 +77,13 @@ function(add_onnx_hardening_flags target)
       target_compile_options(${target} PRIVATE -ftrivial-auto-var-init=zero)
     endif()
 
+    # Warn about any Unicode bidirectional control characters ("Trojan Source").
+    # GCC 12+ only; ONNX sources are written left-to-right.
+    check_cxx_compiler_flag(-Wbidi-chars=any COMPILER_SUPPORTS_BIDI_CHARS)
+    if(COMPILER_SUPPORTS_BIDI_CHARS)
+      target_compile_options(${target} PRIVATE -Wbidi-chars=any)
+    endif()
+
     # _FORTIFY_SOURCE requires optimization and conflicts with sanitizers
     if(NOT ONNX_USE_ASAN)
       target_compile_options(${target} PRIVATE
@@ -85,6 +94,12 @@ function(add_onnx_hardening_flags target)
 
     # C++ standard library assertions
     target_compile_definitions(${target} PRIVATE _GLIBCXX_ASSERTIONS)
+    # libc++ equivalent, e.g. on macOS (libc++ 18+; older versions ignore it).
+    # Keep a hardening mode the caller already selected.
+    if(NOT CMAKE_CXX_FLAGS MATCHES "_LIBCPP_HARDENING_MODE")
+      target_compile_definitions(${target} PRIVATE
+        _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
+    endif()
 
     # Stack clash protection (Linux only - not supported on macOS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -197,11 +212,6 @@ function(add_onnx_compile_options target)
       endif()
     endif()
   endforeach()
-  # Prevent "undefined symbol: _ZNSt10filesystem7__cxx114path14_M_split_cmptsEv"
-  # (std::filesystem::__cxx11::path::_M_split_cmpts()) on gcc 8
-  if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
-    target_link_libraries(${target} PRIVATE "-lstdc++fs")
-  endif()
 
   if(ONNX_USE_ASAN)
     if(TARGET Sanitizer::address)

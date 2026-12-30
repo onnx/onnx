@@ -49,7 +49,9 @@ Bugs are tracked as [GitHub issues](https://github.com/onnx/onnx/issues). Most b
 
 ## Contributing code
 
-You can submit a pull request (PR) with your code. The [SIG](community/sigs.md) or [Working Group](community/working-groups.md) that is responsible for the area of the project your PR touches will review it and merge once any comments are addressed.
+You can submit a pull request (PR) with your code. The [SIG](community/sigs.md) or [Working Group](community/working-groups.md) that is responsible for the area of the project your PR touches will review it and merge once any comments are addressed. See [Code review](#code-review) for what reviewers check and what a PR needs before it can be merged.
+
+If you are new to ONNX, issues labeled [good first issue](https://github.com/onnx/onnx/labels/good%20first%20issue) are small, well-scoped tasks that are a good place to start. Comment on the issue to let others know you are working on it.
 
 ### Pixi-based development
 
@@ -211,14 +213,23 @@ pytest
 
 Some functionalities are tested with googletest. Those tests are listed in `tests/cpp`, and include tests for shape inference, data propagation, parser, and others.
 
-To run them, first build ONNX with `-DONNX_BUILD_TESTS=1` or `ONNX_BUILD_TESTS=1 pip install -e . -v`.
+To run them, first build ONNX with `ONNX_BUILD_TESTS=1 pip install -e . -v`.
+On Windows PowerShell, set `$env:ONNX_BUILD_TESTS = "1"` before running
+`pip install -e . -v`.
 
-##### Linux and MacOS
+##### Linux
 
 The cpp tests require dynamically linking to built libraries.
 
 ```sh
-export LD_LIBRARY_PATH="./.setuptools-cmake-build/:$LD_LIBRARY_PATH"
+export LD_LIBRARY_PATH="./.setuptools-cmake-build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+.setuptools-cmake-build/onnx_gtests
+```
+
+##### macOS
+
+```sh
+export DYLD_LIBRARY_PATH="./.setuptools-cmake-build${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 .setuptools-cmake-build/onnx_gtests
 ```
 
@@ -228,6 +239,42 @@ export LD_LIBRARY_PATH="./.setuptools-cmake-build/:$LD_LIBRARY_PATH"
 # If you set DEBUG=1, use `.setuptools-cmake-build\Debug\onnx_gtests.exe` instead
 .setuptools-cmake-build\Release\onnx_gtests.exe
 ```
+
+## Code review
+
+Every change to `main` goes through a pull request and is reviewed before it is merged. Changes cannot be pushed to `main` directly.
+
+### Who reviews
+
+Reviewers are assigned automatically from [CODEOWNERS](CODEOWNERS). The [Architecture & Infra SIG](https://github.com/onnx/sigs/tree/main/infra) approvers own the repository by default, including the security-sensitive code paths: the checker, model loading and serialization, external data handling, and the fuzz harnesses. Operator definitions, shape inference, the reference implementation and the backend test data are owned by the [Operators SIG](https://github.com/onnx/sigs/tree/main/operators) approvers, and the `community/` folder by the Steering Committee. Anyone may review a PR and is encouraged to do so; an approval counts toward merging only when it comes from an approver of the affected area. Approver roles are described in [community/readme.md](community/readme.md).
+
+### Merge requirements
+
+A PR can be merged into `main` only when all of the following hold. GitHub enforces each of them:
+
+- At least one approval, including an approval from a code owner of every area the PR changes.
+- No approval is older than the latest push. Pushing new commits dismisses earlier approvals, so the final diff is always reviewed.
+- All review conversations are resolved.
+- Every commit has a DCO sign-off (see [DCO](#dco)).
+- The required CI checks pass (`DCO`, `clang-tidy`, `Enforce style`, the lint jobs and the required test job). Reviewers also expect the remaining CI jobs to pass, see [CIPipelines.md](docs/CIPipelines.md).
+
+PRs are merged as a single squashed commit.
+
+New operators and new versions of existing operators additionally need sign-off from at least two Operators SIG contributors, as described in [AddNewOp.md](docs/AddNewOp.md#sign-off).
+
+### What reviewers check
+
+Reviewers use the following checklist. Authors can save a round trip by checking it themselves before asking for review.
+
+- **Purpose**: The PR description explains what changes and why, and fills in the sections of the [pull request template](.github/pull_request_template.md). The human author confirms they have reviewed the whole PR, including any parts produced with AI tools.
+- **Correctness and tests**: New behavior and bug fixes come with tests (`pytest` and, for C++ changes, googletest; see [Testing](#testing)). Bug fixes include a regression test where practical.
+- **Specification and compatibility**: Changes to operator semantics follow [Versioning.md](docs/Versioning.md#operator-versioning). A released operator version is never changed; a breaking change adds a new version in a new opset, keeps the previous schema in `old.cc`, and adds a version converter adapter. Changes to the IR or protobuf files follow the IR versioning rules in the same document.
+- **Generated files**: Operator docs, test data and protobuf variants are regenerated with `pixi run gen-all` (or the commands in [Auto generated files](#auto-generated-files)) and committed with the change, never edited by hand.
+- **Security**: Code that parses untrusted models, reads files or follows external data paths validates sizes, offsets and paths, and does not widen what an untrusted model can reach. The threat model in [AssuranceCase.md](docs/AssuranceCase.md) defines what is in scope. Vulnerabilities themselves are reported privately according to [SECURITY.md](SECURITY.md), not in a PR.
+- **Dependencies**: New or updated dependencies are justified, have a compatible license, and pass the dependency review check. GitHub Actions are pinned to a full commit SHA.
+- **Style and docs**: Code follows the [Coding style](#coding-style) and passes `lintrunner`. User-visible changes update the relevant documentation.
+
+A reviewer who requests changes explains what is needed. If authors and reviewers cannot agree, the question goes to the owning SIG, which decides as described in [Decision making](community/readme.md#decision-making).
 
 ## DCO
 

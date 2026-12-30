@@ -28,11 +28,9 @@ class Reshape_4_5 final : public RemoveConsumedInputs {
     for (int64_t shape : node->is(kshape)) {
       data.emplace_back(shape);
     }
-    // Add value as input to node
-    Node* constant = graph->create(kConstant);
-    constant->insertBefore(node);
-    constant->t_(kvalue, t);
-    node->addInput(constant->output());
+    // Add shape tensor as an initializer (Constant-1 in opset 5 only supports float types).
+    Value* shape_value = graph->addInitializerAndCreateValue(t);
+    node->addInput(shape_value);
     // Remove kshape attribute
     node->removeAttribute(kshape);
   }

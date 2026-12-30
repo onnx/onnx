@@ -20,6 +20,13 @@ repos:
 
   - repo: local
     hooks:
+      - id: python-test-filenames
+        name: Check Python test filenames
+        language: fail
+        entry: Name Python test modules <name>_test.py under tests/python/.
+        files: '^tests/python/(.*/)?test_[^/]*\.py$'
+        exclude: '_test\.py$'
+
       - id: pixi-install
         name: pixi-install
         entry: pixi install -e default -e reuse
@@ -82,6 +89,13 @@ repos:
         types: [text]
         require_serial: true
         exclude: "^docs/docsgen/"
+
+      - id: notice-check
+        name: notice check (NOTICE matches sbom.cdx.json)
+        entry: pixi run python tools/check_notice.py
+        language: system
+        files: "^(NOTICE|sbom\\.cdx\\.json|tools/check_notice\\.py)$"
+        pass_filenames: false
 
       # REUSE license compliance
       - id: reuse

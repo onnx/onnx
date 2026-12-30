@@ -6,8 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # ONNX Security Assurance Case
 
-**Version:** 1.2
-**Date:** August 2026
+**Version:** 1.3
+**Date:** December 2026
 **Project:** ONNX (Open Neural Network Exchange)
 **Scope:** ONNX Core (`onnx/onnx`) and the produced Python wheel
 
@@ -85,7 +85,7 @@ A malicious model references external tensor data via attacker-controlled file p
 |--------|---------|
 | Static analysis | CodeQL (GitHub Advanced Security), Clang Static Analyzer, sonarcloud |
 | Dynamic analysis | ASan, MSan, UBSan, TSan in CI build matrix |
-| Fuzzing | Early stage — OSS-Fuzz harnesses ([onnx/fuzz](https://github.com/onnx/onnx/tree/main/onnx/fuzz)) cover the checker, model loader, text parser, shape inference, version converter, and compose; reference evaluator and external-data parsing are not yet covered. A short smoke run of these harnesses is part of this repo's CI ([fuzz.yml](https://github.com/onnx/onnx/blob/main/.github/workflows/fuzz.yml)); the full OSS-Fuzz continuous campaigns run separately and are not surfaced here |
+| Fuzzing | Early stage — OSS-Fuzz harnesses ([onnx/fuzz](https://github.com/onnx/onnx/tree/main/onnx/fuzz)) cover the checker, model loader, text parser, shape inference, version converter, compose, and filesystem-aware external-data read/write paths; the reference evaluator is not yet covered. The external-data harness checks path forms, links, duplicate and unknown metadata, offset/length bounds, multi-tensor writes, and `ModelContainer` against a protected sentinel. A short smoke run of these harnesses is part of this repo's CI ([fuzz.yml](https://github.com/onnx/onnx/blob/main/.github/workflows/fuzz.yml)); full sanitizer-backed campaigns run separately in OSS-Fuzz, whose [ONNX build status](https://oss-fuzz-build-logs.storage.googleapis.com/index.html#onnx) is public |
 | Dependency scanning | Dependabot, OpenSSF Scorecard |
 
 
@@ -98,12 +98,26 @@ A malicious model references external tensor data via attacker-controlled file p
 **Build & distribution**: artifacts signed with Sigstore; PyPI Trusted Publishing with 2FA required for maintainers; SHA256 checksums published; actions pinned to SHA in CI.
 
 
+## Review Log
+
+Each revision of this assurance case, newest first. The Review Cycle below says when the next review is due.
+
+| Version | Date | Change |
+|---------|------|--------|
+| 1.3 | December 2026 | Aligned the version and dates in the header and footer; added this review log. |
+| 1.2 | October 2026 | Security Testing: added the filesystem-aware external-data fuzz harness ([#8659](https://github.com/onnx/onnx/pull/8659)). |
+| 1.2 | August 2026 | General scope: corrected the assurances given for model validation and loading ([#8276](https://github.com/onnx/onnx/pull/8276)). |
+| 1.1 | July 2026 | Security Testing: added the `fuzz_compose` harness and the CI fuzz smoke run ([#8158](https://github.com/onnx/onnx/pull/8158)). |
+| 1.1 | June 2026 | Simplified the assurance case and the vulnerability disclosure handling ([#8100](https://github.com/onnx/onnx/pull/8100)). |
+| 1.0 | February 2026 | Initial assurance case: threat model, secure design principles, CWE mitigations, security testing and processes ([#7679](https://github.com/onnx/onnx/pull/7679)). |
+
+
 ## References
 
 - ONNX Security Policy: https://github.com/onnx/onnx/blob/main/SECURITY.md
 - ONNX IR Spec: https://github.com/onnx/onnx/blob/main/docs/IR.md
 - Model Checker: https://github.com/onnx/onnx/blob/main/onnx/checker.cc
-- OpenSSF Best Practices: https://bestpractices.coreinfrastructure.org/
+- OpenSSF Best Practices: https://www.bestpractices.dev/projects/3313
 - SLSA Framework: https://slsa.dev/
 - CWE Top 25: https://cwe.mitre.org/top25/
 - Saltzer & Schroeder Principles: https://web.mit.edu/Saltzer/www/publications/protection/
@@ -111,5 +125,5 @@ A malicious model references external tensor data via attacker-controlled file p
 ---
 
 **Document Maintainer**: ONNX Architecture & Infrastructure SIG
-**Last Updated**: June 2026
+**Last Updated**: December 2026
 **Review Cycle**: Annual (or upon significant architectural changes)
