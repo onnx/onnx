@@ -27,8 +27,8 @@ class RNNHelper:
         for i in required_inputs:
             assert i in params, f"Missing Required Input: {i}"
 
-        self.num_directions = params[str(W)].shape[0]
-        self.direction = params.get(DIRECTION, "forward")
+        self.num_directions: int = params[str(W)].shape[0]
+        self.direction: str = params.get(DIRECTION, "forward")
 
         hidden_size = params[R].shape[-1]
 
@@ -53,12 +53,12 @@ class RNNHelper:
                 (self.num_directions, batch_size, hidden_size), dtype=x.dtype
             )
 
-        self.X = x
-        self.W = params[W]
-        self.R = params[R]
-        self.B = b
-        self.H_0 = h_0
-        self.LAYOUT = layout
+        self.X: np.ndarray = x
+        self.W: np.ndarray = params[W]
+        self.R: np.ndarray = params[R]
+        self.B: np.ndarray = b
+        self.H_0: np.ndarray = h_0
+        self.LAYOUT: int = layout
 
     def f(self, x: np.ndarray) -> np.ndarray:
         return np.tanh(x)

@@ -31,8 +31,8 @@ class LSTMHelper:
         for i in required_inputs:
             assert i in params, f"Missing Required Input: {i}"
 
-        self.num_directions = params[W].shape[0]
-        self.direction = params.get(DIRECTION, "forward")
+        self.num_directions: int = params[W].shape[0]
+        self.direction: str = params.get(DIRECTION, "forward")
 
         hidden_size = params[R].shape[-1]
 
@@ -71,14 +71,14 @@ class LSTMHelper:
                 (self.num_directions, batch_size, hidden_size), dtype=x.dtype
             )
 
-        self.X = x
-        self.W = params[W]
-        self.R = params[R]
-        self.B = b
-        self.P = p
-        self.H_0 = h_0
-        self.C_0 = c_0
-        self.LAYOUT = layout
+        self.X: np.ndarray = x
+        self.W: np.ndarray = params[W]
+        self.R: np.ndarray = params[R]
+        self.B: np.ndarray = b
+        self.P: np.ndarray = p
+        self.H_0: np.ndarray = h_0
+        self.C_0: np.ndarray = c_0
+        self.LAYOUT: int = layout
 
     def f(self, x: np.ndarray) -> np.ndarray:
         return 1 / (1 + np.exp(-x))
