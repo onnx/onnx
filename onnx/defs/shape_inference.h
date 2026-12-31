@@ -904,6 +904,20 @@ static constexpr T narrow(U u) {
   return result;
 }
 
+// Checks the rank of a constant input against what the operator text allows. Shape inference
+// reads the values of such an input as a flat list, so a tensor of a higher rank would
+// otherwise be accepted and a shape reported for a node no runtime can execute.
+inline void checkInitializerRank(const TensorProto& tensor, const char* input_name, int min_rank, int max_rank) {
+  const int rank = tensor.dims_size();
+  if (rank < min_rank || rank > max_rank) {
+    if (min_rank == max_rank) {
+      fail_shape_inference("Input '", input_name, "' must have rank ", min_rank, " but has rank ", rank, ".");
+    }
+    fail_shape_inference(
+        "Input '", input_name, "' must have a rank between ", min_rank, " and ", max_rank, " but has rank ", rank, ".");
+  }
+}
+
 inline void checkInputRank(const InferenceContext& ctx, size_t input_index, int expected_rank) {
   // We check the rank only if a rank is known for the input:
   if (hasInputShape(ctx, input_index)) {
