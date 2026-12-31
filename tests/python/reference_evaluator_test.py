@@ -6823,6 +6823,27 @@ class TestReferenceEvaluator:
         assert got.shape == (0,)
         assert got.dtype == np.int64
 
+    @pytest.mark.parametrize(
+        ("dtype", "values", "attributes", "expected"),
+        [
+            (np.int64, [-(2**53 + 1), 2**53 + 1], {}, [-(2**53 + 1), 2**53 + 1]),
+            (np.uint64, [2**63 + 3], {"bias": 0.5}, [2**63 + 2]),
+            (np.uint64, [2**63 + 3], {"bias": float(2**63)}, [3]),
+            (
+                np.int64,
+                [-(2**53 + 1), -(2**53), 2**53, 2**53 + 1],
+                {"lambd": float(2**53), "bias": 0.5},
+                [-(2**53), 0, 0, 2**53],
+            ),
+            (np.int32, [-4, -1, 0, 1, 4], {"bias": 2.5}, [-1, 1, 0, -1, 1]),
+        ],
+    )
+    def test_shrink_integer(self, dtype, values, attributes, expected):
+        node = make_node("Shrink", ["X"], ["Y"], **attributes)
+        x = np.array(values, dtype=dtype)
+        got = ReferenceEvaluator(node).run(None, {"X": x})[0]
+        assert_array_equal(got, np.array(expected, dtype=dtype), strict=True)
+
     def test_dynamic_quantize_linear(self):
         feeds = {
             "X": np.array(
