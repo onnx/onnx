@@ -1697,6 +1697,44 @@ class TestFunctionsAndSubGraphs:
         model = parser.parse_model(model_text)
         self._check(model, [model.functions[0].node[0]])
 
+    def test_function_subgraph_initializer(self) -> None:
+        model_text = """
+           <ir_version: 8,  opset_import: ["": 15, "local": 1]>
+           agraph (bool flag) => (float[4096] Y)
+            {
+              Y = local.choose(flag)
+            }
+
+            <opset_import: ["" : 15],  domain: "local">
+            choose (flag) => (Y) {
+              Y = If (flag) <
+                then_branch = g1 () => (float[4096] Y_then) {
+                    Y_then = Identity (tensor)
+                },
+                else_branch = g2 () => (float[4096] Y_else) {
+                    Y_else = Neg (tensor)
+                }
+              >
+           }
+        """
+        model = parser.parse_model(model_text)
+        for attr in model.functions[0].node[0].attribute:
+            attr.g.initializer.append(self._tensor)
+
+        onnx.save_model(
+            model, self._model_file_path, save_as_external_data=True, size_threshold=0
+        )
+
+        saved = onnx.load_model(self._model_file_path, load_external_data=False)
+        for attr in saved.functions[0].node[0].attribute:
+            self._check_is_external(attr.g.initializer[0])
+
+        loaded = onnx.load_model(self._model_file_path)
+        for attr in loaded.functions[0].node[0].attribute:
+            tensor = attr.g.initializer[0]
+            self._check_is_internal(tensor)
+            assert tensor.raw_data == self._tensor.raw_data
+
     def test_subgraph(self) -> None:
         model_text = """
            <ir_version: 7,  opset_import: ["": 15, "local": 1]>
