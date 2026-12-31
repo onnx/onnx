@@ -7899,13 +7899,17 @@ class TestReferenceEvaluator:
 
     @pytest.mark.parametrize(
         "x",
-        [np.zeros((2, 3), dtype=np.float32), -np.zeros((4,), dtype=np.float32)],
-        ids=["all_zero", "negative_zero"],
+        [
+            np.zeros((2, 3), dtype=np.float32),
+            -np.zeros((4,), dtype=np.float32),
+            np.zeros((0, 3), dtype=np.float32),
+        ],
+        ids=["all_zero", "negative_zero", "empty"],
     )
     def test_dynamic_quantize_linear_zero_input(self, x):
-        # An all-zero input has an empty (adjusted) range: the scale must be 1,
-        # not 0 (which would make x / y_scale a division by zero), with a zero
-        # point of 0 and an all-zero quantized output.
+        # An all-zero or empty input has an empty (adjusted) range: the scale
+        # must be 1, not 0 (which would make x / y_scale a division by zero),
+        # with a zero point of 0 and an all-zero quantized output.
         model = self._dynamic_quantize_linear_model()
         y, scale, zp = ReferenceEvaluator(model).run(None, {"X": x})
         assert y.dtype == np.uint8
@@ -7919,8 +7923,12 @@ class TestReferenceEvaluator:
 
     @pytest.mark.parametrize(
         "x",
-        [np.zeros((2, 3), dtype=np.float32), -np.zeros((4,), dtype=np.float32)],
-        ids=["all_zero", "negative_zero"],
+        [
+            np.zeros((2, 3), dtype=np.float32),
+            -np.zeros((4,), dtype=np.float32),
+            np.zeros((0, 3), dtype=np.float32),
+        ],
+        ids=["all_zero", "negative_zero", "empty"],
     )
     @skip_if_no_onnxruntime
     def test_dynamic_quantize_linear_zero_input_matches_onnxruntime(self, x):
