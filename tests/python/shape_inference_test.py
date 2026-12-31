@@ -11959,6 +11959,100 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize(
+        "equation", ["bij,bjk->bik", "...ij,...jk->...ik", "...ij,...jk"]
+    )
+    @pytest.mark.parametrize(
+        ("batch_x", "batch_y", "expected"),
+        [
+            (1, 7, 7),
+            (7, 1, 7),
+            (1, 0, 0),
+            (0, 1, 0),
+            (1, "N", "N"),
+            ("N", 1, "N"),
+            ("N", 7, 7),
+            (7, "N", 7),
+            ("N", "N", "N"),
+            # Either dimension may turn out to be 1, so the size is unknown.
+            ("N", "M", "unk__0"),
+            ("N", None, "unk__0"),
+        ],
+    )
+    def test_einsum_broadcast_between_inputs(
+        self, equation: str, batch_x, batch_y, expected
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (batch_x, 2, 3)),
+                ("y", TensorProto.FLOAT, (batch_y, 3, 4)),
+            ],
+            [make_node("Einsum", ["x", "y"], ["z"], equation=equation)],
+            [],
+        )
+        inferred = {vi.name: vi for vi in self._inferred(graph).graph.value_info}
+        # _assert_inferred can't tell size 0 from a symbolic dimension.
+        assert inferred["z"] == make_tensor_value_info(
+            "z", TensorProto.FLOAT, (expected, 2, 4)
+        )
+
+    def test_einsum_broadcast_three_inputs(self) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (1, 2)),
+                ("y", TensorProto.FLOAT, ("N", 3)),
+                ("z", TensorProto.FLOAT, (5, 4)),
+            ],
+            [make_node("Einsum", ["x", "y", "z"], ["w"], equation="bi,bj,bk->bijk")],
+            [],
+        )
+        self._assert_inferred(
+            graph, [make_tensor_value_info("w", TensorProto.FLOAT, (5, 2, 3, 4))]
+        )
+
+    @pytest.mark.parametrize(
+        ("equation", "shape_x", "shape_y", "expected"),
+        [
+            ("ii,i->i", (1, 1), (5,), (5,)),
+            ("i,ii->i", (5,), (1, 1), (5,)),
+            # Both dimensions of a diagonal have the same size, whatever their names.
+            ("ii,j->ij", ("N", "M"), (4,), ("N", 4)),
+        ],
+    )
+    def test_einsum_broadcast_diagonal(
+        self, equation: str, shape_x, shape_y, expected
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, shape_x), ("y", TensorProto.FLOAT, shape_y)],
+            [make_node("Einsum", ["x", "y"], ["z"], equation=equation)],
+            [],
+        )
+        self._assert_inferred(
+            graph, [make_tensor_value_info("z", TensorProto.FLOAT, expected)]
+        )
+
+    @pytest.mark.parametrize("equation", ["bij,bjk->bik", "...ij,...jk->...ik"])
+    @pytest.mark.parametrize(
+        ("shape_x", "shape_y"),
+        [
+            ((2, 2, 3), (5, 3, 4)),
+            # The mismatched dimension is summed over.
+            ((2, 2, 3), (2, 5, 4)),
+        ],
+    )
+    def test_einsum_incompatible_dimensions_raises(
+        self, equation: str, shape_x, shape_y
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, shape_x), ("y", TensorProto.FLOAT, shape_y)],
+            [make_node("Einsum", ["x", "y"], ["z"], equation=equation)],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match="Incompatible dimensions"
+        ):
+            self._inferred(graph)
+
+    @pytest.mark.parametrize(
         ("shape_x", "shape_y", "equation", "error_message"),
         [
             # The second ellipsis covers more dimensions than the first. This

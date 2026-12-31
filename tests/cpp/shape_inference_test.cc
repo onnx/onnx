@@ -747,6 +747,33 @@ agraph (float[256, 768, 3] x) => (z1, z2)
   shape_inference::InferShapes(model);
 }
 
+TEST(ShapeInferenceTest, EinsumBroadcastsBetweenOperands) {
+  for (const std::string equation : {"bij,bjk->bik", "...ij,...jk->...ik"}) {
+    const std::string modelStr = R"ONNX(
+<ir_version: 8, opset_import: [ "" : 17 ]>
+agraph (float[1, 2, 3] x, float[0, 3, 4] y) => (z)
+{
+    z = Einsum<equation = ")ONNX" +
+        equation + R"ONNX(">(x, y)
+}
+)ONNX";
+    ModelProto model;
+    const auto status = OnnxParser::Parse(model, modelStr);
+    ASSERT_TRUE(status.IsOK()) << status.ErrorMessage();
+    auto* x_type = model.mutable_graph()->mutable_input(0)->mutable_type()->mutable_tensor_type();
+    x_type->mutable_shape()->mutable_dim(0)->set_denotation("DATA_BATCH");
+    shape_inference::InferShapes(model);
+
+    const auto& shape = model.graph().output(0).type().tensor_type().shape();
+    ASSERT_EQ(shape.dim_size(), 3) << equation;
+    EXPECT_TRUE(shape.dim(0).has_dim_value()) << equation;
+    EXPECT_EQ(shape.dim(0).dim_value(), 0) << equation;
+    EXPECT_EQ(shape.dim(0).denotation(), "DATA_BATCH") << equation;
+    EXPECT_EQ(shape.dim(1).dim_value(), 2) << equation;
+    EXPECT_EQ(shape.dim(2).dim_value(), 4) << equation;
+  }
+}
+
 TEST(ShapeInferenceTest, UntypedInputIdempotence) {
   // A graph with an untyped input should not crash on repeated InferShapes calls.
   ModelProto model;

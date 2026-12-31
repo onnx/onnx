@@ -277,6 +277,19 @@ void QLinearMatMulShapeInference(ONNX_NAMESPACE::InferenceContext& ctx) {
   MatMulShapeInference(ctx, 0, 3);
 }
 
+// Broadcasts `operand_dim` into `dim`, which holds the same dimension of the operands before it.
+static void broadcastEinsumDim(
+    const ONNX_NAMESPACE::TensorShapeProto_Dimension& operand_dim,
+    ONNX_NAMESPACE::TensorShapeProto_Dimension& dim) {
+  ONNX_NAMESPACE::TensorShapeProto lhs, rhs, result;
+  *lhs.add_dim() = dim;
+  *rhs.add_dim() = operand_dim;
+  bidirectionalBroadcastShapeInference(lhs, rhs, result);
+  // Take over only the size, so that `dim` keeps its denotation.
+  dim.clear_value();
+  mergeInDimensionInfo(result.dim(0), dim, 0);
+}
+
 static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::string_view equation) {
   // Only accept letters for indices
   auto is_letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
@@ -372,12 +385,9 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
           }
         } else {
           for (size_t i = 0; i < ellipsis_dims; i++) {
-            const auto shape_dim = shape.dim(static_cast<int>(index + i - num_illegal_char));
-            auto* const current_dim = ellipsis_dims_value.mutable_dim(static_cast<int>(i));
-            if (shape_dim.has_dim_value() && current_dim->has_dim_value() &&
-                shape_dim.dim_value() > current_dim->dim_value() && current_dim->dim_value() == 1) {
-              current_dim->set_dim_value(shape_dim.dim_value());
-            }
+            broadcastEinsumDim(
+                shape.dim(static_cast<int>(index + i - num_illegal_char)),
+                *ellipsis_dims_value.mutable_dim(static_cast<int>(i)));
           }
         }
         index += 3; // skip the ellipsis
@@ -393,12 +403,17 @@ static void einsumShapeInference(ONNX_NAMESPACE::InferenceContext& ctx, std::str
             ". Only letters and one ellipsis are allowed.");
       }
 
-      const auto inserted = label_maps.emplace(term[index], num_labels).second;
+      const auto& label_dim = shape.dim(static_cast<int>(index + ellipsis_dims - num_illegal_char));
+      const auto [it, inserted] = label_maps.emplace(term[index], num_labels);
       if (inserted) {
-        *dims_value.add_dim() = shape.dim(static_cast<int>(index + ellipsis_dims - num_illegal_char));
+        *dims_value.add_dim() = label_dim;
         ++num_labels;
       } else {
         repeated_labels.insert(term[index]);
+        // A label repeated within a term selects a diagonal: its dimensions are equal and do not broadcast.
+        if (term.find(term[index]) == index) {
+          broadcastEinsumDim(label_dim, *dims_value.mutable_dim(it->second));
+        }
       }
       ++index;
     }
