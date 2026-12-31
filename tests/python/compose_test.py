@@ -19,6 +19,7 @@ from onnx import (
     checker,
     compose,
     helper,
+    numpy_helper,
     parser,
     version_converter,
 )
@@ -676,6 +677,38 @@ class TestComposeFunctions:
                             subgraph_n1.output, subgraph_n0.output, strict=True
                         ):
                             assert _prefixed(prefix, output_n0) == output_n1
+
+    def test_add_prefix_attribute_subgraph_outer_initializer(self) -> None:
+        """A subgraph reading an initializer of the outer graph must use its new name."""
+        C = helper.make_tensor_value_info("C", TensorProto.BOOL, [])
+        X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [2])
+        Y = helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])
+        then_out = helper.make_tensor_value_info("T", TensorProto.FLOAT, [2])
+        else_out = helper.make_tensor_value_info("E", TensorProto.FLOAT, [2])
+        cond = helper.make_node(
+            "If",
+            inputs=["C"],
+            outputs=["Y"],
+            then_branch=helper.make_graph(
+                [helper.make_node("Add", ["X", "W"], ["T"])], "then", [], [then_out]
+            ),
+            else_branch=helper.make_graph(
+                [helper.make_node("Sub", ["X", "W"], ["E"])], "else", [], [else_out]
+            ),
+        )
+        W = numpy_helper.from_array(np.array([10, 20], dtype=np.float32), name="W")
+        graph = helper.make_graph([cond], "graph", [C, X], [Y], initializer=[W])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+        checker.check_model(model, full_check=True)
+
+        prefixed = compose.add_prefix(model, "p/")
+        checker.check_model(prefixed, full_check=True)
+        then_branch = prefixed.graph.node[0].attribute[0].g
+        assert list(then_branch.node[0].input) == ["p/X", "p/W"]
+        (y,) = ReferenceEvaluator(prefixed).run(
+            None, {"p/C": np.array(True), "p/X": np.ones(2, dtype=np.float32)}
+        )
+        np.testing.assert_allclose(y, np.array([11, 21], dtype=np.float32))
 
     def test_add_prefix_attribute_multiple_subgraphs(self) -> None:
         """Tests prefixing attribute's repeated graphs field."""
