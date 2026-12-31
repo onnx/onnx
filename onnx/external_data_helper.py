@@ -410,10 +410,14 @@ def _recursive_attribute_processor(
             yield from func(graph)
 
 
-def _get_initializer_tensors_from_graph(graph: GraphProto, /) -> Iterable[TensorProto]:
-    """Create an iterator of initializer tensors from ONNX model graph."""
-    yield from graph.initializer
-    for node in graph.node:
+def _get_initializer_tensors_from_graph(
+    graph_or_function: GraphProto | FunctionProto, /
+) -> Iterable[TensorProto]:
+    """Create an iterator of initializer tensors from an ONNX model graph/function."""
+    # A function has no initializers of its own, but its subgraphs may have some.
+    if isinstance(graph_or_function, GraphProto):
+        yield from graph_or_function.initializer
+    for node in graph_or_function.node:
         for attribute in node.attribute:
             yield from _recursive_attribute_processor(
                 attribute, _get_initializer_tensors_from_graph
@@ -423,6 +427,8 @@ def _get_initializer_tensors_from_graph(graph: GraphProto, /) -> Iterable[Tensor
 def _get_initializer_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
     """Create an iterator of initializer tensors from ONNX model."""
     yield from _get_initializer_tensors_from_graph(onnx_model_proto.graph)
+    for function in onnx_model_proto.functions:
+        yield from _get_initializer_tensors_from_graph(function)
 
 
 def _get_attribute_tensors_from_graph(
