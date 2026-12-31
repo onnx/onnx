@@ -17,37 +17,13 @@ class OneHotEncoder(OpRunAiOnnxMl):
         else:
             raise RuntimeError("No encoding was defined.")
 
-        shape = x.shape
-        new_shape = (*shape, len(classes))
-        res = np.zeros(new_shape, dtype=np.float32)
-        if len(x.shape) == 1:
-            for i, v in enumerate(x):
-                j = classes.get(v, -1)
-                if j >= 0:
-                    res[i, j] = 1.0
-        elif len(x.shape) == 2:
-            for a, row in enumerate(x):
-                for i, v in enumerate(row):
-                    j = classes.get(v, -1)
-                    if j >= 0:
-                        res[a, i, j] = 1.0
-        else:
-            raise RuntimeError(f"This operator is not implemented shape {x.shape}.")
-
-        if not zeros:
-            red = res.sum(axis=len(res.shape) - 1)
-            if np.min(red) == 0:
-                rows = []
-                for i, val in enumerate(red):
-                    if val == 0:
-                        rows.append({"row": i, "value": x[i]})
-                        if len(rows) > 5:
-                            break
-                msg = "\n".join(str(_) for _ in rows)
+        res = np.zeros((*x.shape, len(classes)), dtype=np.float32)
+        for index, value in np.ndenumerate(x):
+            category = classes.get(value)
+            if category is not None:
+                res[(*index, category)] = 1.0
+            elif not zeros:
                 raise RuntimeError(
-                    f"One observation did not have any defined category.\n"
-                    f"classes: {classes}\nfirst rows:\n"
-                    f"{msg}\nres:\n{res[:5]}\nx:\n{x[:5]}"
+                    f"One observation did not have any defined category at index {index}."
                 )
-
         return (res,)

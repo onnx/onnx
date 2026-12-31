@@ -514,6 +514,42 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert expected.tolist() == got.tolist()
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "x,zeros,raises",
+        [
+            (np.array(2, dtype=np.int64), 0, False),
+            (np.array([[[2, 1], [3, 2]]], dtype=np.int64), 1, False),
+            (np.empty((2, 0), dtype=np.int64), 0, False),
+            (np.array([[1, 3]], dtype=np.int64), 0, True),
+        ],
+    )
+    def test_one_hot_encoder_input_shape(self, x, zeros, raises):
+        node = make_node(
+            "OneHotEncoder",
+            ["X"],
+            ["Y"],
+            domain="ai.onnx.ml",
+            zeros=zeros,
+            cats_int64s=[2, 1],
+        )
+        graph = make_graph(
+            [node],
+            "ml",
+            [make_tensor_value_info("X", TensorProto.INT64, x.shape)],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [*x.shape, 2])],
+        )
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model, full_check=True)
+        sess = ReferenceEvaluator(model)
+        if raises:
+            with pytest.raises(RuntimeError, match="did not have any defined category"):
+                sess.run(None, {"X": x})
+            return
+        got = sess.run(None, {"X": x})[0]
+        expected = (x[..., None] == [2, 1]).astype(np.float32)
+        np.testing.assert_array_equal(got, expected, strict=True)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_linear_regressor(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None])
