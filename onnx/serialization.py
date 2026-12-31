@@ -105,7 +105,9 @@ class _ProtobufSerializer(ProtoSerializer):
                 if proto.ByteSize() > onnx.checker.MAXIMUM_PROTOBUF:
                     raise ValueError(
                         "The proto size is larger than the 2 GB limit. "
-                        "Please use save_as_external_data to save tensors separately from the model file."
+                        "Please use save_as_external_data to save tensors separately from the model file. "
+                        "If large weights are stored as raw data in node attributes, consider setting "
+                        "convert_attribute=True when saving the model with save_as_external_data=True."
                     ) from e
                 raise
             return result
