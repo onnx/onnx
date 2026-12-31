@@ -6,7 +6,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from onnx import checker, defs, helper, inliner, numpy_helper, parser
+from onnx import (
+    TensorProto,
+    TypeProto,
+    checker,
+    defs,
+    helper,
+    inliner,
+    numpy_helper,
+    parser,
+)
 from onnx.reference import ReferenceEvaluator
 
 
@@ -363,9 +372,10 @@ class TestInliner:
         for e, a in zip(expected, actual, strict=True):
             np.testing.assert_array_equal(e, a)
 
-    def test_sequence_map_with_unknown_additional_input_type(self):
-        # Whether to index an additional input depends on it being a sequence, so
-        # the call must be kept when its type is unknown.
+    @pytest.mark.parametrize("inputs", ["S, local", "local, S"])
+    def test_sequence_map_with_unknown_input_type(self, inputs):
+        # The body depends on which inputs are sequences, so the call must be kept
+        # when the type of any of them is unknown.
         model = parser.parse_model(
             """
             <ir_version: 10, opset_import: [ "" : 21 ]>
@@ -374,7 +384,7 @@ class TestInliner:
                 T = If (cond) <
                     then_branch = then_graph () => (seq(float[2]) out) {
                         local = Identity (S)
-                        out = SequenceMap (S, local) <
+                        out = SequenceMap (INPUTS) <
                             body = add (float[2] a, float[2] b) => (float[2] c) {
                                 c = Add (a, b)
                             }
@@ -385,7 +395,7 @@ class TestInliner:
                     }
                 >
             }
-        """
+        """.replace("INPUTS", inputs)
         )
         inlined = inliner.inline_selected_functions(
             model, [("", "SequenceMap")], inline_schema_functions=True
@@ -396,7 +406,50 @@ class TestInliner:
         )
         assert [n.op_type for n in branch.node] == ["Identity", "SequenceMap"]
 
-    def test_sequence_map_inlining_rejects_missing_input_type(self):
+    @pytest.mark.parametrize("known", [(True, False), (False, True), (False, False)])
+    def test_sequence_map_function_is_empty_for_unknown_input_type(self, known):
+        # A body that cannot be built must not be returned partially.
+        node = parser.parse_node(
+            """
+            T = SequenceMap (A, B) <
+                body = add (float[2] a, float[2] b) => (float[2] c) {
+                    c = Add (a, b)
+                }
+            >
+            """
+        ).SerializeToString()
+        sequence = helper.make_sequence_type_proto(
+            helper.make_tensor_type_proto(TensorProto.FLOAT, [2])
+        )
+        schema = defs.get_schema("SequenceMap", 17)
+
+        types = [sequence.SerializeToString()] * 2
+        assert schema.get_context_dependent_function(node, types)
+
+        types = [(sequence if k else TypeProto()).SerializeToString() for k in known]
+        assert not schema.get_context_dependent_function(node, types)
+        assert not schema.get_context_dependent_function_with_opset_version(
+            17, node, types
+        )
+
+    def test_sequence_map_function_rejects_non_sequence_input(self):
+        node = parser.parse_node(
+            """
+            T = SequenceMap (A) <
+                body = body (float a) => (float b) {
+                    b = Identity (a)
+                }
+            >
+            """
+        )
+        tensor = helper.make_tensor_type_proto(TensorProto.FLOAT, [])
+        schema = defs.get_schema("SequenceMap", 17)
+        with pytest.raises(ValueError, match="Expected a sequence type"):
+            schema.get_context_dependent_function(
+                node.SerializeToString(), [tensor.SerializeToString()]
+            )
+
+    def test_sequence_map_inlining_keeps_call_with_missing_input_type(self):
         model = parser.parse_model(
             """
             <ir_version: 13, opset_import: [ "" : 17 ]>
@@ -412,10 +465,10 @@ class TestInliner:
         model.graph.input[0].ClearField("type")
         model.graph.output[0].ClearField("type")
 
-        with pytest.raises(ValueError, match="Expected a sequence type"):
-            inliner.inline_selected_functions(
-                model, [], exclude=True, inline_schema_functions=True
-            )
+        inlined = inliner.inline_selected_functions(
+            model, [], exclude=True, inline_schema_functions=True
+        )
+        assert [node.op_type for node in inlined.graph.node] == ["SequenceMap"]
 
     def test_inline_ignores_constant_without_outputs(self):
         model = parser.parse_model(

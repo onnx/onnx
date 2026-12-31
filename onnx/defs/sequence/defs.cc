@@ -364,12 +364,6 @@ static void SequenceMapInferenceFunction(InferenceContext& ctx) {
 
 static bool
 BuildSequenceMapBodyFunc(const FunctionBodyBuildContext& ctx, const OpSchema& schema, FunctionProto& functionProto) {
-  schema.BuildFunction(functionProto);
-
-  // variadic input/outputs will be expanded
-  functionProto.clear_input();
-  functionProto.clear_output();
-
   const auto* const body_attr = ctx.getAttribute("body");
   if (!body_attr || !body_attr->has_g())
     ONNX_THROW_EX(std::invalid_argument("Invalid ``body`` argument. Expected a graph"));
@@ -388,10 +382,26 @@ BuildSequenceMapBodyFunc(const FunctionBodyBuildContext& ctx, const OpSchema& sc
   if (!ctx.hasInput(0))
     ONNX_THROW_EX(std::invalid_argument("Input 0 expected but not provided"));
 
-  const auto* const first_input_type = ctx.getInputType(0);
-  // A serialized input may be present without type metadata.
-  if (first_input_type == nullptr || !first_input_type->has_sequence_type())
+  for (int i = 1; i < ninputs; i++) {
+    if (!ctx.hasInput(i))
+      ONNX_THROW_EX(std::invalid_argument(MakeString("Input ", i, " expected but not provided")));
+  }
+
+  // Sequences are indexed in the loop body and tensors are passed as they are, so
+  // no correct body exists while the type of an input is unknown. Check this before
+  // modifying functionProto, so that callers never see a partially built function.
+  for (int i = 0; i < ninputs; i++) {
+    if (ctx.getInputType(i) == nullptr)
+      return false;
+  }
+  if (!ctx.getInputType(0)->has_sequence_type())
     ONNX_THROW_EX(std::invalid_argument("Expected a sequence type for input 0"));
+
+  schema.BuildFunction(functionProto);
+
+  // variadic input/outputs will be expanded
+  functionProto.clear_input();
+  functionProto.clear_output();
 
   auto const& schema_inputs = schema.inputs();
   auto const& input_0_name = schema_inputs[0].GetName();
@@ -399,12 +409,6 @@ BuildSequenceMapBodyFunc(const FunctionBodyBuildContext& ctx, const OpSchema& sc
 
   *functionProto.add_input() = input_0_name;
   for (int i = 1; i < ninputs; i++) {
-    if (!ctx.hasInput(i))
-      ONNX_THROW_EX(std::invalid_argument(MakeString("Input ", i, " expected but not provided")));
-    // Sequences are indexed in the loop body and tensors are passed as they are,
-    // so no correct body exists while the type of an input is unknown.
-    if (ctx.getInputType(i) == nullptr)
-      return false;
     *functionProto.add_input() = MakeString(input_1_name, "_", i);
   }
 
