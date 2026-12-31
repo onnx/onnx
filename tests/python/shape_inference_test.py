@@ -10544,6 +10544,94 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    @pytest.mark.parametrize(
+        "version,indices_dtype",
+        [
+            (13, TensorProto.INT64),
+            (29, TensorProto.INT64),
+            (29, TensorProto.INT32),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "data_shape,indices_shape",
+        [
+            ((), (1,)),
+            ((2, 3), ()),
+        ],
+    )
+    def test_gathernd_reject_scalar_inputs(
+        self, version, indices_dtype, data_shape, indices_shape
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, data_shape),
+                ("indices", indices_dtype, indices_shape),
+            ],
+            [make_node("GatherND", ["x", "indices"], ["y"])],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError,
+            match="need to have rank larger than 0",
+        ):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize(
+        "version,indices_dtype",
+        [
+            (13, TensorProto.INT64),
+            (29, TensorProto.INT64),
+            (29, TensorProto.INT32),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "batch_dims,valid_shape,invalid_shape,expected_shape",
+        [
+            (0, (5, 3), (5, 4), (5,)),
+            (1, (2, 2), (2, 3), (2,)),
+        ],
+    )
+    def test_gathernd_index_tuple_rank_boundary(
+        self,
+        version,
+        indices_dtype,
+        batch_dims,
+        valid_shape,
+        invalid_shape,
+        expected_shape,
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (2, 3, 4)),
+                ("indices", indices_dtype, valid_shape),
+            ],
+            [make_node("GatherND", ["x", "indices"], ["y"], batch_dims=batch_dims)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, expected_shape)],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (2, 3, 4)),
+                ("indices", indices_dtype, invalid_shape),
+            ],
+            [make_node("GatherND", ["x", "indices"], ["y"], batch_dims=batch_dims)],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError,
+            match="must not be larger than the rank",
+        ):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
     def test_gathernd_12_reject_negative_batch_dims(self) -> None:
         graph = self._make_graph(
             [
