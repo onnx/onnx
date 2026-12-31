@@ -949,6 +949,90 @@ class TestShapeInference(TestShapeInferenceHelper):
             opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
         )
 
+    # Opset 18 uses the Concat-13 schema; test it explicitly as a model opset.
+    @pytest.mark.parametrize("version", [11, 13, 18])
+    @pytest.mark.parametrize(
+        ("axis", "x_shape", "y_shape", "expected_shape"),
+        [
+            (-2, (2, 3), (4, 3), (6, 3)),
+            (-1, (2, 3), (2, 4), (2, 7)),
+            (0, (0, 3), (2, 3), (2, 3)),
+        ],
+    )
+    def test_concat_axis_boundaries(
+        self, version, axis, x_shape, y_shape, expected_shape
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, x_shape), ("y", TensorProto.FLOAT, y_shape)],
+            [make_node("Concat", ["x", "y"], ["z"], axis=axis)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("z", TensorProto.FLOAT, expected_shape)],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", [11, 13, 18])
+    @pytest.mark.parametrize("axis", [-3, 2])
+    def test_concat_axis_out_of_range(self, version, axis) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 3)), ("y", TensorProto.FLOAT, (4, 3))],
+            [make_node("Concat", ["x", "y"], ["z"], axis=axis)],
+            [],
+        )
+        with pytest.raises(
+            onnx.shape_inference.InferenceError, match=r"axis must be in"
+        ):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
+    @pytest.mark.parametrize("version", [11, 13, 18])
+    @pytest.mark.parametrize(
+        ("axis", "x_shape", "y_shape", "expected_shape"),
+        [
+            (1, (None, 2), ("a", 3), ("a", 5)),
+            (0, (2, None), (3, 4), (5, 4)),
+            (1, (2, None), (2, None), (2, None)),
+        ],
+    )
+    def test_concat_unknown_and_symbolic_dimensions(
+        self, version, axis, x_shape, y_shape, expected_shape
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, x_shape), ("y", TensorProto.FLOAT, y_shape)],
+            [make_node("Concat", ["x", "y"], ["z"], axis=axis)],
+            [],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("z", TensorProto.FLOAT, expected_shape)],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
+    @pytest.mark.parametrize("version", [11, 13, 18])
+    @pytest.mark.parametrize(
+        ("axis", "x_shape", "y_shape", "message"),
+        [
+            (0, (2, 3), (2, 3, 3), "All inputs to Concat must have same rank"),
+            (1, (2, 3), (3, 3), "Can't merge shape info"),
+            (0, (-1, 3), (2, 3), "Negative dimension value on Concat axis"),
+        ],
+    )
+    def test_concat_invalid_input_shapes(
+        self, version, axis, x_shape, y_shape, message
+    ) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, x_shape), ("y", TensorProto.FLOAT, y_shape)],
+            [make_node("Concat", ["x", "y"], ["z"], axis=axis)],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=message):
+            self._inferred(
+                graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+            )
+
     @pytest.mark.parametrize("version", all_versions_for("Reshape"))
     def test_reshape_dynamic_shape_known_rank(self, version) -> None:
         self.skipIf(version < 14, "Rank inference is added from Version 14")
