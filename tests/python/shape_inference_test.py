@@ -1012,6 +1012,28 @@ class TestShapeInference(TestShapeInferenceHelper):
         )
 
     @pytest.mark.parametrize("version", [11, 13, 18])
+    def test_concat_unknown_axis_dim_is_unset_not_zero(self, version) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (2, None)),
+                ("y", TensorProto.FLOAT, (2, None)),
+            ],
+            [make_node("Concat", ["x", "y"], ["z"], axis=1)],
+            [],
+        )
+        inferred = self._inferred(
+            graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)]
+        )
+        outputs = {
+            vi.name: vi for vi in [*inferred.graph.value_info, *inferred.graph.output]
+        }
+        axis_dim = outputs["z"].type.tensor_type.shape.dim[1]
+        # An unset dim_value reads as 0, so _assert_inferred alone cannot
+        # distinguish unknown from an incorrectly inferred zero length.
+        # Inference leaves this dim symbolic, never a concrete dim_value.
+        assert axis_dim.WhichOneof("value") != "dim_value"
+
+    @pytest.mark.parametrize("version", [11, 13, 18])
     @pytest.mark.parametrize(
         ("axis", "x_shape", "y_shape", "message"),
         [
