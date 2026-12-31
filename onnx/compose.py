@@ -451,20 +451,22 @@ def merge_models(
     return model
 
 
+def _local_value_names(graph: GraphProto) -> set[str]:
+    """Returns names locally defined in graph's lexical value scope."""
+    local_names = {entry.name for entry in graph.input}
+    local_names.update(init.name for init in graph.initializer)
+    for sparse_init in graph.sparse_initializer:
+        local_names.add(sparse_init.values.name)
+    for node in graph.node:
+        local_names.update(node.output)
+    return local_names
+
+
 def _subgraph_name_map(
     outer_name_map: dict[str, str], sub_graph: GraphProto
 ) -> dict[str, str]:
     """Returns a copy of outer_name_map excluding names locally defined in sub_graph."""
-    local_names = {entry.name for entry in sub_graph.input}
-    local_names.update(init.name for init in sub_graph.initializer)
-    for sparse_init in sub_graph.sparse_initializer:
-        local_names.add(sparse_init.values.name)
-        # indices.name is not in ONNX lexical scope, but add_prefix_graph shares one
-        # flat name_map across value refs and sparse indices, so exclude it to keep
-        # rename_initializers=False intact.
-        local_names.add(sparse_init.indices.name)
-    for node in sub_graph.node:
-        local_names.update(node.output)
+    local_names = _local_value_names(sub_graph)
     return {k: v for k, v in outer_name_map.items() if k and k not in local_names}
 
 
@@ -566,13 +568,14 @@ def add_prefix_graph(
             name_map[sparse_init.values.name] = _prefixed(
                 prefix, sparse_init.values.name
             )
-            name_map[sparse_init.indices.name] = _prefixed(
-                prefix, sparse_init.indices.name
-            )
+            if sparse_init.HasField("indices"):
+                sparse_init.indices.name = _prefixed(prefix, sparse_init.indices.name)
 
-    if rename_value_infos:
-        for entry in g.value_info:
-            name_map[entry.name] = _prefixed(prefix, entry.name)
+    local_value_names = (
+        _local_value_names(g) | {o.name for o in g.output}
+        if rename_value_infos
+        else set()
+    )
 
     for n in g.node:
         for i, output in enumerate(n.output):
@@ -595,12 +598,12 @@ def add_prefix_graph(
     for sparse_initializer in g.sparse_initializer:
         if sparse_initializer.values.name in name_map:
             sparse_initializer.values.name = name_map[sparse_initializer.values.name]
-        if sparse_initializer.indices.name in name_map:
-            sparse_initializer.indices.name = name_map[sparse_initializer.indices.name]
 
     for value_info in g.value_info:
         if value_info.name in name_map:
             value_info.name = name_map[value_info.name]
+        elif rename_value_infos and value_info.name not in local_value_names:
+            value_info.name = _prefixed(prefix, value_info.name)
 
     return g
 
