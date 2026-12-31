@@ -6778,6 +6778,36 @@ class TestReferenceEvaluator:
         assert got.dtype == np.uint16
         assert_allclose(np.array(1, dtype=np.uint16), got)
 
+    def test_constant_of_shape_attribute_ref(self):
+        opsets = [make_opsetid("", 24), make_opsetid("custom", 1)]
+        node = make_node("ConstantOfShape", ["shape"], ["Y"])
+        node.attribute.append(
+            make_attribute_ref("value", AttributeProto.TENSOR, ref_attr_name="fill")
+        )
+        func = make_function(
+            "custom", "Fill", ["shape"], ["Y"], [node], opsets, ["fill"]
+        )
+        shape = make_tensor_value_info("shape", TensorProto.INT64, [2])
+        out = make_tensor_value_info("out", TensorProto.INT16, [2, 3])
+        call = make_node(
+            "Fill",
+            ["shape"],
+            ["out"],
+            domain="custom",
+            fill=make_tensor("fill", TensorProto.INT16, [1], [-7]),
+        )
+        model = make_model(
+            make_graph([call], "g", [shape], [out]),
+            opset_imports=opsets,
+            functions=[func],
+        )
+        check_model(model)
+        got = ReferenceEvaluator(model).run(
+            None, {"shape": np.array([2, 3], dtype=np.int64)}
+        )[0]
+        assert got.dtype == np.int16
+        assert_array_equal(got, np.full((2, 3), -7, dtype=np.int16))
+
     def test_constant_of_shape_castlike(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, None)
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, None)
