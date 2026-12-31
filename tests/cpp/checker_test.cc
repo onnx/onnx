@@ -22,6 +22,42 @@ using ONNX_NAMESPACE::ScopedFd;
 
 namespace ONNX_NAMESPACE::Test {
 
+TEST(CHECKER, OptionalTensor) {
+  checker::CheckerContext ctx;
+  OptionalProto optional;
+  optional.set_elem_type(OptionalProto::UNDEFINED);
+  checker::check_optional(optional, ctx);
+
+  optional.set_elem_type(OptionalProto::TENSOR);
+  checker::check_optional(optional, ctx);
+
+  auto* tensor = optional.mutable_tensor_value();
+  tensor->set_data_type(TensorProto::FLOAT);
+  tensor->add_float_data(1.0F);
+  checker::check_optional(optional, ctx);
+}
+
+#ifndef ONNX_NO_EXCEPTIONS
+TEST(CHECKER, OptionalMissingRequiredFields) {
+  checker::CheckerContext ctx;
+  OptionalProto optional;
+  auto expect_missing = [&](const char* field) {
+    try {
+      checker::check_optional(optional, ctx);
+      FAIL() << "Expected a missing " << field;
+    } catch (const checker::ValidationError& e) {
+      EXPECT_EQ(e.code(), checker::error_code::kRequiredFieldMissing);
+      EXPECT_NE(std::string(e.what()).find(field), std::string::npos);
+    }
+  };
+
+  expect_missing("elem_type");
+  optional.set_elem_type(OptionalProto::TENSOR);
+  optional.mutable_tensor_value();
+  expect_missing("data_type");
+}
+#endif
+
 TEST(CHECKER, OptionalMapOfTensors) {
   checker::CheckerContext ctx;
   OptionalProto optional;
