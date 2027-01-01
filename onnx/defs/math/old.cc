@@ -3423,7 +3423,7 @@ static bool BuildContextDependentFunctionBodyCelu(
     FunctionProto& functionProto) {
   float alpha = ctx.getAttribute("alpha") != nullptr ? ctx.getAttribute("alpha")->f() : celu_ver12_default_alpha;
   FunctionBuilder builder(functionProto);
-  builder.Const("alpha", std::vector<float>{alpha}).Add(R"(
+  builder.Const("alpha", alpha).Add(R"(
             X_alpha = Div (X, alpha)
             Elu_Result = Elu <alpha = 1.0>(X_alpha)
             Y = Mul (alpha, Elu_Result)
