@@ -12,6 +12,7 @@ from onnx import (
     TensorProto,
     checker,
     helper,
+    shape_inference,
     utils,
 )
 
@@ -106,6 +107,9 @@ def merge_graphs(
 
     The combined graph is defined by connecting the specified set of outputs/inputs. Those inputs/outputs
     not specified in the io_map argument will remain as inputs/outputs of the combined graph.
+    A connected input also returned directly by g2 keeps its output name via Identity.
+    If that name is already defined by a different value, use a prefix to avoid the collision.
+    The caller must ensure that the model's default opset supports Identity for that value's type.
 
     Arguments:
         g1 (GraphProto): First graph
@@ -268,6 +272,27 @@ def merge_graphs(
         ]
     )
 
+    # Preserve selected g2 outputs that directly return a connected input.
+    defined_names = {i.name for i in g.input}
+    defined_names.update(i.name for i in g.initializer)
+    defined_names.update(i.values.name for i in g.sparse_initializer)
+    defined_names.update(name for node in g.node for name in node.output if name)
+    selected_outputs = {o.name for o in g.output}
+    for output in g2.output:
+        target = output.name
+        if target not in selected_outputs or target not in reversed_io_map:
+            continue
+        source = reversed_io_map[target]
+        if source == target:
+            continue
+        if target in defined_names:
+            raise ValueError(
+                f"Cannot preserve output '{target}' connected to '{source}': "
+                "the output name is already defined. Use a prefix to avoid the collision."
+            )
+        g.node.append(helper.make_node("Identity", [source], [target]))
+        defined_names.add(target)
+
     g.value_info.extend(g1.value_info)
     g.value_info.extend([vi for vi in g2.value_info if vi.name not in io_map_g2_ins])
     value_info_names = {vi.name for vi in g.value_info}
@@ -409,6 +434,43 @@ def merge_models(
         name=name,
         doc_string=doc_string,
     )
+
+    # Check only the Identity nodes added for passthrough outputs: their type
+    # constraints depend on the model's opset, which merge_graphs cannot know.
+    selected_outputs = {o.name for o in graph.output}
+    reversed_io_map = {in_name: out_name for out_name, in_name in io_map}
+    for output in m2.graph.output:
+        source = reversed_io_map.get(output.name)
+        if (
+            source is None
+            or source == output.name
+            or output.name not in selected_outputs
+        ):
+            continue
+        if "" not in opset_import_map:
+            raise ValueError(
+                f"Cannot preserve output '{output.name}': Identity requires a default-domain opset import."
+            )
+        input_info = type(output)()
+        input_info.CopyFrom(output)
+        input_info.name = "input"
+        output_info = type(output)()
+        output_info.CopyFrom(output)
+        output_info.name = "output"
+        alias_graph = helper.make_graph(
+            [helper.make_node("Identity", ["input"], ["output"])],
+            "passthrough_type_check",
+            [input_info],
+            [output_info],
+        )
+        alias_model = helper.make_model(alias_graph, opset_imports=opset_imports)
+        try:
+            checker.check_model(alias_model, full_check=True)
+        except (checker.ValidationError, shape_inference.InferenceError) as e:
+            raise ValueError(
+                f"Cannot preserve output '{output.name}' with Identity at default opset "
+                f"{opset_import_map['']}: {e}"
+            ) from e
     model = helper.make_model(
         graph,
         producer_name=producer_name,

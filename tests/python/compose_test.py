@@ -98,6 +98,118 @@ M2_DEF = """
 
 
 class TestComposeFunctions:
+    @pytest.mark.parametrize(
+        ("downstream", "outputs", "prefix1", "prefix2", "expected_names"),
+        [
+            ("other", None, None, None, ["other", "y"]),
+            ("other", ["other"], None, None, ["other"]),
+            ("other", ["mid", "other", "y"], None, None, ["mid", "other", "y"]),
+            ("other", None, "a/", "b/", ["b/other", "b/y"]),
+            ("x", None, "a/", "b/", ["b/x", "b/y"]),
+            ("mid", None, None, None, ["mid", "y"]),
+            ("x", ["y"], None, None, ["y"]),
+        ],
+    )
+    def test_merge_passthrough_output(
+        self, downstream, outputs, prefix1, prefix2, expected_names
+    ) -> None:
+        left = _load_model(
+            '<ir_version: 10, opset_import: ["": 18]> '
+            "left (float[1] x) => (float[1] mid) { mid = Neg(x) }"
+        )
+        right = _load_model(
+            f'<ir_version: 10, opset_import: ["": 18]> '
+            f"right (float[1] {downstream}) => (float[1] {downstream}, float[1] y) "
+            f"{{ y = Identity({downstream}) }}"
+        )
+        kwargs = {"outputs": outputs, "prefix1": prefix1, "prefix2": prefix2}
+        graph = compose.merge_graphs(
+            left.graph, right.graph, [("mid", downstream)], **kwargs
+        )
+        model = compose.merge_models(left, right, [("mid", downstream)], **kwargs)
+        assert graph == model.graph
+        checker.check_model(model, full_check=True)
+        assert [o.name for o in graph.output] == expected_names
+        result = ReferenceEvaluator(model).run(
+            None, {f"{prefix1 or ''}x": np.array([3], dtype=np.float32)}
+        )
+        for value in result:
+            np.testing.assert_array_equal(value, np.array([-3], dtype=np.float32))
+
+    def test_merge_passthrough_output_collision(self) -> None:
+        left = _load_model(
+            '<ir_version: 10, opset_import: ["": 18]> '
+            "left (float[1] x) => (float[1] mid) { mid = Neg(x) }"
+        )
+        right = _load_model(
+            '<ir_version: 10, opset_import: ["": 18]> '
+            "right (float[1] x) => (float[1] x, float[1] y) { y = Identity(x) }"
+        )
+        with pytest.raises(ValueError, match=r"output 'x'.*'mid'.*prefix"):
+            compose.merge_graphs(left.graph, right.graph, [("mid", "x")])
+
+    def test_merge_passthrough_with_fanout(self) -> None:
+        left = _load_model(
+            '<ir_version: 10, opset_import: ["": 18]> '
+            "left (float[1] x) => (float[1] mid) { mid = Neg(x) }"
+        )
+        right = _load_model(
+            '<ir_version: 10, opset_import: ["": 18]> '
+            "right (float[1] a, float[1] b) => (float[1] a, float[1] y) "
+            "{ y = Add(a, b) }"
+        )
+        model = compose.merge_models(left, right, [("mid", "a"), ("mid", "b")])
+        checker.check_model(model, full_check=True)
+        result = ReferenceEvaluator(model).run(None, {"x": np.array([3], np.float32)})
+        np.testing.assert_array_equal(result[0], np.array([-3], np.float32))
+        np.testing.assert_array_equal(result[1], np.array([-6], np.float32))
+
+    @pytest.mark.parametrize("opset, succeeds", [(13, False), (14, True)])
+    def test_merge_passthrough_sequence_opset(self, opset: int, succeeds: bool) -> None:
+        tensor_type = helper.make_tensor_type_proto(TensorProto.FLOAT, [1])
+        sequence_type = helper.make_sequence_type_proto(tensor_type)
+        left = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("SequenceConstruct", ["x"], ["mid"])],
+                "left",
+                [helper.make_value_info("x", tensor_type)],
+                [helper.make_value_info("mid", sequence_type)],
+            ),
+            opset_imports=[helper.make_opsetid("", opset)],
+        )
+        right = helper.make_model(
+            helper.make_graph(
+                [],
+                "right",
+                [helper.make_value_info("other", sequence_type)],
+                [helper.make_value_info("other", sequence_type)],
+            ),
+            opset_imports=[helper.make_opsetid("", opset)],
+        )
+        if not succeeds:
+            with pytest.raises(
+                ValueError, match=r"Cannot preserve output 'other'.*Identity.*13"
+            ):
+                compose.merge_models(left, right, [("mid", "other")])
+        else:
+            model = compose.merge_models(left, right, [("mid", "other")])
+            checker.check_model(model, full_check=True)
+            result = ReferenceEvaluator(model).run(
+                None, {"x": np.array([3], np.float32)}
+            )
+            np.testing.assert_array_equal(result[0][0], np.array([3], np.float32))
+
+    def test_merge_passthrough_requires_default_opset(self) -> None:
+        def model(name: str) -> ModelProto:
+            value = helper.make_tensor_value_info(name, TensorProto.FLOAT, [1])
+            return helper.make_model(
+                helper.make_graph([], "graph", [value], [value]),
+                opset_imports=[helper.make_opsetid("custom", 1)],
+            )
+
+        with pytest.raises(ValueError, match="default-domain opset import"):
+            compose.merge_models(model("a"), model("b"), [("a", "b")])
+
     def _test_merge_models(
         self,
         m1def: str,
