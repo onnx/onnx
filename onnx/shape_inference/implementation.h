@@ -143,6 +143,10 @@ struct GraphInferenceContext {
   const ISchemaRegistry* schema_registry;
   DataValueMap* generated_shape_data_by_name;
   const int64_t ir_version;
+  // Model-local functions currently being expanded by the enclosing inference.
+  // Subgraph inference shares the set so that calls inside If, Loop or Scan
+  // bodies count toward the same cycle check and call-depth limit.
+  std::shared_ptr<std::unordered_set<const FunctionProto*>> active_functions;
 };
 
 class GraphInferencerImpl : public GraphInferencer {
