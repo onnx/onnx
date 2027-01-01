@@ -14,6 +14,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -1048,6 +1049,11 @@ struct Graph final {
 
   std::vector<OpSetID> opset_versions_;
   std::vector<StringStringEntryProto> metadata_props_;
+  // Keep ValueInfo metadata by graph, role, and name. Adapters can replace
+  // a Value while retaining its name, and inputs and outputs can share a name.
+  std::map<std::string, std::vector<StringStringEntryProto>> input_metadata_;
+  std::map<std::string, std::vector<StringStringEntryProto>> output_metadata_;
+  std::map<std::string, std::vector<StringStringEntryProto>> value_info_metadata_;
 
   bool isNameUnique(const std::string& name) const {
     // O(1) check against this graph's own initializer/value names, replacing
@@ -1087,6 +1093,25 @@ struct Graph final {
   }
   void setMetadataProps(std::vector<StringStringEntryProto> props) {
     metadata_props_ = std::move(props);
+  }
+
+  auto& inputMetadata() {
+    return input_metadata_;
+  }
+  auto& outputMetadata() {
+    return output_metadata_;
+  }
+  auto& valueInfoMetadata() {
+    return value_info_metadata_;
+  }
+  const auto& inputMetadata() const {
+    return input_metadata_;
+  }
+  const auto& outputMetadata() const {
+    return output_metadata_;
+  }
+  const auto& valueInfoMetadata() const {
+    return value_info_metadata_;
   }
 
   bool has_doc_string() const {
@@ -1194,6 +1219,9 @@ struct Graph final {
   }
   bool is_constant_initializer(const Value* value) const {
     return value->node() == initializer_node_;
+  }
+  ArrayRef<Value*> initializerValues() {
+    return initializer_node_->outputs();
   }
   ArrayRef<Value*> inputs() {
     return input_->outputs();

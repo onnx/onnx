@@ -21,6 +21,7 @@ static std::unique_ptr<Graph> graphProtoToGraph(const GraphProto& gp, bool neste
 
 static Tensor tensorProtoToTensor(const ONNX_NAMESPACE::TensorProto& tp) {
   Tensor ret;
+  ret.setMetadataProps({tp.metadata_props().begin(), tp.metadata_props().end()});
 
   ret.sizes().reserve(tp.dims_size());
   for (int i = 0; i < tp.dims_size(); i++) {
@@ -256,6 +257,24 @@ std::unique_ptr<Graph> graphProtoToGraph(const ONNX_NAMESPACE::GraphProto& gp, b
     g->setDocString(gp.doc_string());
   }
   g->setMetadataProps({gp.metadata_props().begin(), gp.metadata_props().end()});
+  for (const auto& value : gp.input()) {
+    if (!value.metadata_props().empty())
+      g->inputMetadata().emplace(
+          value.name(),
+          std::vector<StringStringEntryProto>(value.metadata_props().begin(), value.metadata_props().end()));
+  }
+  for (const auto& value : gp.output()) {
+    if (!value.metadata_props().empty())
+      g->outputMetadata().emplace(
+          value.name(),
+          std::vector<StringStringEntryProto>(value.metadata_props().begin(), value.metadata_props().end()));
+  }
+  for (const auto& value : gp.value_info()) {
+    if (!value.metadata_props().empty())
+      g->valueInfoMetadata().emplace(
+          value.name(),
+          std::vector<StringStringEntryProto>(value.metadata_props().begin(), value.metadata_props().end()));
+  }
 
   // Values are created (as in `new Value(..)`) by the Node that
   // outputs them. Therefore we initialize the Nodes and Values in
@@ -467,6 +486,9 @@ static std::string value_name(const Value& n) {
 static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g);
 
 static void encodeTensor(ONNX_NAMESPACE::TensorProto& p, const Tensor& tensor) {
+  for (const auto& prop : tensor.metadataProps()) {
+    p.add_metadata_props()->CopyFrom(prop);
+  }
   if (tensor.hasName()) {
     p.set_name(tensor.name());
   }
@@ -662,6 +684,17 @@ static void encodeValueInfo(ONNX_NAMESPACE::ValueInfoProto& v, Value& n) {
   }
 }
 
+static void restoreValueMetadata(
+    ValueInfoProto& value,
+    const std::map<std::string, std::vector<StringStringEntryProto>>& metadata) {
+  const auto it = metadata.find(value.name());
+  if (it != metadata.end()) {
+    for (const auto& prop : it->second) {
+      value.add_metadata_props()->CopyFrom(prop);
+    }
+  }
+}
+
 static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g) {
   for (const auto& prop : g->metadataProps()) {
     p_g.add_metadata_props()->CopyFrom(prop);
@@ -677,10 +710,12 @@ static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g) {
   for (auto* input : g->inputs()) {
     ONNX_NAMESPACE::ValueInfoProto* v = p_g.add_input();
     encodeValueInfo(*v, *input);
+    restoreValueMetadata(*v, g->inputMetadata());
   }
   for (auto* output : g->outputs()) {
     ONNX_NAMESPACE::ValueInfoProto* v = p_g.add_output();
     encodeValueInfo(*v, *output);
+    restoreValueMetadata(*v, g->outputMetadata());
   }
 
   std::unordered_set<Value*> graph_outputs(g->outputs().begin(), g->outputs().end());
@@ -707,14 +742,16 @@ static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g) {
       // only save it if
       //  - it has actual information worth saving
       //  - it's not already saved in the graph outputs value info
-      if (graph_outputs.contains(output)) {
+      if (graph_outputs.contains(output) && !g->valueInfoMetadata().contains(value_name(*output))) {
         continue;
       }
-      if (output->elemType() == TensorProto_DataType_UNDEFINED && output->sizes().empty()) {
+      if (output->elemType() == TensorProto_DataType_UNDEFINED && output->sizes().empty() &&
+          !g->valueInfoMetadata().contains(value_name(*output))) {
         continue;
       }
       ValueInfoProto* v = p_g.add_value_info();
       encodeValueInfo(*v, *output);
+      restoreValueMetadata(*v, g->valueInfoMetadata());
     }
     p_n->set_op_type(node->kind().toString());
     for (auto attr_name : node->attributeNames()) {
@@ -739,6 +776,31 @@ static void encodeGraph(GraphProto& p_g, const std::shared_ptr<Graph>& g) {
     auto* p = p_g.add_initializer();
     p->set_name(g->initializer_names()[i]);
     encodeTensor(*p, g->initializers()[i]);
+  }
+
+  // Re-encode surviving values so adapter changes to their type or shape are
+  // reflected even when an input, initializer, or capture has value_info.
+  if (!g->valueInfoMetadata().empty()) {
+    std::unordered_set<std::string> emitted;
+    for (const auto& value : p_g.value_info())
+      emitted.insert(value.name());
+    std::unordered_map<std::string, Value*> surviving;
+    for (auto* value : g->inputs())
+      surviving.emplace(value_name(*value), value);
+    for (auto* value : g->initializerValues())
+      surviving.emplace(value_name(*value), value);
+    for (auto* node : g->nodes()) {
+      for (auto* value : node->outputs())
+        surviving.emplace(value_name(*value), value);
+    }
+    for (const auto& [name, props] : g->valueInfoMetadata()) {
+      auto it = surviving.find(name);
+      if (it != surviving.end() && !emitted.contains(name)) {
+        auto* value = p_g.add_value_info();
+        encodeValueInfo(*value, *it->second);
+        restoreValueMetadata(*value, g->valueInfoMetadata());
+      }
+    }
   }
 }
 

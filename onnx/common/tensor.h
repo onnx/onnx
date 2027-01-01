@@ -27,6 +27,7 @@ struct Tensor final {
   std::string name_;
   int32_t elem_type_{ONNX_NAMESPACE::TensorProto_DataType_UNDEFINED};
   std::vector<int64_t> sizes_;
+  std::vector<StringStringEntryProto> metadata_props_;
 
   std::vector<float> float_data_;
   std::vector<double> double_data_;
@@ -42,6 +43,13 @@ struct Tensor final {
   ONNX_NAMESPACE::TensorProto_DataLocation data_location_{ONNX_NAMESPACE::TensorProto_DataLocation_DEFAULT};
 
  public:
+  const std::vector<StringStringEntryProto>& metadataProps() const {
+    return metadata_props_;
+  }
+  void setMetadataProps(std::vector<StringStringEntryProto> props) {
+    metadata_props_ = std::move(props);
+  }
+
   const std::vector<int64_t>& sizes() const {
     return sizes_;
   }
