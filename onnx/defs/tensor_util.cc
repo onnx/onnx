@@ -4,11 +4,10 @@
 #include "onnx/defs/tensor_util.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <string>
 #include <vector>
-
-#include "onnx/common/platform_helpers.h"
 
 namespace ONNX_NAMESPACE {
 
@@ -34,7 +33,7 @@ namespace ONNX_NAMESPACE {
     std::byte* bytes = reinterpret_cast<std::byte*>(res.data());                              \
     std::copy_n(reinterpret_cast<const std::byte*>(raw_data.data()), raw_data.size(), bytes); \
     /* swap byte order on big-endian hosts */                                                 \
-    if (!is_processor_little_endian()) {                                                      \
+    if constexpr (std::endian::native != std::endian::little) {                               \
       for (auto& element : res) {                                                             \
         std::byte* start_byte = reinterpret_cast<std::byte*>(&element);                       \
         std::reverse(start_byte, start_byte + sizeof(type));                                  \
