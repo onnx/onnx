@@ -29,11 +29,14 @@ def get_pad_shape(
     dilations = dilations or [1] * spatial_dims
     if auto_pad in ("SAME_UPPER", "SAME_LOWER"):
         for i in range(spatial_dims):
-            pad_shape[i] = (
+            # Negative when the stride is larger than the kernel and the last
+            # window ends before the end of the input: no padding is needed then.
+            pad_shape[i] = max(
+                0,
                 (output_spatial_shape[i] - 1) * strides_spatial[i]
                 + (kernel_spatial_shape[i] - 1) * dilations[i]
                 + 1
-                - input_spatial_shape[i]
+                - input_spatial_shape[i],
             )
     elif auto_pad == "VALID":
         pass

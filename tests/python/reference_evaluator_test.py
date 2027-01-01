@@ -3318,6 +3318,57 @@ class TestReferenceEvaluator:
         assert got.dtype == np.float16
         assert_array_equal(got, np.full(expected_shape, 1400, dtype=np.float16))
 
+    @pytest.mark.parametrize("auto_pad", ["SAME_UPPER", "SAME_LOWER"])
+    @pytest.mark.parametrize("count_include_pad", [0, 1])
+    def test_average_pool_same_stride_larger_than_kernel(
+        self, auto_pad, count_include_pad
+    ):
+        # Windows start at 0, 3 and 6. No padding is needed.
+        x = np.arange(8, dtype=np.float32).reshape((1, 1, 8))
+        node = make_node(
+            "AveragePool",
+            ["X"],
+            ["Y"],
+            auto_pad=auto_pad,
+            count_include_pad=count_include_pad,
+            kernel_shape=[1],
+            strides=[3],
+        )
+        X = make_tensor_value_info("X", TensorProto.FLOAT, x.shape)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, 3])
+        model = make_model(
+            make_graph([node], "g", [X], [Y]),
+            opset_imports=[make_opsetid("", 22)],
+        )
+
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+
+        assert_array_equal(got, np.array([[[0, 3, 6]]], dtype=np.float32))
+
+    @pytest.mark.parametrize("auto_pad", ["SAME_UPPER", "SAME_LOWER"])
+    def test_lp_pool_same_stride_larger_than_kernel(self, auto_pad):
+        # The first axis needs no padding, the second one still does.
+        x = np.ones((1, 1, 7, 5), dtype=np.float32)
+        node = make_node(
+            "LpPool",
+            ["X"],
+            ["Y"],
+            auto_pad=auto_pad,
+            kernel_shape=[2, 3],
+            p=1,
+            strides=[4, 2],
+        )
+        X = make_tensor_value_info("X", TensorProto.FLOAT, x.shape)
+        Y = make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, 2, 3])
+        model = make_model(
+            make_graph([node], "g", [X], [Y]),
+            opset_imports=[make_opsetid("", 22)],
+        )
+
+        got = ReferenceEvaluator(model).run(None, {"X": x})[0]
+
+        assert_array_equal(got, np.array([[[[4, 6, 4], [4, 6, 4]]]], dtype=np.float32))
+
     def test_max_pool_2d_1(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None, None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None, None, None, None])
