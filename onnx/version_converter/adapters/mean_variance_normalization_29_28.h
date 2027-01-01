@@ -27,6 +27,12 @@ class MeanVarianceNormalizationAdapter : public Adapter {
         elem_type == TensorProto_DataType_UNDEFINED ? node->output()->elemType() : elem_type);
   }
 
+  static TensorProto_DataType get_compute_type(TensorProto_DataType input_type) {
+    return input_type == TensorProto_DataType_FLOAT16 || input_type == TensorProto_DataType_BFLOAT16
+        ? TensorProto_DataType_FLOAT
+        : input_type;
+  }
+
   static Node* make_float_constant(const std::shared_ptr<Graph>& graph, Node* before, float value) {
     Tensor tensor;
     tensor.elem_type() = TensorProto_DataType_FLOAT;
@@ -120,8 +126,7 @@ class MeanVarianceNormalizationAdapter : public Adapter {
   }
 };
 
-// Retaining an MVN node would select v29's centered variance and low-precision
-// promotion. Expand instead to preserve the legacy computation on upgrade.
+// Expand on upgrade to preserve E[X^2] - E[X]^2 instead of v29's centered variance.
 class MeanVarianceNormalization_28_29 final : public MeanVarianceNormalizationAdapter {
  public:
   MeanVarianceNormalization_28_29() : MeanVarianceNormalizationAdapter(OpSetID(28), OpSetID(29)) {}
@@ -138,22 +143,25 @@ class MeanVarianceNormalization_28_29 final : public MeanVarianceNormalizationAd
 
     const std::vector<int64_t> axes = node->hasAttribute(kaxes) ? node->is(kaxes) : std::vector<int64_t>{0, 2, 3};
     Node* axes_constant = make_axes_constant(graph, node, axes);
-    Value* exponent = cast_to(graph, node, make_float_constant(graph, node, 2.0f)->output(), input_type);
-    Value* epsilon = cast_to(graph, node, make_float_constant(graph, node, 1e-9f)->output(), input_type);
+    const auto compute_type = get_compute_type(input_type);
+    Value* input = cast_to(graph, node, node->inputs()[0], compute_type);
+    Value* exponent = cast_to(graph, node, make_float_constant(graph, node, 2.0f)->output(), compute_type);
+    Value* epsilon = cast_to(graph, node, make_float_constant(graph, node, 1e-9f)->output(), compute_type);
 
-    Node* mean = make_reduce_mean(graph, node, node->inputs()[0], axes_constant->output(), input_type);
-    Node* mean_squared = make_binary(graph, node, kPow, mean->output(), exponent, input_type);
-    Node* input_squared = make_binary(graph, node, kPow, node->inputs()[0], exponent, input_type);
-    Node* squared_mean = make_reduce_mean(graph, node, input_squared->output(), axes_constant->output(), input_type);
-    Node* variance = make_binary(graph, node, kSub, squared_mean->output(), mean_squared->output(), input_type);
+    Node* mean = make_reduce_mean(graph, node, input, axes_constant->output(), compute_type);
+    Node* mean_squared = make_binary(graph, node, kPow, mean->output(), exponent, compute_type);
+    Node* input_squared = make_binary(graph, node, kPow, input, exponent, compute_type);
+    Node* squared_mean = make_reduce_mean(graph, node, input_squared->output(), axes_constant->output(), compute_type);
+    Node* variance = make_binary(graph, node, kSub, squared_mean->output(), mean_squared->output(), compute_type);
     Node* stddev = graph->create(kSqrt);
     stddev->addInput(variance->output());
     stddev->insertBefore(node);
-    stddev->output()->setElemType(input_type);
-    Node* centered = make_binary(graph, node, kSub, node->inputs()[0], mean->output(), input_type);
-    Node* denominator = make_binary(graph, node, kAdd, stddev->output(), epsilon, input_type);
-    Node* result = make_binary(graph, node, kDiv, centered->output(), denominator->output(), input_type);
-    return replace_node(node, result);
+    stddev->output()->setElemType(compute_type);
+    Node* centered = make_binary(graph, node, kSub, input, mean->output(), compute_type);
+    Node* denominator = make_binary(graph, node, kAdd, stddev->output(), epsilon, compute_type);
+    Node* result = make_binary(graph, node, kDiv, centered->output(), denominator->output(), compute_type);
+    Value* output = cast_to(graph, node, result->output(), input_type);
+    return replace_node(node, output->node());
   }
 };
 
@@ -170,9 +178,7 @@ class MeanVarianceNormalization_29_28 final : public MeanVarianceNormalizationAd
         "MeanVarianceNormalization 29->28 downgrade requires a known floating-point input type, got ",
         input_type,
         ". Annotate the input or output tensor type before version conversion.")
-    const auto compute_type = input_type == TensorProto_DataType_FLOAT16 || input_type == TensorProto_DataType_BFLOAT16
-        ? TensorProto_DataType_FLOAT
-        : input_type;
+    const auto compute_type = get_compute_type(input_type);
 
     const std::vector<int64_t> axes = node->hasAttribute(kaxes) ? node->is(kaxes) : std::vector<int64_t>{0, 2, 3};
     const float epsilon_value = node->hasAttribute(kepsilon) ? static_cast<float>(node->f(kepsilon)) : 1e-9f;

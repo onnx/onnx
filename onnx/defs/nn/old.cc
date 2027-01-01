@@ -1920,6 +1920,22 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static const std::vector<int64_t> old_mvn_default_axes = {0, 2, 3};
 
+static void inferOldMeanVarianceNormalization(InferenceContext& ctx) {
+  if (hasInputShape(ctx, 0)) {
+    const int64_t rank = getInputShape(ctx, 0).dim_size();
+    std::vector<int64_t> axes;
+    if (!getRepeatedAttribute(ctx, "axes", axes)) {
+      axes = old_mvn_default_axes;
+    }
+    for (const int64_t axis : axes) {
+      if (axis < -rank || axis >= rank) {
+        fail_shape_inference("MeanVarianceNormalization axis ", axis, " is out of range for input rank ", rank);
+      }
+    }
+  }
+  propagateShapeAndTypeFromFirstInput(ctx);
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     MeanVarianceNormalization,
     9,
@@ -1939,20 +1955,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             "T",
             {types::Float16, types::Float, types::Double},
             "Constrain input and output types to all numeric tensors.")
-        .FunctionBody(
-            FunctionBodyHelper::BuildNodes(
-                {// nodes: {outputs, op, inputs, attributes}
-                 FunctionBodyHelper::Const<float>("Exponent", 2.0f),
-                 FunctionBodyHelper::Const<float>("Epsilon", static_cast<float>(1e-9)),
-                 {{"X_RM"}, "ReduceMean", {"X"}, {MakeRefAttribute("axes", AttributeProto::INTS)}},
-                 {{"EX_squared"}, "Pow", {"X_RM", "Exponent"}},
-                 {{"X_squared"}, "Pow", {"X", "Exponent"}},
-                 {{"E_Xsquared"}, "ReduceMean", {"X_squared"}, {MakeRefAttribute("axes", AttributeProto::INTS)}},
-                 {{"Variance"}, "Sub", {"E_Xsquared", "EX_squared"}},
-                 {{"STD"}, "Sqrt", {"Variance"}},
-                 {{"X_variance"}, "Sub", {"X", "X_RM"}},
-                 {{"Processed_STD"}, "Add", {"STD", "Epsilon"}},
-                 {{"Y"}, "Div", {"X_variance", "Processed_STD"}}})));
+        .SetNodeDeterminism(OpSchema::NodeDeterminism::Deterministic)
+        .SetContextDependentFunctionBodyBuilder(defs::nn::utils::BuildOldMeanVarianceNormalizationFunctionBody_opset9)
+        .TypeAndShapeInferenceFunction(inferOldMeanVarianceNormalization));
 
 ONNX_OPERATOR_SET_SCHEMA(
     MeanVarianceNormalization,
@@ -1973,39 +1978,14 @@ ONNX_OPERATOR_SET_SCHEMA(
             "T",
             {"tensor(float16)", "tensor(float)", "tensor(double)", "tensor(bfloat16)"},
             "Constrain input and output types to all numeric tensors.")
-        .FunctionBody(R"ONNX(
-          {
-            Exponent = Constant <value = float {2.0}>()
-            Epsilon = Constant <value = float {1e-9}>()
-            X_RM = ReduceMean <axes : ints = @axes> (X)
-            EX_squared = Pow (X_RM, Exponent)
-            X_squared = Pow (X, Exponent)
-            E_Xsquared = ReduceMean <axes : ints = @axes> (X_squared)
-            Variance = Sub (E_Xsquared, EX_squared)
-            STD = Sqrt (Variance)
-            X_variance = Sub (X, X_RM)
-            Processed_STD = Add (STD, Epsilon)
-            Y = Div (X_variance, Processed_STD)
-          }
-          )ONNX")
-        .FunctionBody(
-            R"ONNX(
-          {
-            Exponent = Constant <value = float {2.0}>()
-            Epsilon = Constant <value = float {1e-9}>()
-            axes = Constant <value_ints: ints = @axes>()
-            X_RM = ReduceMean (X, axes)
-            EX_squared = Pow (X_RM, Exponent)
-            X_squared = Pow (X, Exponent)
-            E_Xsquared = ReduceMean (X_squared, axes)
-            Variance = Sub (E_Xsquared, EX_squared)
-            STD = Sqrt (Variance)
-            X_variance = Sub (X, X_RM)
-            Processed_STD = Add (STD, Epsilon)
-            Y = Div (X_variance, Processed_STD)
-          }
-          )ONNX",
-            18));
+        .SetNodeDeterminism(OpSchema::NodeDeterminism::Deterministic)
+        .SetContextDependentFunctionBodyBuilder(
+            defs::nn::utils::BuildOldMeanVarianceNormalizationFunctionBody_opset13,
+            13)
+        .SetContextDependentFunctionBodyBuilder(
+            defs::nn::utils::BuildOldMeanVarianceNormalizationFunctionBody_opset18,
+            18)
+        .TypeAndShapeInferenceFunction(inferOldMeanVarianceNormalization));
 
 constexpr const char* pads_doc2 =
     "Padding for the beginning and ending along each spatial axis, it can take any value greater "
