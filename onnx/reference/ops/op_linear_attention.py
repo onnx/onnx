@@ -204,8 +204,9 @@ class LinearAttention(OpRun):
             if group_size == 1:
                 outputs[:, :, i, :] = scale_val * np.einsum("bhd,bhdm->bhm", q_t, state)
             else:
-                # Group adjacent query heads so they read the same updated KV state.
+                # (B, H_q, d_k) -> (B, H_kv, G, d_k): query head h*G+g reads KV head h.
                 grouped_q = q_t.reshape(b, kv_num_heads, group_size, d_k)
+                # o_t[b, h*G+g, m] = scale * sum_d q_t[b, h*G+g, d] * state[b, h, d, m]
                 outputs[:, :, i, :] = scale_val * np.einsum(
                     "bhgd,bhdm->bhgm", grouped_q, state
                 ).reshape(b, q_num_heads, d_v)
