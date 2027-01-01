@@ -309,6 +309,11 @@ class TestNumpyHelper:
             [0xFE],
         )
 
+    def test_from_array_bytes_dtype(self) -> None:
+        tensor = numpy_helper.from_array(np.array([b"ab", b"c"]))
+        assert tensor.data_type == onnx.TensorProto.STRING
+        assert list(tensor.string_data) == [b"ab", b"c"]
+
     def test_from_array_object_invalid_type(self) -> None:
         a = np.array([42], dtype=object)
         with pytest.raises(NotImplementedError, match="int"):
