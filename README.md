@@ -89,6 +89,12 @@ pip install onnx # or pip install onnx[reference] for optional reference impleme
 
 [ONNX weekly packages](https://pypi.org/project/onnx-weekly/) are published in PyPI to enable experimentation and early testing.
 
+**Win32 wheel deprecation:** ONNX 1.25 is the last release series with wheels for
+32-bit Windows Python. Starting with ONNX 1.26, use 64-bit Python on Windows
+(x86-64 or ARM64). See the [migration guidance](https://github.com/onnx/onnx/blob/main/INSTALL.md#win32-wheel-deprecation).
+If your project still needs Win32 wheels, please [open an issue](https://github.com/onnx/onnx/issues/new)
+before ONNX 1.26 and explain your use case and what prevents migration to 64-bit Python.
+
 Detailed install instructions, including Common Build Options and Common Errors can be found [here](https://github.com/onnx/onnx/blob/main/INSTALL.md)
 
 # Python ABI3 Compatibility
