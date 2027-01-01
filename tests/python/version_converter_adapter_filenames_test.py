@@ -3,22 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import runpy
 from pathlib import Path
 
 
-def test_adapter_header_filenames_are_lowercase() -> None:
-    adapters = (
-        Path(__file__).resolve().parents[2] / "onnx" / "version_converter" / "adapters"
-    )
-    headers = [
-        path
-        for path in adapters.iterdir()
-        if path.is_file() and path.suffix.lower() == ".h"
-    ]
-    assert headers, f"No adapter headers found in {adapters}"
-    uppercase_names = sorted(
-        path.name for path in headers if path.name != path.name.lower()
-    )
-    assert not uppercase_names, (
-        f"Adapter header filenames must be lowercase: {uppercase_names}"
-    )
+def test_adapter_filenames(tmp_path: Path, capsys) -> None:
+    script = Path(__file__).resolve().parents[2] / "tools/check_adapter_filenames.py"
+    check_adapter_filenames = runpy.run_path(str(script))["check_adapter_filenames"]
+    assert check_adapter_filenames(tmp_path) == 1
+    assert "No adapter headers found" in capsys.readouterr().out
+
+    (tmp_path / "adapter.h").touch()
+    (tmp_path / "CMakeLists.txt").touch()
+    assert check_adapter_filenames(tmp_path) == 0
+
+    (tmp_path / "Attention.h").touch()
+    (tmp_path / "other.H").touch()
+    assert check_adapter_filenames(tmp_path) == 1
+    message = capsys.readouterr().out
+    assert "Attention.h" in message
+    assert "other.H" in message
