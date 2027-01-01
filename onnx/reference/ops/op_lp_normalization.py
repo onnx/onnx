@@ -10,8 +10,8 @@ from onnx.reference.ops._op import OpRunUnaryNum
 
 class LpNormalization(OpRunUnaryNum):
     def _run(self, x, axis=None, p=None):
-        axis = axis or self.axis
-        p = p or self.p
+        axis = self.axis if axis is None else axis
+        p = self.p if p is None else p
         # float16 and bfloat16 slices are accumulated in float32: after scaling,
         # the sum of powers can still exceed their range (e.g. 65520 ones in
         # float16) although the normalized result is representable.

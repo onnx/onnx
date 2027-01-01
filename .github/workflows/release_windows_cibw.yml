@@ -50,6 +50,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Remove both Win32 entries when main advances to 1.26.0.
+        # See docs/OnnxReleases.md; the 1.25 release branch keeps these builds.
         build:
           - "cp311-win_amd64"
           - "cp311-win32"
