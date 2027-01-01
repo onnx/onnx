@@ -39,9 +39,28 @@ class DictVectorizer(OpRunAiOnnxMl):
             return (res,)
 
         if isinstance(x, dict):
-            keys = int64_vocabulary or string_vocabulary
-            assert keys is not None
-            result = [x.get(k, 0) for k in keys]
-            return (np.array(result),)
+            keys = (
+                int64_vocabulary if int64_vocabulary is not None else string_vocabulary
+            )
+            if keys is None:
+                raise ValueError(
+                    "int64_vocabulary or string_vocabulary must be provided."
+                )
+            # The output takes the value type of the map, and a vocabulary key
+            # missing from the map gives the default value of that type
+            # (0 for numbers, an empty string for strings). An empty map carries
+            # no value type, so it falls back to float32.
+            dtype = (
+                np.asarray(next(iter(x.values()))).dtype if x else np.dtype(np.float32)
+            )
+            default: str | int
+            if dtype.kind in "OSU":
+                dtype = np.dtype(object)
+                default = ""
+            else:
+                default = 0
+            result = np.array([x.get(k, default) for k in keys], dtype=dtype)
+            # The output has shape [1, C], where C is the vocabulary size.
+            return (result.reshape((1, len(keys))),)
 
         raise TypeError(f"x must be iterable not {type(x)}.")
