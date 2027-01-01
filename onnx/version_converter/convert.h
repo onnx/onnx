@@ -154,7 +154,8 @@ class DefaultVersionConverter : public BaseVersionConverter {
     }
 
     registerAdaptersThroughOpset12();
-    registerAdaptersFromOpset13();
+    registerAdaptersForOpset13AndLater();
+    registerLinearAttentionAdapters();
   }
 
  private:
@@ -556,7 +557,7 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("ReduceMin", OpSetID(12), OpSetID(11), maxpool_unallowed_types));
   }
 
-  void registerAdaptersFromOpset13() {
+  void registerAdaptersForOpset13AndLater() {
     /******** 12 -> 13 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("Abs", OpSetID(12), OpSetID(13)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Add", OpSetID(12), OpSetID(13)));
@@ -1372,8 +1373,6 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter(std::make_unique<TypeRestriction>("Squeeze", OpSetID(30), OpSetID(29), fp6_types));
     registerAdapter(std::make_unique<TypeRestriction>("Transpose", OpSetID(30), OpSetID(29), fp6_types));
     registerAdapter(std::make_unique<TypeRestriction>("Unsqueeze", OpSetID(30), OpSetID(29), fp6_types));
-
-    registerLinearAttentionAdapters();
   }
 
   void registerLinearAttentionAdapters() {
