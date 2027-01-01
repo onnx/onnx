@@ -3,13 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
 from onnx.reference.ops._op import OpRunBinaryNumpy
 
+if TYPE_CHECKING:
+    from onnx.onnx_pb import NodeProto
+
 
 class Div(OpRunBinaryNumpy):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         def func(x, y):
             if issubclass(x.dtype.type, np.integer):
                 assert issubclass(y.dtype.type, np.integer)

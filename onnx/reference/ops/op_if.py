@@ -4,16 +4,18 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from onnx.reference.op_run import OpRun
 
 if TYPE_CHECKING:
     import numpy as np
 
+    from onnx.onnx_pb import NodeProto
+
 
 class If(OpRun):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         OpRun.__init__(self, onnx_node, run_params)
         if "opsets" not in self.run_params:
             raise KeyError("run_params must contains key 'opsets'.")

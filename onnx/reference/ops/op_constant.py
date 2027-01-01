@@ -3,9 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
 from onnx.reference.op_run import OpRun, RefAttrName
+
+if TYPE_CHECKING:
+    from onnx.onnx_pb import NodeProto
 
 
 def _check_dtype(val):
@@ -24,7 +29,7 @@ class ConstantCommon(OpRun):
 
 
 class Constant_1(ConstantCommon):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         ConstantCommon.__init__(self, onnx_node, run_params)
         self.cst = self.value
         _check_dtype(self.cst)
@@ -42,12 +47,12 @@ class Constant_1(ConstantCommon):
 
 
 class Constant_9(Constant_1):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         Constant_1.__init__(self, onnx_node, run_params)
 
 
 class Constant_11(ConstantCommon):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         ConstantCommon.__init__(self, onnx_node, run_params)
         if getattr(self, "sparse_value", None) is None:
             self.cst = self.value
@@ -68,7 +73,7 @@ class Constant_11(ConstantCommon):
 
 
 class Constant_12(ConstantCommon):
-    def __init__(self, onnx_node, run_params):
+    def __init__(self, onnx_node: NodeProto, run_params: dict[str, Any]) -> None:
         ConstantCommon.__init__(self, onnx_node, run_params)
         if hasattr(self, "sparse_value") and self.sparse_value is not None:
             self.cst_name = "sparse_value"
