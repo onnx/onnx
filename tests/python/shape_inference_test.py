@@ -3219,6 +3219,28 @@ class TestShapeInference(TestShapeInferenceHelper):
                 opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
             )
 
+    @pytest.mark.parametrize(
+        ("attribute", "value", "expected_error"),
+        [
+            ("dilations", [1], "Attribute dilations has incorrect size"),
+            ("kernel_shape", [3], "Attribute kernel_shape has incorrect size"),
+            ("pads", [0, 0], "Attribute pads has incorrect size"),
+        ],
+    )
+    def test_conv_rejects_spatial_attributes_with_incorrect_size(
+        self, attribute: str, value: list[int], expected_error: str
+    ) -> None:
+        graph = self._make_graph(
+            [
+                ("x", TensorProto.FLOAT, (1, 1, 5, 5)),
+                ("w", TensorProto.FLOAT, (1, 1, 3, 3)),
+            ],
+            [make_node("Conv", ["x", "w"], "z", **{attribute: value})],
+            [],
+        )
+        with pytest.raises(onnx.shape_inference.InferenceError, match=expected_error):
+            self._inferred(graph, opset_imports=[helper.make_opsetid(ONNX_DOMAIN, 22)])
+
     @pytest.mark.parametrize("version", all_versions_for("Conv"))
     def test_conv_input_too_few_dims(self, version: int) -> None:
         graph = self._make_graph(
