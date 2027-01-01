@@ -6,10 +6,21 @@ from __future__ import annotations
 import locale
 import platform
 
+import numpy as np
 import pytest
 
 import onnx
+import onnx.numpy_helper
 from onnx import GraphProto, OperatorSetIdProto, TensorProto, checker
+
+
+def _parse_initializer(text: str) -> TensorProto:
+    """Parse a tensor literal such as ``int4[2] t = {1, 2}`` as a graph initializer."""
+    tensor_type = text.split(maxsplit=1)[0]
+    graph = onnx.parser.parse_graph(
+        f"g () => ({tensor_type} y) <{text}> {{ y = Identity(t) }}"
+    )
+    return graph.initializer[0]
 
 
 class TestBasicFunctions:
@@ -28,6 +39,7 @@ class TestBasicFunctions:
               C = Softmax(S)
            }
            """
+        input = " \t\n\v\f\r# leading comment\n" + input + "# trailing comment"
         graph = onnx.parser.parse_graph(input)
         self.check_graph(graph)
 
@@ -58,7 +70,9 @@ class TestBasicFunctions:
               C = Softmax(S)
            }
            """
-        with pytest.raises(onnx.parser.ParseError):
+        with pytest.raises(
+            onnx.parser.ParseError, match=r"Error context: +T = MatMul\[X, W\]"
+        ):
             onnx.parser.parse_graph(input)
 
     def test_parse_model_error(self) -> None:
@@ -228,6 +242,46 @@ class TestBasicFunctions:
         assert node.domain == "SomeDomain"
         assert node.op_type == "SomeOp"
 
+    def test_parse_list_of_tensors_graphs_and_types(self):
+        node = onnx.parser.parse_node(
+            """
+            y = custom_domain.Foo <
+                tensors = [float[1] {1.0}, int64[2] {2, 3}],
+                graphs: graphs = [g (float[1] a) => (float[1] b) { b = Identity (a) }],
+                types = [float[2], int64]
+            > ()
+            """
+        )
+        tensors, graphs, types = node.attribute
+        assert tensors.type == onnx.AttributeProto.TENSORS
+        assert [onnx.numpy_helper.to_array(t).tolist() for t in tensors.tensors] == [
+            [1.0],
+            [2, 3],
+        ]
+        assert graphs.type == onnx.AttributeProto.GRAPHS
+        assert [g.name for g in graphs.graphs] == ["g"]
+        assert types.type == onnx.AttributeProto.TYPE_PROTOS
+        assert [t.tensor_type.elem_type for t in types.type_protos] == [
+            TensorProto.FLOAT,
+            TensorProto.INT64,
+        ]
+
+    def test_print_and_parse_list_of_tensors(self):
+        node = onnx.helper.make_node(
+            "Foo",
+            [],
+            ["y"],
+            domain="custom_domain",
+            ts=[onnx.numpy_helper.from_array(np.array([1, 2], dtype=np.float32))],
+        )
+        parsed = onnx.parser.parse_node(onnx.printer.to_text(node))
+        (attr,) = parsed.attribute
+        assert attr.type == onnx.AttributeProto.TENSORS
+        (tensor,) = attr.tensors
+        np.testing.assert_array_equal(
+            onnx.numpy_helper.to_array(tensor), np.array([1, 2], dtype=np.float32)
+        )
+
     def test_parse_float_attribute_from_int_literal(self):
         model = onnx.parser.parse_model(
             """
@@ -370,6 +424,51 @@ class TestBasicFunctions:
            """
         graph = onnx.parser.parse_model(text_graph)
         assert len(graph.graph.node) == 1
+
+    @pytest.mark.parametrize(
+        ("name", "itype", "values"),
+        [
+            ("int4", TensorProto.INT4, [1, 2, 3, -4, 5, -8, 7]),
+            ("uint4", TensorProto.UINT4, [1, 2, 3, 15, 5, 0, 7]),
+            ("int2", TensorProto.INT2, [1, -2, 0, -1, 1]),
+            ("uint2", TensorProto.UINT2, [1, 2, 3, 0, 1]),
+        ],
+    )
+    def test_parse_packed_integer_tensor_literal(self, name, itype, values) -> None:
+        literal = ", ".join(map(str, values))
+        tensor = _parse_initializer(f"{name}[{len(values)}] t = {{{literal}}}")
+        expected = onnx.helper.make_tensor("t", itype, [len(values)], values)
+        assert list(tensor.int32_data) == list(expected.int32_data)
+        np.testing.assert_array_equal(
+            onnx.numpy_helper.to_array(tensor).astype(np.int64), values
+        )
+        onnx.checker.check_tensor(tensor)
+
+    def test_parse_float4e2m1_tensor_literal_is_packed(self) -> None:
+        # Like other low-precision float literals, float4e2m1 values are bit codes.
+        tensor = _parse_initializer("float4e2m1[5] t = {1, 2, 3, 4, 15}")
+        assert list(tensor.int32_data) == [0x21, 0x43, 0x0F]
+        np.testing.assert_array_equal(
+            onnx.numpy_helper.to_array(tensor).astype(np.float32),
+            [0.5, 1.0, 1.5, 2.0, -6.0],
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("int4", "8"),
+            ("int4", "-9"),
+            ("uint4", "16"),
+            ("uint4", "-1"),
+            ("float4e2m1", "16"),
+            ("int2", "2"),
+            ("int2", "-3"),
+            ("uint2", "4"),
+        ],
+    )
+    def test_parse_packed_tensor_literal_out_of_range(self, name, value) -> None:
+        with pytest.raises(onnx.parser.ParseError):
+            _parse_initializer(f"{name}[1] t = {{{value}}}")
 
     def test_locale_independent_float_parsing(self) -> None:
         """Regression test: float parsing must work under non-US locales.

@@ -12,6 +12,7 @@ from typing import IO, TYPE_CHECKING
 
 import onnx.checker as onnx_checker
 import onnx.onnx_cpp2py_export.checker as c_checker
+from onnx import _mapping, helper
 from onnx.onnx_pb import (
     AttributeProto,
     FunctionProto,
@@ -169,13 +170,23 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
 
     After this call, tensor.raw_data holds the loaded bytes and tensor no longer
     describes external data: data_location is reset to DEFAULT and external_data is
-    cleared.
+    cleared. If the data is too short for a fixed-width tensor, a ValueError
+    is raised before the tensor is modified.
 
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    tensor.raw_data = _read_external_data_bytes(tensor, base_dir)
+    data = _read_external_data_bytes(tensor, base_dir)
+    dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
+    if dtype is not None and tensor.data_type != TensorProto.STRING:
+        required = helper._raw_data_size(tensor, dtype.np_dtype)
+        if len(data) < required:
+            raise ValueError(
+                f"External data for tensor {tensor.name!r} is too small: "
+                f"expected at least {required} bytes, got {len(data)}"
+            )
+    tensor.raw_data = data
     tensor.data_location = TensorProto.DEFAULT
     del tensor.external_data[:]
 
@@ -187,7 +198,7 @@ def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
         model: ModelProto to load external data to
         base_dir: directory that contains external data
     """
-    for tensor in _get_all_tensors(model):
+    for tensor in _get_all_tensors(model, include_sparse_values=True):
         if uses_external_data(tensor):
             load_external_data_for_tensor(tensor, base_dir)
 
@@ -205,6 +216,17 @@ def set_external_data(
             f"Tensor {tensor.name} does not have raw_data field. Cannot set external data for this tensor."
         )
 
+    _set_external_data(tensor, location, offset, length, checksum, basepath)
+
+
+def _set_external_data(
+    tensor: TensorProto,
+    location: str,
+    offset: int | None = None,
+    length: int | None = None,
+    checksum: str | None = None,
+    basepath: str | None = None,
+) -> None:
     del tensor.external_data[:]
     tensor.data_location = TensorProto.EXTERNAL
     for k, v in {
@@ -299,41 +321,84 @@ def save_external_data(tensor: TensorProto, base_path: str) -> None:
     Raises:
         ValueError: If the external file is invalid.
     """
-    info = ExternalDataInfo(tensor)
-
     if not tensor.HasField("raw_data"):
         raise onnx_checker.ValidationError("raw_data field doesn't exist.")
 
-    fd = _open_external_data_fd(base_path, info.location, tensor.name, False)
-    with os.fdopen(fd, "r+b") as data_file:
-        data_file.seek(0, 2)
-        if info.offset is not None:
-            # A tensor is written at the end of the file, optionally bumped forward by
-            # an alignment gap. The gap only aligns tensors that share a file, so it is
-            # always under one boundary. An offset before the end would overwrite data
-            # already in the file; one far past it would pad with an unbounded, untrusted
-            # amount of zeros. Reject both instead of writing.
-            file_size = data_file.tell()
-            padding = info.offset - file_size
-            if not 0 <= padding <= _MAX_EXTERNAL_DATA_PADDING:
-                raise onnx_checker.ValidationError(
-                    f"External data offset ({info.offset}) for tensor {tensor.name!r} "
-                    f"must be between the current file size ({file_size}) and "
-                    f"{file_size + _MAX_EXTERNAL_DATA_PADDING}."
-                )
-            if padding > 0:
-                data_file.write(b"\0" * padding)
-
-            data_file.seek(info.offset)
-        offset = data_file.tell()
-        data_file.write(tensor.raw_data)
-        set_external_data(tensor, info.location, offset, data_file.tell() - offset)
+    _write_external_data(tensor, base_path, tensor.raw_data)
 
 
-def _get_all_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
+def _write_external_data(tensor: TensorProto, base_path: str, data: bytes) -> None:
+    """Write an existing byte buffer using a tensor's external-data metadata."""
+    info = ExternalDataInfo(tensor)
+    with _open_external_data_file_for_write(
+        base_path, info.location, tensor.name
+    ) as data_file:
+        _write_external_data_to_file(tensor, data_file, data)
+
+
+def _open_external_data_file_for_write(
+    base_path: str,
+    location: str,
+    tensor_name: str,
+    *,
+    truncate: bool = False,
+) -> IO[bytes]:
+    """Open an external-data file for writing and optionally truncate it safely.
+
+    Truncation deliberately happens only after ``_open_external_data_fd`` has
+    validated containment, rejected links, and verified the opened file. Using
+    ``open(..., "wb")`` or an ``O_TRUNC`` flag would modify the target before
+    those post-open checks could reject it.
+    """
+    fd = _open_external_data_fd(base_path, location, tensor_name, False)
+    data_file = os.fdopen(fd, "r+b")
+    if truncate:
+        try:
+            data_file.seek(0)
+            data_file.truncate()
+        except BaseException:
+            data_file.close()
+            raise
+    return data_file
+
+
+def _write_external_data_to_file(
+    tensor: TensorProto, data_file: IO[bytes], data: bytes
+) -> None:
+    """Append a byte buffer to an already validated external-data file."""
+    info = ExternalDataInfo(tensor)
+    data_file.seek(0, 2)
+    if info.offset is not None:
+        # A tensor is written at the end of the file, optionally bumped forward by
+        # an alignment gap. The gap only aligns tensors that share a file, so it is
+        # always under one boundary. An offset before the end would overwrite data
+        # already in the file; one far past it would pad with an unbounded, untrusted
+        # amount of zeros. Reject both instead of writing.
+        file_size = data_file.tell()
+        padding = info.offset - file_size
+        if not 0 <= padding <= _MAX_EXTERNAL_DATA_PADDING:
+            raise onnx_checker.ValidationError(
+                f"External data offset ({info.offset}) for tensor {tensor.name!r} "
+                f"must be between the current file size ({file_size}) and "
+                f"{file_size + _MAX_EXTERNAL_DATA_PADDING}."
+            )
+        if padding > 0:
+            data_file.write(b"\0" * padding)
+
+        data_file.seek(info.offset)
+    offset = data_file.tell()
+    data_file.write(data)
+    _set_external_data(tensor, info.location, offset, data_file.tell() - offset)
+
+
+def _get_all_tensors(
+    onnx_model_proto: ModelProto, *, include_sparse_values: bool = False
+) -> Iterable[TensorProto]:
     """Scan an ONNX model for all tensors and return as an iterator."""
     return chain(
-        _get_initializer_tensors(onnx_model_proto),
+        _get_initializer_tensors(
+            onnx_model_proto, include_sparse_values=include_sparse_values
+        ),
         _get_attribute_tensors(onnx_model_proto),
     )
 
@@ -349,19 +414,40 @@ def _recursive_attribute_processor(
             yield from func(graph)
 
 
-def _get_initializer_tensors_from_graph(graph: GraphProto, /) -> Iterable[TensorProto]:
-    """Create an iterator of initializer tensors from ONNX model graph."""
-    yield from graph.initializer
-    for node in graph.node:
+def _get_initializer_tensors_from_graph(
+    graph_or_function: GraphProto | FunctionProto,
+    /,
+    *,
+    include_sparse_values: bool = False,
+) -> Iterable[TensorProto]:
+    """Create an iterator of initializer tensors from an ONNX model graph/function."""
+    # A function has no initializers of its own, but its subgraphs may have some.
+    if isinstance(graph_or_function, GraphProto):
+        yield from graph_or_function.initializer
+        if include_sparse_values:
+            for sparse in graph_or_function.sparse_initializer:
+                yield sparse.values
+    for node in graph_or_function.node:
         for attribute in node.attribute:
             yield from _recursive_attribute_processor(
-                attribute, _get_initializer_tensors_from_graph
+                attribute,
+                lambda graph: _get_initializer_tensors_from_graph(
+                    graph, include_sparse_values=include_sparse_values
+                ),
             )
 
 
-def _get_initializer_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
+def _get_initializer_tensors(
+    onnx_model_proto: ModelProto, *, include_sparse_values: bool = False
+) -> Iterable[TensorProto]:
     """Create an iterator of initializer tensors from ONNX model."""
-    yield from _get_initializer_tensors_from_graph(onnx_model_proto.graph)
+    yield from _get_initializer_tensors_from_graph(
+        onnx_model_proto.graph, include_sparse_values=include_sparse_values
+    )
+    for function in onnx_model_proto.functions:
+        yield from _get_initializer_tensors_from_graph(
+            function, include_sparse_values=include_sparse_values
+        )
 
 
 def _get_attribute_tensors_from_graph(
@@ -394,7 +480,7 @@ def _is_valid_filename(filename: str) -> bool:
 
 def uses_external_data(tensor: TensorProto) -> bool:
     """Returns true if the tensor stores data in an external location."""
-    return (
+    return bool(
         tensor.HasField("data_location")
         and tensor.data_location == TensorProto.EXTERNAL
     )
@@ -403,14 +489,15 @@ def uses_external_data(tensor: TensorProto) -> bool:
 def remove_external_data_field(tensor: TensorProto, field_key: str) -> None:
     """Removes a field from a Tensor's external_data key-value store.
 
-    Modifies tensor object in place.
+    Every entry with the given key is removed. Modifies tensor object in place.
 
     Arguments:
         tensor (TensorProto): Tensor object from which value will be removed
         field_key (string): The key of the field to be removed
     """
-    for i, field in enumerate(tensor.external_data):
-        if field.key == field_key:
+    # Walk backwards so deleting an entry does not shift the ones still to visit.
+    for i in reversed(range(len(tensor.external_data))):
+        if tensor.external_data[i].key == field_key:
             del tensor.external_data[i]
 
 

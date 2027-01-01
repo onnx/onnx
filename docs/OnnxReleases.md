@@ -23,6 +23,7 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
    * To generate good release notes, it is helpful if pull requests have meaningful names and corresponding labels. Labels can also be added retrospectively to PRs that have already been merged.
    * The labels used can be found [here](https://github.com/onnx/onnx/blob/main/.github/release.yml)
    * The preliminary release notes one gets if one drafts a release on GitHub.
+* Include the [Win32 wheel deprecation](../INSTALL.md#win32-wheel-deprecation) in the ONNX 1.25 release notes: 1.25 is the last release series with `win32` wheels; ONNX 1.26 and later require 64-bit Python on Windows to install official wheels.
 
 ## Create Release Branch
 
@@ -35,6 +36,7 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
 
 * After cutting the release branch:
     1. Create PR to set [VERSION_NUMBER](/VERSION_NUMBER) file in `main` to the next future release, `X.Y+1.0`.
+        * Before advancing `main` to 1.26.0, review the use cases reported in response to the [Win32 wheel deprecation notice](../INSTALL.md#win32-wheel-deprecation) and assess whether continued Win32 wheel publication is needed. If the removal proceeds, remove `cp311-win32` and `cp312-win32` from [the Windows wheel build matrix](../.github/workflows/release_windows_cibw.yml), together with any Win32-only cibuildwheel overrides in [pyproject.toml](../pyproject.toml). Keep the Win32 builds on the 1.25 release branch. Confirm that 1.26 development and release-candidate artifacts contain no `win32` wheels and still include x86-64 and ARM64 wheels.
     1. Create PR to set `VERSION_NUMBER` file in the new release's branch to `X.Y.Zrc1`.
         * For example the first release candidate for 1.16.0 would be `1.16.0rc1`
     1. Bump opset version for ai.onnx domain in `onnx/defs/operator_sets.h` and `onnx/defs/schema.h` for use by future operator additions and changes.
@@ -42,14 +44,14 @@ The ONNX project plans to release roughly every three months. We follow the [Sem
 
 ## Upload release candidate to PyPI
 
-* Go to "Actions" -> select ["Create Releases"](https://github.com/onnx/onnx/actions/workflows/create_release.yml) -> Push the button "Run workflow" with the following config:
+Confirm that `VERSION_NUMBER` on `rel-X.Y.Z` is the candidate you intend to publish (for example, `1.24.0rc1`).
+In **Actions**, open [Create Releases](https://github.com/onnx/onnx/actions/workflows/create_release.yml), choose **Run workflow**, and select `rel-X.Y.Z`. Use these settings to publish the candidate to PyPI:
 
-<img width="339" height="586" alt="make-release-config" src="https://github.com/user-attachments/assets/9e2ab1df-3db5-4161-9d2e-fa95153e189a" />
-
-RC-Candidates
-
-* Published to https://pypi.org/ (starting with onnx 1.19.2 before it was test.pypi.org)
-* Build-mode: Release
+| Workflow input | Value |
+|---|---|
+| Publish to pypi-weekly | `no` |
+| Caution: Publish to pypi-release | `yes` |
+| Specify the build mode (release or preview) | `release` |
 
 * This button triggers the build of the different OS
 
@@ -59,7 +61,7 @@ RC-Candidates
 
 <img width="1556" height="335" alt="create_releases_artifact_overview" src="https://github.com/user-attachments/assets/5f1cb1db-9a22-4a15-84bf-bb68c488898a" />
 
-* Before the final merge, it must be confirmed manually via the set up deployment environments.
+* After reviewing the build artifacts, complete any publication approval configured in the deployment environment.
 
 ## Package verification
 
@@ -79,8 +81,8 @@ RC-Candidates
             * Example: https://github.com/onnx/onnx-tensorrt/issues/956
         * https://github.com/onnx/sklearn-onnx
             * Example: https://github.com/onnx/sklearn-onnx/issues/1079
-        * https://github.com/microsoft/onnxconverter-common
-            * Example: https://github.com/microsoft/onnxconverter-common/issues/277
+        * [ONNX Converter Common](https://pypi.org/project/onnxconverter-common/)
+            * Coordinate release candidate testing with the package maintainers while the public issue tracker is unavailable.
         * https://github.com/onnx/onnxmltools
             * Example: https://github.com/onnx/onnxmltools/issues/685
         * https://github.com/Quantco/spox
@@ -118,14 +120,12 @@ Validation steps must be completed before this point. This is the point of no re
 
 ## Upload to Official PyPI
 
-* Starting with the release of 1.19, the final release will also be pushed to pypi via Github “Action" -> "Create releases" (see above). Use the following config for official release:
-
-<img width="548" height="749" alt="RunWorkflow_Final" src="https://github.com/user-attachments/assets/d836d0b8-b033-4317-aa21-2aeed3c74d05" />
+Confirm that `VERSION_NUMBER` on the release branch is the final version `X.Y.Z`. Run **Create Releases** on that branch with the [same PyPI settings as the release candidate](#upload-release-candidate-to-pypi).
 
 ### NOTES:
 
 * Once the packages are uploaded to PyPI, **you cannot overwrite it on the same PyPI instance**.
-  * Make sure everything is correct on TestPyPI before uploading to PyPI.
+  * Validate packages using weekly `onnx-weekly` builds and release candidates (`rc1`, `rc2`, etc.) before uploading the final release.
 * Publishing uses GitHub Actions, protected deployment environments, and PyPI Trusted Publishing. Release managers do not enter PyPI passwords or API tokens into the workflow. The Architecture & Infra SIG administers the deployment environments and PyPI project access.
 
 ## After PyPI Release

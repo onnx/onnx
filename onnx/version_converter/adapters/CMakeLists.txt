@@ -3,8 +3,8 @@
 
 target_sources(onnx PRIVATE
     adapter.h
-    Attention_24_23.h
-    Attention_25_24.h
+    attention_24_23.h
+    attention_25_24.h
     axes_attribute_to_input.h
     axes_input_to_attribute.h
     axis_attribute_to_input.h
@@ -23,6 +23,7 @@ target_sources(onnx PRIVATE
     group_normalization_20_21.h
     group_normalization_21_20.h
     maxpool_8_7.h
+    mean_variance_normalization_29_28.h
     no_previous_version.h
     pad_10_11.h
     q_dq_21_20.h

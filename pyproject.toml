@@ -23,12 +23,11 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
     "protobuf>=6.31.1",
-    "typing_extensions>=4.7.1",
     "ml_dtypes>=0.5.4",
 ]
 
 [project.optional-dependencies]
-reference = ["Pillow>=12.2.0"]
+reference = ["Pillow>=13.0.0"]
 
 [project.urls]
 Homepage = "https://onnx.ai/"
@@ -54,6 +53,7 @@ sdist.include = [
     "VERSION_NUMBER",
     "sbom.cdx.json",
     "cmake/**",
+    "docs/DequantizePacked.md",
     "tests/**",
     "tools/**",
     "onnx/**",
@@ -99,6 +99,12 @@ build = "cp314-pyodide_wasm32"
 test-command = "pytest {project}/tests"
 test-requires = ["pytest", "Pillow", "packaging"]
 
+[[tool.cibuildwheel.overrides]]
+select = "*-win32"
+# NumPy 2.6 has no Win32 wheels. Select an available wheel instead of
+# attempting a source build in the wheel test environment.
+test-environment = { PIP_ONLY_BINARY = "numpy" }
+
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
@@ -113,6 +119,10 @@ ignore = ["W002"]
 [tool.pytest.ini_options]
 addopts = "--tb=short --color=yes"
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# Fuzz harnesses run under the fuzz workflow, which does not collect coverage.
+omit = ["onnx/fuzz/*"]
 
 [tool.mypy]
 follow_imports = "silent"
@@ -185,6 +195,7 @@ lint.select = [
     "FURB", # refurb
     "G", # flake8-logging-format
     "I", # isort
+    "ICN", # flake8-import-conventions
     "ISC", # flake8-implicit-str-concat
     "LOG", # flake8-logging
     "N", # pep8-naming
@@ -193,6 +204,7 @@ lint.select = [
     "PGH", # pygrep-hooks
     "PIE", # flake8-pie
     "PL", # pylint
+    "PT012", # Keep each pytest.raises block focused on one call
     "PYI", # flake8-pyi
     "RSE", # flake8-raise
     "RUF", # Ruff-specific rules

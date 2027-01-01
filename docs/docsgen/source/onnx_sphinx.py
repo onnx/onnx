@@ -407,6 +407,9 @@ def get_markdown_doc(
         rep = {
             "[the doc](IR.md)": f"[ONNX IR]({main_docs_url}docs/IR.md)",
             "[the doc](Broadcasting.md)": f"[Broadcasting in ONNX]({main_docs_url}docs/Broadcasting.md)",
+            "[DequantizePacked decoding specification](DequantizePacked.md)": (
+                "[DequantizePacked decoding specification](../repo-docs/DequantizePacked.md)"
+            ),
         }
         for key, value in rep.items():
             doc = doc.replace(key, value)
@@ -960,7 +963,7 @@ def _rewrite_repo_links(
             return target
         intree = _intree_location(abspath)
         if intree is not None:
-            rel = os.path.relpath(intree, tree_dir)
+            rel = pathlib.Path(os.path.relpath(intree, tree_dir)).as_posix()
             return f"{rel}#{fragment}" if fragment else rel
         repo_rel = abspath.relative_to(_REPO_ROOT).as_posix()
         url = _GITHUB_BLOB + repo_rel

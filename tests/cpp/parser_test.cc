@@ -906,4 +906,43 @@ TEST(ParserTest, LocaleIndependentFloatParsing) {
   EXPECT_NEAR(alpha, 0.123f, 1e-6f) << "Float attribute misparsed under non-US locale";
 }
 
+TEST(ParserTest, GraphAttributeWithQuotedOrEmptyNameRoundTrip) {
+  ModelProto model;
+  model.set_ir_version(10);
+  auto* opset = model.add_opset_import();
+  opset->set_domain("");
+  opset->set_version(19);
+  auto* graph = model.mutable_graph();
+  graph->set_name("main_graph");
+  auto* node = graph->add_node();
+  node->set_op_type("CustomOp");
+  node->add_input("X");
+  node->add_output("Y");
+
+  auto* empty_graph_attr = node->add_attribute();
+  empty_graph_attr->set_name("empty_body");
+  empty_graph_attr->set_type(AttributeProto::GRAPH);
+  empty_graph_attr->mutable_g()->set_name("");
+
+  auto* quoted_graph_attr = node->add_attribute();
+  quoted_graph_attr->set_name("quoted_body");
+  quoted_graph_attr->set_type(AttributeProto::GRAPH);
+  quoted_graph_attr->mutable_g()->set_name("sub-graph/0");
+
+  auto* quoted_tensor_attr = node->add_attribute();
+  quoted_tensor_attr->set_name("quoted_tensor");
+  quoted_tensor_attr->set_type(AttributeProto::TENSOR);
+  auto* tensor = quoted_tensor_attr->mutable_t();
+  tensor->set_name("my-tensor");
+  tensor->set_data_type(TensorProto::FLOAT);
+  tensor->add_dims(1);
+  tensor->add_float_data(1.5f);
+
+  const std::string text = ProtoToString(model);
+  ModelProto reparsed;
+  auto status = OnnxParser::Parse(reparsed, text.c_str());
+  ASSERT_TRUE(status.IsOK()) << status.ErrorMessage() << "\nPrinted text:\n" << text;
+  EXPECT_EQ(ProtoToString(reparsed), text);
+}
+
 } // namespace ONNX_NAMESPACE::Test
