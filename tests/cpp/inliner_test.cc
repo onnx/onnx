@@ -417,6 +417,57 @@ TEST(SchemaFunctionInliner, NestedTest) {
   ASSERT_FALSE(ContainsOp(model, "LogSoftmax"));
 }
 
+// An attribute that the call node omits is bound to the schema default.
+TEST(SchemaFunctionInliner, AttributeDefault) {
+  const char* code = R"ONNX(
+  <ir_version: 8, opset_import: ["" : 16]>
+  agraph (float[N] X) => (float[N] Y)
+  {
+    Y = LeakyRelu (X)
+  }
+  )ONNX";
+
+  ModelProto model;
+  inliner::FunctionIdVector to_inline = {{"", "LeakyRelu"}};
+  auto to_inline_set = inliner::FunctionIdSet::Create(std::move(to_inline));
+  InlineFunctions(model, code, to_inline_set.get(), OpSchemaRegistry::Instance());
+  ASSERT_FALSE(ContainsOp(model, "LeakyRelu"));
+  const auto& alpha = model.graph().node(0);
+  ASSERT_EQ(alpha.op_type(), "Constant");
+  ASSERT_EQ(alpha.attribute_size(), 1);
+  EXPECT_EQ(alpha.attribute(0).name(), "value_float");
+  EXPECT_FLOAT_EQ(alpha.attribute(0).f(), 0.01f);
+}
+
+// An attribute that the call node omits is bound to the default in attribute_proto of a
+// model-local function. An attribute without a default remains unbound.
+TEST(FunctionInliner, AttributeProtoDefault) {
+  const char* code = R"ONNX(
+  <ir_version: 9, opset_import: [ "" : 18, "local" : 1 ]>
+  agraph (float[N] X) => (float[N] Y)
+  {
+    Y = local.foo (X)
+  }
+
+  <opset_import: [ "" : 18 ], domain: "local">
+  foo <alpha: float = 2.0, beta> (x) => (y) {
+    a = Constant <value_float: float = @alpha> ()
+    t = Mul (x, a)
+    y = LeakyRelu <alpha: float = @beta> (t)
+  }
+  )ONNX";
+
+  ModelProto model;
+  InlineFunctions(model, code);
+  ASSERT_EQ(model.functions_size(), 0);
+  ASSERT_EQ(model.graph().node_size(), 3);
+  const auto& alpha = model.graph().node(0);
+  ASSERT_EQ(alpha.attribute_size(), 1);
+  EXPECT_EQ(alpha.attribute(0).name(), "value_float");
+  EXPECT_FLOAT_EQ(alpha.attribute(0).f(), 2.0f);
+  EXPECT_EQ(model.graph().node(2).attribute_size(), 0);
+}
+
 TEST(FunctionBuilder, AddInlinedCallBasic) {
   auto graph = ParseGraph(R"ONNX(
   test_graph (float x) => (float y) <float const_val = {2.0}> {

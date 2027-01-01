@@ -50,9 +50,13 @@ class AttributeBinder : public MutableVisitor {
   }
 
   // Updates a FunctionProto by replacing all attribute-references with the corresponding
-  // attribute-values in the call-node, if present. Otherwise, the attribute is removed.
+  // attribute-values in the call-node, if present, or else with the default-value declared
+  // in the attribute_proto of the callee, if present. Otherwise, the attribute is removed.
   static void BindAttributes(const NodeProto& callnode, FunctionProto& callee) {
     AttributeMap map;
+    for (const auto& default_value : callee.attribute_proto()) {
+      map[default_value.name()] = &default_value;
+    }
     for (const auto& attr : callnode.attribute()) {
       map[attr.name()] = &attr;
     }
