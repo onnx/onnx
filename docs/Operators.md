@@ -28058,7 +28058,7 @@ expect(
 ### <a name="NonMaxSuppression"></a><a name="nonmaxsuppression">**NonMaxSuppression**</a>
 
   Filter out boxes that have high intersection-over-union (IOU) overlap with previously selected boxes.
-  Bounding boxes with score less than score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
+  Bounding boxes with score less than or equal to score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
   Boxes are suppressed if their IOU with a previously selected box is strictly greater than iou_threshold (i.e., boxes with IOU exactly equal to the threshold are kept).
   Note that this algorithm is agnostic to where the origin is in the coordinate system and more generally is invariant to
   orthogonal transformations and translations of the coordinate system; thus translating or reflections of the coordinate system
@@ -28091,7 +28091,7 @@ Other versions of this operator: <a href="Changelog.md#NonMaxSuppression-10">10<
 <dt><tt>iou_threshold</tt> (optional) : tensor(float)</dt>
 <dd>Float representing the threshold for deciding whether boxes overlap too much with respect to IOU. Boxes with IoU strictly greater than this threshold are suppressed. It is scalar. Value range [0, 1]. Default to 0.</dd>
 <dt><tt>score_threshold</tt> (optional) : tensor(float)</dt>
-<dd>Float representing the threshold for deciding when to remove boxes based on score. It is a scalar.</dd>
+<dd>Float representing the threshold for deciding when to remove boxes based on score. Boxes with a score less than or equal to this threshold are removed. It is a scalar.</dd>
 </dl>
 
 #### Outputs
@@ -28421,6 +28421,54 @@ expect(
     ],
     outputs=[selected_indices],
     name="test_nonmaxsuppression_scalar_inputs",
+)
+```
+
+</details>
+
+
+<details>
+<summary>nonmaxsuppression_score_threshold_boundary</summary>
+
+```python
+node = onnx.helper.make_node(
+    "NonMaxSuppression",
+    inputs=[
+        "boxes",
+        "scores",
+        "max_output_boxes_per_class",
+        "iou_threshold",
+        "score_threshold",
+    ],
+    outputs=["selected_indices"],
+)
+boxes = np.array(
+    [
+        [
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 10.0, 1.0, 11.0],
+            [0.0, 100.0, 1.0, 101.0],
+        ]
+    ]
+).astype(np.float32)
+scores = np.array([[[0.25, 0.5, 0.75]]]).astype(np.float32)
+max_output_boxes_per_class = np.array([3]).astype(np.int64)
+iou_threshold = np.array([0.5]).astype(np.float32)
+score_threshold = np.array([0.5]).astype(np.float32)
+# the box scoring exactly 0.5 is removed
+selected_indices = np.array([[0, 0, 2]]).astype(np.int64)
+
+expect(
+    node,
+    inputs=[
+        boxes,
+        scores,
+        max_output_boxes_per_class,
+        iou_threshold,
+        score_threshold,
+    ],
+    outputs=[selected_indices],
+    name="test_nonmaxsuppression_score_threshold_boundary",
 )
 ```
 
