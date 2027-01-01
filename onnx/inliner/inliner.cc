@@ -567,7 +567,12 @@ struct InlinerImpl {
 
   ~InlinerImpl() = default;
 
-  bool GetCallee(NodeProto& node, FunctionProto& callee, int64_t& target_version) {
+  bool GetCallee(
+      NodeProto& node,
+      FunctionProto& callee,
+      int64_t& target_version,
+      const GraphProto* graph,
+      const ValueInfoList& value_infos) {
     const std::string& domain = node.domain();
     const std::string& function_name = node.op_type();
     if (!to_inline.Contains(domain, function_name)) {
@@ -603,13 +608,30 @@ struct InlinerImpl {
 
       // Check if this node has a schema defined function proto.
       if (op_schema->HasContextDependentFunction()) {
-        shape_inference::InferShapes(model); // TODO(ONNX): do shape inference incrementally
+        if (domain_version < op_schema->context_dependent_function_opset_versions().front())
+          return false;
+        if (graph == &model.graph())
+          shape_inference::InferShapes(model); // TODO(ONNX): do shape inference incrementally
         std::vector<TypeProto> input_types;
         for (const auto& input : node.input()) {
           if (input.empty()) {
             input_types.emplace_back();
-          } else {
+          } else if (graph == &model.graph()) {
             input_types.emplace_back(GetType(model, input));
+          } else {
+            // Nested names may shadow main-graph values. Only trust local declarations.
+            auto lookup = [&](const ValueInfoList& values) -> const TypeProto* {
+              for (const auto& value : values)
+                if (value.name() == input && value.has_type())
+                  return &value.type();
+              return nullptr;
+            };
+            const auto* type = lookup(value_infos);
+            if (!type && graph)
+              type = lookup(graph->input());
+            if (!type)
+              return false;
+            input_types.emplace_back(*type);
           }
         }
         ONNX_NAMESPACE::FunctionBodyBuildContextImpl function_body_ctx(node, input_types);
@@ -628,7 +650,7 @@ struct InlinerImpl {
    * @param nodes Mutable list of nodes (of function or graph)
    * @param value_infos Mutable list of value_infos (of function or graph)
    */
-  void Process(NodeList& nodes, ValueInfoList& value_infos) {
+  void Process(NodeList& nodes, ValueInfoList& value_infos, const GraphProto* graph) {
     NodeList original_nodes;
     // Move all nodes into original_nodes
     original_nodes.Swap(&nodes);
@@ -636,7 +658,7 @@ struct InlinerImpl {
     std::function<void(NodeProto & node)> append_node = [&](NodeProto& node) {
       FunctionProto callee;
       int64_t target_version = kNoConversion;
-      if (GetCallee(node, callee, target_version)) {
+      if (GetCallee(node, callee, target_version, graph, value_infos)) {
         // Bind attribute parameters
         internal::AttributeBinder::BindAttributes(node, callee);
 
@@ -684,7 +706,7 @@ struct InlinerImpl {
   void ProcessGraph(GraphProto& graph) {
     auto* nodes = graph.mutable_node();
     auto* value_infos = graph.mutable_value_info();
-    Process(*nodes, *value_infos);
+    Process(*nodes, *value_infos, &graph);
   }
 
   /** Utility function used for inlining into a FunctionProto.
@@ -693,7 +715,7 @@ struct InlinerImpl {
   void ProcessFunction(FunctionProto& function) {
     auto* nodes = function.mutable_node();
     auto* value_infos = function.mutable_value_info();
-    Process(*nodes, *value_infos);
+    Process(*nodes, *value_infos, nullptr);
   }
 
   // Erase every model-local function whose id appears in `inlined`.
