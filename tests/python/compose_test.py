@@ -754,18 +754,19 @@ class TestComposeFunctions:
         compose.expand_out_dim(m2, dim_idx, inplace=True)
         _check_model(m1, m2, dim_idx)
 
-    def test_expand_out_dim_negative_index(self) -> None:
-        """A negative dim_idx follows Unsqueeze semantics, so -1 appends a trailing dimension."""
+    @pytest.mark.parametrize("opset", [1, 10, 11, 12, 13, 24])
+    def test_expand_out_dim_opset(self, opset: int) -> None:
+        """The expanded model must use the Unsqueeze schema for its opset."""
         m1 = _load_model(
-            """
-            <ir_version: 8, opset_import: [ "": 13]>
+            f"""
+            <ir_version: 8, opset_import: [ "": {opset}]>
             agraph (float[2, 3] X) => (float[2, 3] Y)
-            {
+            {{
                 Y = Identity(X)
-            }
+            }}
             """
         )
-        x = np.zeros((2, 3), dtype=np.float32)
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
         for dim_idx, expected_shape in [
             (0, [1, 2, 3]),
             (1, [2, 1, 3]),
@@ -779,6 +780,55 @@ class TestComposeFunctions:
             assert _get_shape(m2.graph.output[0]) == expected_shape
             (y,) = ReferenceEvaluator(m2).run(None, {"X": x})
             assert list(y.shape) == expected_shape
+            np.testing.assert_array_equal(y, np.expand_dims(x, dim_idx))
+            assert m2.opset_import == m1.opset_import
+            assert _get_shape(m1.graph.output[0]) == [2, 3]
+
+    def test_expand_out_dim_opset_domain_alias(self) -> None:
+        model = _load_model(
+            """
+            <ir_version: 8, opset_import: ["ai.onnx": 12]>
+            agraph (float[2, 3] X) => (float[2, 3] Y)
+            {
+                Y = Identity(X)
+            }
+            """
+        )
+        expanded = compose.expand_out_dim(model, -1)
+        checker.check_model(expanded, full_check=True)
+        assert expanded.opset_import == model.opset_import
+        assert _get_shape(expanded.graph.output[0]) == [2, 3, 1]
+
+    def test_expand_out_dim_implicit_opset(self) -> None:
+        model = _load_model(
+            """
+            <ir_version: 2>
+            agraph (float[2, 3] X) => (float[2, 3] Y)
+            {
+                Y = Identity(X)
+            }
+            """
+        )
+        expanded = compose.expand_out_dim(model, -1)
+        checker.check_model(expanded)
+        assert not expanded.opset_import
+        assert _get_shape(expanded.graph.output[0]) == [2, 3, 1]
+
+    def test_expand_out_dim_graph(self) -> None:
+        model = _load_model(
+            """
+            <ir_version: 8, opset_import: [ "": 13]>
+            agraph (float[2, 3] X) => (float[2, 3] Y)
+            {
+                Y = Identity(X)
+            }
+            """
+        )
+        expanded = compose.expand_out_dim_graph(model.graph, -1)
+        assert _get_shape(model.graph.output[0]) == [2, 3]
+        model.graph.CopyFrom(expanded)
+        checker.check_model(model, full_check=True)
+        assert _get_shape(model.graph.output[0]) == [2, 3, 1]
 
     def _test_overlapping_names(
         self,
