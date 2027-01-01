@@ -2933,6 +2933,8 @@ class TestPosixModelPath:
         (tmp_path / "alias").symlink_to(tmp_path / "real" / "child")
         path = os.path.join(tmp_path, "alias", "..", "model.onnx")
         assert _weight(onnx.load(path)) == 1.0
+        with open(path, "rb") as file:
+            assert _weight(onnx.load(file)) == 1.0
 
     def test_extract_with_parent_component_after_symlink(self, tmp_path: Path) -> None:
         for directory, value in ((tmp_path, 2.0), (tmp_path / "real", 1.0)):
@@ -2994,11 +2996,13 @@ class TestPosixModelPath:
             pytest.skip("root ignores directory permissions")
         directory = tmp_path / "m"
         path = _write_model(directory, 1.0)
-        for module in (onnx, onnx.external_data_helper):
-            monkeypatch.setattr(module, "_DIR_LOOKUP_FLAGS", os.O_RDONLY)
+        for name in ("O_PATH", "O_SEARCH"):
+            monkeypatch.delattr(os, name, raising=False)
         directory.chmod(0o100)
         try:
             assert _weight(onnx.load(path)) == 1.0
+            with path.open("rb") as file:
+                assert _weight(onnx.load(file)) == 1.0
             container = onnx.model_container.ModelContainer()
             container.load(str(path))
             assert container["#t0"].tolist() == [1.0]

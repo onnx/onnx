@@ -249,12 +249,7 @@ def extract_model(
     base_dir = os.path.dirname(os.fsdecode(input_path)) or os.curdir
     dir_fd = None
     if infer_shapes and os.name != "nt":
-        try:
-            dir_fd = os.open(base_dir, onnx.external_data_helper._DIR_LOOKUP_FLAGS)
-        except PermissionError:
-            # Without O_PATH or O_SEARCH, a search-only directory cannot be
-            # opened. Look up the paths instead.
-            dir_fd = None
+        dir_fd = onnx.external_data_helper._open_directory_for_lookup(base_dir)
     try:
         _extract_model_from_pinned_input(
             input_path,
@@ -271,6 +266,12 @@ def extract_model(
             os.close(dir_fd)
 
 
+def _get_input_size(input_path, input_name, dir_fd) -> int:
+    if dir_fd is None:
+        return os.path.getsize(input_path)
+    return os.stat(input_name, dir_fd=dir_fd).st_size
+
+
 def _extract_model_from_pinned_input(
     input_path,
     output_path,
@@ -283,15 +284,22 @@ def _extract_model_from_pinned_input(
 ) -> None:
     if check_model:
         onnx.checker.check_model(input_path)
+        # The checker looks up the path itself. Make sure that it has checked
+        # the directory that the model is extracted from.
+        if dir_fd is not None and not os.path.samestat(
+            os.stat(base_dir), os.fstat(dir_fd)
+        ):
+            raise ValueError(
+                f"The directory of {input_path} was replaced during extraction."
+            )
 
     input_name = os.path.basename(input_path)
-    input_size = (
-        os.path.getsize(input_path)
-        if dir_fd is None
-        else os.stat(input_name, dir_fd=dir_fd).st_size
-    )
 
-    if infer_shapes and input_size > onnx.checker.MAXIMUM_PROTOBUF:
+    if (
+        infer_shapes
+        and _get_input_size(input_path, input_name, dir_fd)
+        > onnx.checker.MAXIMUM_PROTOBUF
+    ):
         # Write the inferred model to a temporary file, not to output_path, so
         # output_path is only written once extraction has succeeded. The file
         # goes next to the output, which must be writable anyway. Its external

@@ -36,7 +36,7 @@ class TestUtilityFunctions:
             np.array([99.0, 99.0], dtype=np.float32).tobytes()
         )
         if large_input:
-            self._pretend_input_is_oversized(monkeypatch, input_path)
+            self._pretend_input_is_oversized(monkeypatch)
 
         original_open = os.open
         pinned_outside = False
@@ -98,14 +98,7 @@ class TestUtilityFunctions:
             np.array([99.0, 99.0], dtype=np.float32).tobytes()
         )
         if large_input:
-            original_getsize = os.path.getsize
-
-            def oversized_input(path):
-                if os.fspath(path) == os.fspath(input_path):
-                    return onnx.checker.MAXIMUM_PROTOBUF + 1
-                return original_getsize(path)
-
-            monkeypatch.setattr(os.path, "getsize", oversized_input)
+            inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         if force_copy_fallback:
             original_exists = os.path.exists
@@ -133,6 +126,12 @@ class TestUtilityFunctions:
         onnx.utils.extract_model(
             input_path, output_path, ["X"], ["Y"], check_model=False
         )
+        if large_input:
+            assert len(inference_inputs) == 1
+            copied = os.path.basename(inference_inputs[0]).startswith(
+                ".extract_model_input_"
+            )
+            assert copied or not force_copy_fallback
         assert swapped
         extracted = onnx.load(output_path)
         np.testing.assert_array_equal(
@@ -221,21 +220,38 @@ class TestUtilityFunctions:
 
         if large_input:
             # Take the infer_shapes_path branch used for inputs larger than 2GB.
-            original_getsize = os.path.getsize
-
-            def oversized_input(path):
-                if os.fspath(path) == os.fspath(input_path):
-                    return onnx.checker.MAXIMUM_PROTOBUF + 1
-                return original_getsize(path)
-
-            monkeypatch.setattr(os.path, "getsize", oversized_input)
+            inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
+        if large_input:
+            assert len(inference_inputs) == 1
 
         extracted = onnx.load(output_path)
         np.testing.assert_array_equal(
             numpy_helper.to_array(extracted.graph.initializer[0]), expected
         )
+
+    @pytest.mark.skipif(os.name == "nt", reason="Needs directory descriptors")
+    def test_extract_model_rejects_directory_replaced_during_check(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        for name in ("v1", "v2"):
+            (tmp_path / name).mkdir()
+            self._save_model_with_sidecar(tmp_path / name / "model.onnx")
+        link = tmp_path / "current"
+        link.symlink_to("v1")
+        check_model = onnx.checker.check_model
+
+        def switch_and_check(model, *args, **kwargs):
+            link.unlink()
+            link.symlink_to("v2")
+            check_model(model, *args, **kwargs)
+
+        monkeypatch.setattr(onnx.checker, "check_model", switch_and_check)
+        output_path = tmp_path / "extracted.onnx"
+        with pytest.raises(ValueError, match="was replaced during extraction"):
+            onnx.utils.extract_model(link / "model.onnx", output_path, ["X"], ["Y"])
+        assert not output_path.exists()
 
     @staticmethod
     def _save_model_with_sidecar(input_path) -> None:
@@ -255,16 +271,22 @@ class TestUtilityFunctions:
         )
 
     @staticmethod
-    def _pretend_input_is_oversized(monkeypatch, input_path) -> None:
-        # Take the infer_shapes_path branch used for inputs larger than 2GB.
-        original_getsize = os.path.getsize
+    def _pretend_input_is_oversized(monkeypatch) -> list[str]:
+        """Take the branch for inputs larger than 2GB. Returns the inference inputs."""
+        monkeypatch.setattr(
+            onnx.utils,
+            "_get_input_size",
+            lambda *_: onnx.checker.MAXIMUM_PROTOBUF + 1,
+        )
+        inputs: list[str] = []
+        infer_shapes_path = onnx.shape_inference.infer_shapes_path
 
-        def oversized_input(path):
-            if os.fspath(path) == os.fspath(input_path):
-                return onnx.checker.MAXIMUM_PROTOBUF + 1
-            return original_getsize(path)
+        def record_input(model_path, *args, **kwargs):
+            inputs.append(os.fspath(model_path))
+            return infer_shapes_path(model_path, *args, **kwargs)
 
-        monkeypatch.setattr(os.path, "getsize", oversized_input)
+        monkeypatch.setattr(onnx.shape_inference, "infer_shapes_path", record_input)
+        return inputs
 
     @staticmethod
     def _snapshot(directory) -> dict[str, bytes]:
@@ -285,9 +307,11 @@ class TestUtilityFunctions:
         self._save_model_with_sidecar(input_path)
         input_files = self._snapshot(input_dir)
         if large_input:
-            self._pretend_input_is_oversized(monkeypatch, input_path)
+            inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
+        if large_input:
+            assert len(inference_inputs) == 1
 
         # No intermediate inferred model is left behind next to the output.
         assert [p.name for p in output_dir.iterdir()] == ["extracted.onnx"]
@@ -319,10 +343,12 @@ class TestUtilityFunctions:
         input_files = self._snapshot(input_dir)
         output_files = self._snapshot(output_dir)
         if large_input:
-            self._pretend_input_is_oversized(monkeypatch, input_path)
+            inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         with pytest.raises(ValueError, match="not found"):
             onnx.utils.extract_model(input_path, output_path, ["X"], ["missing"])
+        if large_input:
+            assert len(inference_inputs) == 1
 
         # Neither a partial model at output_path nor a temporary file is left.
         assert self._snapshot(output_dir) == output_files
@@ -351,7 +377,7 @@ class TestUtilityFunctions:
                 pytest.skip("symlinks are not supported here")
         input_files = self._snapshot(input_dir)
         if large_input:
-            self._pretend_input_is_oversized(monkeypatch, input_path)
+            self._pretend_input_is_oversized(monkeypatch)
 
         with pytest.raises(ValueError, match="shall not refer to the input model"):
             onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])

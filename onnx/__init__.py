@@ -83,8 +83,8 @@ from typing import IO, Literal
 from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
-    _DIR_LOOKUP_FLAGS,
     _get_all_tensors,
+    _open_directory_for_lookup,
     load_external_data_for_model,
     uses_external_data,
     write_external_data_tensors,
@@ -242,37 +242,39 @@ def load_model(
         _reject_serialized_external_data(model)
         if not _has_external_data(model):
             return model
-        base_dir = os.path.dirname(model_filepath)
+        # Keep ".." components: removing them changes the directory if the
+        # component before them is a symbolic link.
+        base_dir, filename = os.path.split(os.fsdecode(f.name))
+        base_dir = base_dir or os.curdir
         try:
             file_stat = os.fstat(f.fileno())
         except (AttributeError, OSError):
             # A named stream that is not backed by a file, such as BytesIO.
             load_external_data_for_model(model, base_dir)
             return model
-        dir_fd = os.open(base_dir, _DIR_LOOKUP_FLAGS)
+        dir_fd = _open_directory_for_lookup(base_dir)
         try:
-            path_stat = os.stat(os.path.basename(model_filepath), dir_fd=dir_fd)
-            if (file_stat.st_dev, file_stat.st_ino) != (
-                path_stat.st_dev,
-                path_stat.st_ino,
-            ):
+            path_stat = (
+                os.stat(os.path.join(base_dir, filename))
+                if dir_fd is None
+                else os.stat(filename, dir_fd=dir_fd)
+            )
+            if not os.path.samestat(file_stat, path_stat):
                 raise ValueError("Model file does not belong to its named directory")
             load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
             return model
         finally:
-            os.close(dir_fd)
-    if model_filepath and os.name != "nt":
+            if dir_fd is not None:
+                os.close(dir_fd)
+    if model_filepath and os.name != "nt" and isinstance(f, (str, os.PathLike)):
         # Pin the directory before opening the model. A path lookup after the
         # model read can resolve to a different directory if it is renamed.
         # Keep ".." components: removing them changes the directory if the
         # component before them is a symbolic link.
         base_dir, filename = os.path.split(os.fsdecode(f))
         base_dir = base_dir or os.curdir
-        try:
-            dir_fd = os.open(base_dir, _DIR_LOOKUP_FLAGS)
-        except PermissionError:
-            # Without O_PATH or O_SEARCH, a search-only directory cannot be
-            # opened. Look up the paths instead.
+        dir_fd = _open_directory_for_lookup(base_dir)
+        if dir_fd is None:
             model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
             _reject_serialized_external_data(model)
             load_external_data_for_model(model, base_dir)

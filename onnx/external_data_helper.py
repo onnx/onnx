@@ -119,13 +119,22 @@ class ExternalDataInfo:
                 )
 
 
-# Flags for opening a directory only to look up files in it. O_PATH and O_SEARCH
-# do not require read permission on the directory.
-_DIR_LOOKUP_FLAGS = (
-    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
-    | getattr(os, "O_DIRECTORY", 0)
-    | getattr(os, "O_CLOEXEC", 0)
-)
+def _open_directory_for_lookup(base_dir: str) -> int | None:
+    """Open a directory only to look up files in it.
+
+    O_PATH and O_SEARCH do not require read permission on the directory. Returns
+    None if the platform has neither and the directory is not readable. Callers
+    then look up the paths instead.
+    """
+    flags = (
+        getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        return os.open(base_dir, flags)
+    except PermissionError:
+        return None
 
 
 def _validate_external_data_file_bounds(

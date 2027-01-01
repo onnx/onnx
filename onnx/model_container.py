@@ -282,17 +282,12 @@ class ModelContainer:
                 look into the model without executing it and method
                 :meth:`_load_large_initializers` can be used to load them later
         """
+        base_dir, filename = os.path.split(os.fsdecode(file_path))
         dir_fd = None
         if load_large_initializers and os.name != "nt":
             # Keep the directory open so that the model and its weights come
             # from the same directory.
-            base_dir, filename = os.path.split(os.fsdecode(file_path))
-            try:
-                dir_fd = os.open(base_dir or os.curdir, ext_data._DIR_LOOKUP_FLAGS)
-            except PermissionError:
-                # Without O_PATH or O_SEARCH, a search-only directory cannot be
-                # opened. Look up the paths instead.
-                dir_fd = None
+            dir_fd = ext_data._open_directory_for_lookup(base_dir or os.curdir)
         try:
             if dir_fd is None:
                 self.model_proto_ = onnx.load_model(file_path, load_external_data=False)
