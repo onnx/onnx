@@ -255,3 +255,29 @@ class Conv(Base):
             [[[[12.0, 27.0, 24.0], [63.0, 108.0, 81.0], [72.0, 117.0, 84.0]]]]
         ).astype(np.float32)
         expect(node, inputs=[x, W], outputs=[y], name="test_conv_with_autopad_same")
+
+    @staticmethod
+    def export_conv_with_autopad_same_odd() -> None:
+        x = np.array([[[1, 2, 3, 4]]], dtype=np.float32)
+        W = np.array([[[1, 2, 3]]], dtype=np.float32)
+
+        # Both modes need one zero and produce shape (1, 1, 2).
+        # SAME_UPPER puts the zero at the end; SAME_LOWER puts it at the beginning.
+        for auto_pad, values in (
+            ("SAME_UPPER", [14, 11]),
+            ("SAME_LOWER", [8, 20]),
+        ):
+            node = onnx.helper.make_node(
+                "Conv",
+                inputs=["x", "W"],
+                outputs=["y"],
+                auto_pad=auto_pad,
+                strides=[2],
+            )
+            y = np.array([[values]], dtype=np.float32)
+            expect(
+                node,
+                inputs=[x, W],
+                outputs=[y],
+                name=f"test_conv_with_autopad_{auto_pad.lower()}_odd",
+            )
