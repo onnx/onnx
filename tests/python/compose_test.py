@@ -104,7 +104,6 @@ class TestComposeFunctions:
             ("other", None, None, None, ["other", "y"]),
             ("other", ["other"], None, None, ["other"]),
             ("other", ["mid", "other", "y"], None, None, ["mid", "other", "y"]),
-            ("other", None, "a/", "b/", ["b/other", "b/y"]),
             ("x", None, "a/", "b/", ["b/x", "b/y"]),
             ("mid", None, None, None, ["mid", "y"]),
             ("x", ["y"], None, None, ["y"]),
@@ -208,6 +207,56 @@ class TestComposeFunctions:
             )
 
         with pytest.raises(ValueError, match="default-domain opset import"):
+            compose.merge_models(model("a"), model("b"), [("a", "b")])
+
+    @pytest.mark.parametrize(
+        "kind, opset, succeeds",
+        [("optional", 15, False), ("optional", 16, True), ("map", 18, False)],
+    )
+    def test_merge_passthrough_other_types(self, kind, opset, succeeds) -> None:
+        tensor_type = helper.make_tensor_type_proto(TensorProto.FLOAT, [1])
+        value_type = (
+            helper.make_optional_type_proto(tensor_type)
+            if kind == "optional"
+            else helper.make_map_type_proto(TensorProto.INT64, tensor_type)
+        )
+
+        def model(name: str) -> ModelProto:
+            value = helper.make_value_info(name, value_type)
+            return helper.make_model(
+                helper.make_graph([], "graph", [value], [value]),
+                opset_imports=[helper.make_opsetid("", opset)],
+            )
+
+        if succeeds:
+            merged = compose.merge_models(model("a"), model("b"), [("a", "b")])
+            checker.check_model(merged, full_check=True)
+        else:
+            with pytest.raises(
+                ValueError, match=rf"Cannot preserve output 'b'.*Identity.*{opset}"
+            ):
+                compose.merge_models(model("a"), model("b"), [("a", "b")])
+
+    @pytest.mark.parametrize(
+        "kind", ["missing_type", "missing_shape", "missing_schema"]
+    )
+    def test_merge_passthrough_invalid_identity_context(self, kind: str) -> None:
+        value_type = helper.make_tensor_type_proto(
+            TensorProto.FLOAT, None if kind == "missing_shape" else [1]
+        )
+        if kind == "missing_type":
+            value_type.Clear()
+
+        def model(name: str) -> ModelProto:
+            value = helper.make_value_info(name, value_type)
+            return helper.make_model(
+                helper.make_graph([], "graph", [value], [value]),
+                opset_imports=[
+                    helper.make_opsetid("", 0 if kind == "missing_schema" else 18)
+                ],
+            )
+
+        with pytest.raises(ValueError, match=r"Cannot preserve output 'b'.*Identity"):
             compose.merge_models(model("a"), model("b"), [("a", "b")])
 
     def _test_merge_models(

@@ -11,6 +11,7 @@ from onnx import (
     ModelProto,
     TensorProto,
     checker,
+    defs,
     helper,
     shape_inference,
     utils,
@@ -451,22 +452,20 @@ def merge_models(
             raise ValueError(
                 f"Cannot preserve output '{output.name}': Identity requires a default-domain opset import."
             )
-        input_info = type(output)()
-        input_info.CopyFrom(output)
-        input_info.name = "input"
-        output_info = type(output)()
-        output_info.CopyFrom(output)
-        output_info.name = "output"
-        alias_graph = helper.make_graph(
-            [helper.make_node("Identity", ["input"], ["output"])],
-            "passthrough_type_check",
-            [input_info],
-            [output_info],
-        )
-        alias_model = helper.make_model(alias_graph, opset_imports=opset_imports)
         try:
-            checker.check_model(alias_model, full_check=True)
-        except (checker.ValidationError, shape_inference.InferenceError) as e:
+            # Node inference alone does not validate graph I/O type information.
+            checker.check_value_info(output)
+            schema = defs.get_schema("Identity", opset_import_map[""], "")
+            shape_inference.infer_node_outputs(
+                schema,
+                helper.make_node("Identity", ["input"], ["output"]),
+                {"input": output.type},
+            )
+        except (
+            checker.ValidationError,
+            defs.SchemaError,
+            shape_inference.InferenceError,
+        ) as e:
             raise ValueError(
                 f"Cannot preserve output '{output.name}' with Identity at default opset "
                 f"{opset_import_map['']}: {e}"
