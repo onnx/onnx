@@ -11,6 +11,28 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestInliner:
+    @pytest.mark.parametrize("batch", [1, 2])
+    def test_affine_grid_preserves_batch_axis(self, batch):
+        model = parser.parse_model(
+            f"""
+            <ir_version: 9, opset_import: ["" : 20]>
+            graph (float[{batch},2,3] theta, int64[4] size) => (float[{batch},2,3,2] grid) {{
+                grid = AffineGrid <align_corners = 1> (theta, size)
+            }}
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "AffineGrid")], inline_schema_functions=True
+        )
+        assert all(node.op_type != "AffineGrid" for node in expanded.graph.node)
+        theta = np.tile(np.eye(2, 3, dtype=np.float32), (batch, 1, 1))
+        size = np.array([batch, 1, 2, 3], dtype=np.int64)
+        (actual,) = ReferenceEvaluator(expanded).run(
+            None, {"theta": theta, "size": size}
+        )
+        grid = np.array([[[-1, -1], [0, -1], [1, -1]], [[-1, 1], [0, 1], [1, 1]]])
+        np.testing.assert_array_equal(actual, np.tile(grid, (batch, 1, 1, 1)))
+
     def test_nested_sparse_initializer_collision(self):
         model = parser.parse_model(
             """
