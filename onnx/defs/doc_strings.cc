@@ -6359,14 +6359,14 @@ const char kDoc_DictVectorizer_ver1[] = R"DOC(
     then an input of ``{"a": 4, "c": 8}`` will produce an output of ``[4, 8, 0, 0]``.
     )DOC";
 const char kDoc_CategoryMapper_ver1[] = R"DOC(
-    Converts strings to integers and vice versa.<br>
-    Two sequences of equal length are used to map between integers and strings,
-    with strings and integers at the same index detailing the mapping.<br>
-    Each operator converts either integers to strings or strings to integers, depending
-    on which default value attribute is provided. Only one default value attribute
-    should be defined.<br>
-    If the string default value is set, it will convert integers to strings.
-    If the int default value is set, it will convert strings to integers.
+    Maps strings to integers and vice versa, preserving the input shape.<br>
+    Provide both 'cats_strings' and 'cats_int64s' as sequences of equal length.
+    Values at the same index form a pair.<br>
+    The input element type determines the mapping direction. STRING inputs map to
+    INT64 outputs, with 'default_int64' (default -1) for unmapped strings.
+    INT64 inputs map to STRING outputs, with 'default_string' (default "_Unused")
+    for unmapped integers.<br>
+    Both default attributes are optional. Only the one matching the output type is used.
 )DOC";
 const char kDoc_CastMap_ver1[] = R"DOC(
     Converts a map to a tensor.<br>The map key must be an int64 and the values will be ordered
