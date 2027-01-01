@@ -1071,6 +1071,8 @@ class TestChecker:
     def test_check_sparse_tensor(self) -> None:
         sparse = self.make_sparse([100], [13, 17, 19], [3], [9, 27, 81])
         checker.check_sparse_tensor(sparse)
+        with pytest.raises(TypeError, match="SparseTensorProto"):
+            checker.check_sparse_tensor(sparse.values)
 
     def test_check_sparse_tensor_invalid_index(self) -> None:
         # index value 181 is out-of-range
