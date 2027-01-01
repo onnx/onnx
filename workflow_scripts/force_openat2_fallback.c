@@ -9,6 +9,12 @@
 #include <sys/syscall.h>
 
 long syscall(long number, ...) {
+  // Return before reading arguments: openat2 is called with only four.
+  if (number == SYS_openat2) {
+    errno = ENOSYS;
+    return -1;
+  }
+  // Forward the maximum of six arguments, as the C library does.
   va_list args;
   va_start(args, number);
   unsigned long a1 = va_arg(args, unsigned long);
@@ -19,10 +25,6 @@ long syscall(long number, ...) {
   unsigned long a6 = va_arg(args, unsigned long);
   va_end(args);
 
-  if (number == SYS_openat2) {
-    errno = ENOSYS;
-    return -1;
-  }
   static long (*real_syscall)(long, ...) = 0;
   if (!real_syscall)
     real_syscall = dlsym(RTLD_NEXT, "syscall");

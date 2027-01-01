@@ -244,15 +244,17 @@ def extract_model(
     if len(output_names) != len(set(output_names)):
         raise ValueError("Duplicate names found in the output tensor names.")
 
-    base_dir = os.path.dirname(os.path.abspath(input_path))
+    # Keep ".." components: removing them changes the directory if the component
+    # before them is a symbolic link.
+    base_dir = os.path.dirname(os.fsdecode(input_path)) or os.curdir
     dir_fd = None
     if infer_shapes and os.name != "nt":
-        dir_flags = (
-            getattr(os, "O_PATH", os.O_RDONLY)
-            | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
-        dir_fd = os.open(base_dir, dir_flags)
+        try:
+            dir_fd = os.open(base_dir, onnx.external_data_helper._DIR_LOOKUP_FLAGS)
+        except PermissionError:
+            # Without O_PATH or O_SEARCH, a search-only directory cannot be
+            # opened. Look up the paths instead.
+            dir_fd = None
     try:
         _extract_model_from_pinned_input(
             input_path,
@@ -283,8 +285,13 @@ def _extract_model_from_pinned_input(
         onnx.checker.check_model(input_path)
 
     input_name = os.path.basename(input_path)
+    input_size = (
+        os.path.getsize(input_path)
+        if dir_fd is None
+        else os.stat(input_name, dir_fd=dir_fd).st_size
+    )
 
-    if infer_shapes and os.path.getsize(input_path) > onnx.checker.MAXIMUM_PROTOBUF:
+    if infer_shapes and input_size > onnx.checker.MAXIMUM_PROTOBUF:
         # Write the inferred model to a temporary file, not to output_path, so
         # output_path is only written once extraction has succeeded. The file
         # goes next to the output, which must be writable anyway. Its external

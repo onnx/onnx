@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 import onnx
+import onnx.model_container
 from onnx import (
     ModelProto,
     NodeProto,
@@ -2306,10 +2307,16 @@ class TestSymlinkedModelDirectory(TestLoadExternalDataBase):
         _, link = self._make_link(0o755)
         model = onnx.load(os.path.join(link, "model.onnx"))
         assert model.graph.initializer[0].raw_data
+        model = onnx.load(os.path.join(link, "model.onnx"), load_external_data=False)
+        load_external_data_for_model(model, link)
+        assert model.graph.initializer[0].raw_data
 
     def test_load_through_own_symlink_in_sticky_directory(self) -> None:
         _, link = self._make_link(0o1777)
         model = onnx.load(os.path.join(link, "model.onnx"))
+        assert model.graph.initializer[0].raw_data
+        model = onnx.load(os.path.join(link, "model.onnx"), load_external_data=False)
+        load_external_data_for_model(model, link)
         assert model.graph.initializer[0].raw_data
 
     def test_load_rejects_symlink_in_directory_others_can_modify(self) -> None:
@@ -2342,6 +2349,9 @@ class TestSymlinkedModelDirectory(TestLoadExternalDataBase):
         model_path = self._save_model(os.path.join(parent, "v1"))
         os.chmod(parent, 0o777)  # noqa: S103 - the test needs a world-writable directory
         model = onnx.load(model_path)
+        assert model.graph.initializer[0].raw_data
+        model = onnx.load(model_path, load_external_data=False)
+        load_external_data_for_model(model, os.path.dirname(model_path))
         assert model.graph.initializer[0].raw_data
 
     @pytest.mark.skipif(
@@ -2872,3 +2882,161 @@ def test_load_external_initializer_for_relocation(tmp_path: Path, kind: str) -> 
             for t in tensors(saved)
         )
         checker.check_model(external_path, full_check=True)
+
+
+def _model_with_external_weight(*locations: str) -> ModelProto:
+    tensor = TensorProto(name="w", data_type=TensorProto.FLOAT, dims=[1])
+    tensor.data_location = TensorProto.EXTERNAL
+    for location in locations:
+        tensor.external_data.add(key="location", value=location)
+    return helper.make_model(helper.make_graph([], "g", [], [], [tensor]))
+
+
+def _write_model(directory: Path, value: float, *locations: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "w.bin").write_bytes(np.array([value], np.float32).tobytes())
+    path = directory / "model.onnx"
+    path.write_bytes(
+        _model_with_external_weight(*(locations or ("w.bin",))).SerializeToString()
+    )
+    return path
+
+
+def _weight(model: ModelProto) -> float:
+    return float(to_array(model.graph.initializer[0])[0])
+
+
+@pytest.mark.parametrize("location", ["..\0x/w.bin", "w.bin\0x", "sub/..\0/../w.bin"])
+def test_location_with_nul_byte_is_rejected(tmp_path: Path, location: str) -> None:
+    (tmp_path / "w.bin").write_bytes(np.array([2.0], np.float32).tobytes())
+    path = _write_model(tmp_path / "model", 1.0, location)
+    with pytest.raises(checker.ValidationError, match="NUL"):
+        onnx.load(path)
+    with pytest.raises(checker.ValidationError, match="NUL"):
+        checker.check_model(path)
+
+
+def test_load_named_stream_without_descriptor(tmp_path: Path) -> None:
+    path = _write_model(tmp_path, 1.0)
+    stream = io.BytesIO(path.read_bytes())
+    stream.name = str(path)
+    assert _weight(onnx.load(stream)) == 1.0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path and permission semantics")
+class TestPosixModelPath:
+    def test_parent_component_after_symlink(self, tmp_path: Path) -> None:
+        # "alias/.." is the parent of the link target, not of the link.
+        _write_model(tmp_path, 2.0)
+        _write_model(tmp_path / "real", 1.0)
+        (tmp_path / "real" / "child").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "real" / "child")
+        path = os.path.join(tmp_path, "alias", "..", "model.onnx")
+        assert _weight(onnx.load(path)) == 1.0
+
+    def test_extract_with_parent_component_after_symlink(self, tmp_path: Path) -> None:
+        for directory, value in ((tmp_path, 2.0), (tmp_path / "real", 1.0)):
+            _write_model(directory, value)
+            model = _model_with_external_weight("w.bin")
+            model.graph.node.append(helper.make_node("Add", ["x", "w"], ["y"]))
+            for values, name in ((model.graph.input, "x"), (model.graph.output, "y")):
+                values.append(
+                    helper.make_tensor_value_info(name, TensorProto.FLOAT, [1])
+                )
+            (directory / "model.onnx").write_bytes(model.SerializeToString())
+        (tmp_path / "real" / "child").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "real" / "child")
+        output = tmp_path / "out.onnx"
+        onnx.utils.extract_model(
+            os.path.join(tmp_path, "alias", "..", "model.onnx"), output, ["x"], ["y"]
+        )
+        assert _weight(onnx.load(output)) == 1.0
+
+    def test_relative_path_in_current_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_model(tmp_path, 1.0)
+        monkeypatch.chdir(tmp_path)
+        assert _weight(onnx.load("model.onnx")) == 1.0
+
+    def test_checker_validates_every_location(self, tmp_path: Path) -> None:
+        path = _write_model(tmp_path, 1.0, "missing.bin", "w.bin")
+        with pytest.raises(checker.ValidationError, match="Cannot find external data"):
+            checker.check_model(path)
+
+    def test_checker_reports_code_for_hardlink(self, tmp_path: Path) -> None:
+        path = _write_model(tmp_path, 1.0)
+        os.link(tmp_path / "w.bin", tmp_path / "other.bin")
+        with pytest.raises(checker.ValidationError) as error:
+            checker.check_model(path)
+        assert error.value.code == "external-data-location-invalid"
+
+    @pytest.mark.skipif(
+        not hasattr(os, "O_PATH"), reason="Needs lookup-only directory descriptors"
+    )
+    def test_external_data_in_search_only_directory(self, tmp_path: Path) -> None:
+        path = _write_model(tmp_path, 1.0, "sub/w.bin")
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        (tmp_path / "w.bin").rename(sub / "w.bin")
+        sub.chmod(0o100)
+        try:
+            checker.check_model(path)
+            assert _weight(onnx.load(path)) == 1.0
+        finally:
+            sub.chmod(0o700)
+
+    def test_search_only_directory_without_lookup_flags(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Simulate a platform where opening the directory needs read permission.
+        if os.geteuid() == 0:
+            pytest.skip("root ignores directory permissions")
+        directory = tmp_path / "m"
+        path = _write_model(directory, 1.0)
+        for module in (onnx, onnx.external_data_helper):
+            monkeypatch.setattr(module, "_DIR_LOOKUP_FLAGS", os.O_RDONLY)
+        directory.chmod(0o100)
+        try:
+            assert _weight(onnx.load(path)) == 1.0
+            container = onnx.model_container.ModelContainer()
+            container.load(str(path))
+            assert container["#t0"].tolist() == [1.0]
+        finally:
+            directory.chmod(0o700)
+
+    def test_model_container_follows_symlinked_directory(self, tmp_path: Path) -> None:
+        models = tmp_path / "models"
+        _write_model(models / "v1", 1.0)
+        (models / "current").symlink_to("v1")
+        models.chmod(0o775)
+        container = onnx.model_container.ModelContainer()
+        container.load(str(models / "current" / "model.onnx"))
+        assert container["#t0"].tolist() == [1.0]
+
+    def test_model_container_keeps_opened_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The link changes after the model is read and before its weights are.
+        _write_model(tmp_path / "v1", 1.0)
+        _write_model(tmp_path / "v2", 2.0)
+        link = tmp_path / "current"
+        link.symlink_to("v1")
+        load_model = onnx.load_model
+
+        def load_and_switch(*args: Any, **kwargs: Any) -> ModelProto:
+            model = load_model(*args, **kwargs)
+            link.unlink()
+            link.symlink_to("v2")
+            return model
+
+        monkeypatch.setattr(onnx, "load_model", load_and_switch)
+        container = onnx.model_container.ModelContainer()
+        container.load(str(link / "model.onnx"))
+        assert container["#t0"].tolist() == [1.0]
+
+
+@pytest.mark.parametrize("name", ["#weight:0", "#weight.", "#weight "])
+def test_check_container_with_in_memory_name(name: str) -> None:
+    model = _model_with_external_weight(name)
+    checker.check_model(model)

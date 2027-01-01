@@ -304,6 +304,27 @@ static bool has_dots_and_spaces_component(const std::filesystem::path& normalize
   });
 }
 
+#ifdef _WIN32
+// NtCreateFile uses NT names, while the lexical path checks use Win32 names.
+// Apply the same name rules to every component below a possible drive prefix.
+static void check_windows_component_names(
+    const std::filesystem::path& relative_path,
+    const std::string& location,
+    const std::string& tensor_name) {
+  for (const auto& component : relative_path.relative_path()) {
+    const auto name = component.native();
+    if (!name.empty() && (name.back() == L'.' || name.back() == L' ' || name.find(L':') != std::wstring::npos)) {
+      fail_check_with_code(
+          error_code::kExternalDataLocationInvalid,
+          "Tensor ",
+          tensor_name,
+          " external data path has a Windows-ambiguous component: ",
+          location);
+    }
+  }
+}
+#endif
+
 // Checks what can be known about an external data location without the file
 // system: it must be a non-empty relative path that names a file and has no '..'
 // component. Returns the location in normalized form. Used both when reading
@@ -312,6 +333,15 @@ static std::filesystem::path check_external_data_location_syntax(
     const std::string& base_dir,
     const std::string& location,
     const std::string& tensor_name) {
+  // The system calls that open the file end a name at the first NUL byte, so
+  // they would see a different path than the checks below.
+  if (location.find('\0') != std::string::npos) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Location of external TensorProto ( tensor name: ",
+        tensor_name,
+        ") should not contain NUL bytes.");
+  }
   auto file_path = utf8_to_path(location);
   if (file_path.empty()) {
     fail_check_with_code(
@@ -360,18 +390,10 @@ static std::filesystem::path check_external_data_location_syntax(
         location);
   }
 #ifdef _WIN32
-  // NtCreateFile uses NT names, while the path checks above use Win32 names.
-  // Apply the same name rules to every component below a possible drive prefix.
-  for (const auto& component : relative_path.relative_path()) {
-    const auto name = component.native();
-    if (!name.empty() && (name.back() == L'.' || name.back() == L' ' || name.find(L':') != std::wstring::npos)) {
-      fail_check_with_code(
-          error_code::kExternalDataLocationInvalid,
-          "Tensor ",
-          tensor_name,
-          " external data path has a Windows-ambiguous component: ",
-          location);
-    }
+  // Without a model directory, a '#' location refers to in-memory data. Its
+  // name is never opened, so file name rules do not apply.
+  if (!base_dir.empty() || relative_path.native().front() != L'#') {
+    check_windows_component_names(relative_path, location, tensor_name);
   }
 #endif
   return relative_path;
@@ -558,7 +580,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     bool has_location = false;
     std::filesystem::path data_path;
 #ifndef _WIN32
-    std::string data_location;
+    std::optional<std::uintmax_t> pinned_file_size;
 #endif
     const StringStringEntryProto* offset_entry = nullptr;
     const StringStringEntryProto* length_entry = nullptr;
@@ -568,9 +590,6 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       }
       if (entry.key() == "location") {
         has_location = true;
-#ifndef _WIN32
-        data_location = entry.value();
-#endif
         // An in-memory model has no model directory, so an external data
         // location must not be resolved against the current working
         // directory. (A '#' location refers to in-memory data, not a
@@ -599,6 +618,13 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
             const auto relative_path =
                 check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
             data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
+            const ONNX_NAMESPACE::ScopedFd file_guard(
+                static_cast<int>(open_external_data_at(ctx.get_model_dir_fd(), entry.value(), tensor.name())));
+            struct stat file_stat{};
+            if (fstat(file_guard.get(), &file_stat) != 0) {
+              fail_check("Unable to get the size of external data file for tensor ", tensor.name());
+            }
+            pinned_file_size = static_cast<std::uintmax_t>(file_stat.st_size);
           }
 #endif
         } else {
@@ -656,13 +682,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
           fail_check("Unable to get the size of external data file for tensor ", tensor.name(), ": ", ec.message());
         }
       } else {
-        ONNX_NAMESPACE::ScopedFd file_guard(
-            static_cast<int>(open_external_data_at(ctx.get_model_dir_fd(), data_location, tensor.name())));
-        struct stat file_stat{};
-        if (fstat(file_guard.get(), &file_stat) != 0) {
-          fail_check("Unable to get the size of external data file for tensor ", tensor.name());
-        }
-        file_size = static_cast<std::uintmax_t>(file_stat.st_size);
+        file_size = pinned_file_size;
       }
 #endif
     }
@@ -2358,6 +2378,9 @@ void check_model(
   // POSIX open flags are int bitmasks.
   // NOLINTNEXTLINE(bugprone-signed-bitwise)
   dir_flags |= O_PATH;
+#elif defined(O_SEARCH)
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
+  dir_flags |= O_SEARCH;
 #else
   dir_flags |= O_RDONLY;
 #endif
@@ -2371,7 +2394,7 @@ void check_model(
     LoadProtoFromPath(model_path, model);
   } else {
     ONNX_NAMESPACE::ScopedFd model_guard(
-        openat(dir_guard.get(), absolute_model_path.filename().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+        openat(dir_guard.get(), absolute_model_path.filename().c_str(), O_RDONLY | O_CLOEXEC));
     if (model_guard.get() < 0) {
       fail_check("Unable to open proto file: ", model_path, ". Please check if it is a valid proto. ");
     }
@@ -2379,15 +2402,6 @@ void check_model(
     if (fstat(model_guard.get(), &model_stat) != 0 || model_stat.st_size > std::numeric_limits<int>::max()) {
       fail_check(
           "Unable to parse proto from file: ", model_path, ". Please check if it is a valid protobuf file of proto. ");
-    }
-    if (!S_ISREG(model_stat.st_mode)) {
-      // Keep pipes usable while reading the same descriptor that was opened
-      // relative to the pinned directory.
-      const int flags = fcntl(model_guard.get(), F_GETFL);
-      // NOLINTNEXTLINE(bugprone-signed-bitwise)
-      if (flags < 0 || fcntl(model_guard.get(), F_SETFL, flags & ~O_NONBLOCK) < 0) {
-        fail_check("Unable to set blocking mode for model file: ", model_path);
-      }
     }
     google::protobuf::io::FileInputStream input(model_guard.get());
     input.SetCloseOnDelete(false);
@@ -2577,8 +2591,10 @@ static HANDLE open_external_data_component(
   if (nt_create_file == nullptr) {
     fail_check("Cannot safely open external data for tensor ", tensor_name);
   }
+  // A directory handle is only the root of the next open. That needs neither
+  // list nor traverse permission, so do not ask for them.
   const ACCESS_MASK access = directory
-      ? (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+      ? (FILE_READ_ATTRIBUTES | SYNCHRONIZE)
       : (read_only ? (GENERIC_READ | SYNCHRONIZE) : (GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE));
   const ULONG disposition = directory || read_only ? FILE_OPEN : FILE_OPEN_IF;
   const ULONG options = (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) | FILE_SYNCHRONOUS_IO_NONALERT;
@@ -2618,6 +2634,8 @@ int64_t open_external_data(
   }
 
   auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
+  // This function opens the name even if it starts with '#'.
+  check_windows_component_names(relative_path, location, tensor_name);
   const auto normalized_base_dir = base_dir.empty() ? std::string(".") : base_dir;
   const auto absolute_base = std::filesystem::absolute(utf8_to_path(normalized_base_dir));
   check_external_data_location_in_model_dir(path_to_utf8(absolute_base), relative_path, tensor_name);
@@ -2626,7 +2644,7 @@ int64_t open_external_data(
   relative_path = relative_path.relative_path();
   HANDLE dir = CreateFileW(
       utf8_to_path(normalized_base_dir).native().c_str(),
-      FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      FILE_READ_ATTRIBUTES | SYNCHRONIZE,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
       OPEN_EXISTING,
@@ -2886,14 +2904,15 @@ static int open_external_data_from_dirfd(
 #ifndef O_NOFOLLOW
   fail_check("Cannot safely open external data for tensor ", tensor_name, " (O_NOFOLLOW unavailable)");
 #else
-  int dirfd = dup(base_dir_fd);
+  int dirfd = fcntl(base_dir_fd, F_DUPFD_CLOEXEC, 0);
   if (dirfd < 0) {
     fail_check("Cannot open external data base directory for tensor ", tensor_name);
   }
   ONNX_NAMESPACE::ScopeExit dirfd_guard([&dirfd]() noexcept { close(dirfd); });
 
   for (const auto& component : relative_path.parent_path()) {
-    int nextfd = openat(dirfd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    // NOLINTNEXTLINE(bugprone-signed-bitwise)
+    int nextfd = openat(dirfd, component.c_str(), kDirLookupFlags | O_NOFOLLOW);
     if (nextfd < 0) {
       if (errno == ENOENT) {
         fail_check_with_code(
@@ -2937,7 +2956,11 @@ int64_t open_external_data_at(int base_dir_fd, const std::string& location, cons
         error_code::kExternalDataLocationInvalid, "Tensor ", tensor_name, " external data is not a regular file.");
   }
   if (fd_stat.st_nlink > 1) {
-    fail_check("Tensor ", tensor_name, " external data has multiple hard links (possible hardlink attack).");
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Tensor ",
+        tensor_name,
+        " external data has multiple hard links (possible hardlink attack).");
   }
   return guard.release();
 }
@@ -2979,7 +3002,11 @@ int64_t open_external_data(
         error_code::kExternalDataLocationInvalid, "Tensor ", tensor_name, " external data is not a regular file.");
   }
   if (fd_stat.st_nlink > 1) {
-    fail_check("Tensor ", tensor_name, " external data has multiple hard links (possible hardlink attack).");
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Tensor ",
+        tensor_name,
+        " external data has multiple hard links (possible hardlink attack).");
   }
 
   return guard.release();

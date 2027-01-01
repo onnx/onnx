@@ -26,9 +26,19 @@ if TYPE_CHECKING:
 
 
 def _open_external_data_fd(
-    base_dir: str, location: str, tensor_name: str, read_only: bool
+    base_dir: str,
+    location: str,
+    tensor_name: str,
+    read_only: bool,
+    base_dir_fd: int | None = None,
 ) -> int:
-    """Open external data via C++ and return a CRT file descriptor."""
+    """Open external data via C++ and return a CRT file descriptor.
+
+    If ``base_dir_fd`` is given, open the file for reading relative to that
+    directory descriptor instead of looking up ``base_dir`` again.
+    """
+    if base_dir_fd is not None:
+        return c_checker._open_external_data_at(base_dir_fd, location, tensor_name)
     return c_checker._open_external_data(base_dir, location, tensor_name, read_only)
 
 
@@ -109,6 +119,15 @@ class ExternalDataInfo:
                 )
 
 
+# Flags for opening a directory only to look up files in it. O_PATH and O_SEARCH
+# do not require read permission on the directory.
+_DIR_LOOKUP_FLAGS = (
+    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
 def _validate_external_data_file_bounds(
     data_file: IO[bytes],
     info: ExternalDataInfo,
@@ -162,11 +181,7 @@ def _read_external_data_bytes(
         The raw bytes read from the external data file.
     """
     info = ExternalDataInfo(tensor)
-    fd = (
-        c_checker._open_external_data_at(base_dir_fd, info.location, tensor.name)
-        if base_dir_fd is not None
-        else _open_external_data_fd(base_dir, info.location, tensor.name, True)
-    )
+    fd = _open_external_data_fd(base_dir, info.location, tensor.name, True, base_dir_fd)
     with os.fdopen(fd, "rb") as data_file:
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
 

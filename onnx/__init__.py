@@ -83,6 +83,7 @@ from typing import IO, Literal
 from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
+    _DIR_LOOKUP_FLAGS,
     _get_all_tensors,
     load_external_data_for_model,
     uses_external_data,
@@ -242,11 +243,14 @@ def load_model(
         if not _has_external_data(model):
             return model
         base_dir = os.path.dirname(model_filepath)
-        dir_fd = os.open(
-            base_dir, getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
-        )
         try:
             file_stat = os.fstat(f.fileno())
+        except (AttributeError, OSError):
+            # A named stream that is not backed by a file, such as BytesIO.
+            load_external_data_for_model(model, base_dir)
+            return model
+        dir_fd = os.open(base_dir, _DIR_LOOKUP_FLAGS)
+        try:
             path_stat = os.stat(os.path.basename(model_filepath), dir_fd=dir_fd)
             if (file_stat.st_dev, file_stat.st_ino) != (
                 path_stat.st_dev,
@@ -260,24 +264,20 @@ def load_model(
     if model_filepath and os.name != "nt":
         # Pin the directory before opening the model. A path lookup after the
         # model read can resolve to a different directory if it is renamed.
-        base_dir = os.path.dirname(model_filepath)
-        dir_flags = (
-            getattr(os, "O_PATH", os.O_RDONLY)
-            | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_CLOEXEC", 0)
-        )
+        # Keep ".." components: removing them changes the directory if the
+        # component before them is a symbolic link.
+        base_dir, filename = os.path.split(os.fsdecode(f))
+        base_dir = base_dir or os.curdir
         try:
-            dir_fd = os.open(base_dir, dir_flags)
+            dir_fd = os.open(base_dir, _DIR_LOOKUP_FLAGS)
         except PermissionError:
-            # A platform without O_PATH may still read a model through an
-            # execute-only directory. Such a model cannot use external data.
+            # Without O_PATH or O_SEARCH, a search-only directory cannot be
+            # opened. Look up the paths instead.
             model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
             _reject_serialized_external_data(model)
-            if _has_external_data(model):
-                raise
+            load_external_data_for_model(model, base_dir)
             return model
         try:
-            filename = os.path.basename(model_filepath)
             model_fd = os.open(filename, os.O_RDONLY, dir_fd=dir_fd)
             with os.fdopen(model_fd, "rb") as readable:
                 model_bytes = readable.read()
