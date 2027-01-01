@@ -28,6 +28,8 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+        # The first parent of the PR merge commit is the base used for this run.
+        fetch-depth: 2
     - name: Set up pixi
       uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
       with:
@@ -45,4 +47,18 @@ jobs:
         restore-keys: cache-lychee-
 
     - name: Check links
-      run: pixi run -e link-checker lychee --root-dir . --cache-exclude-status=400..599 --cache .
+      shell: bash
+      run: |
+        pixi_run=(pixi run -e link-checker)
+        online=(lychee --root-dir . --cache-exclude-status=400..599 --cache)
+        if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! git diff --quiet HEAD^1 HEAD -- .lycheeignore .github/workflows/check_urls.yml; then
+          "${pixi_run[@]}" "${online[@]}" .
+          exit
+        fi
+
+        # A move or deletion can break a local link in an untouched file.
+        "${pixi_run[@]}" lychee --root-dir . --offline .
+
+        # Treat renames as delete/add so the destination is checked in its new directory.
+        git diff --no-renames --name-only --diff-filter=AMT -z HEAD^1 HEAD -- '*.md' |
+          "${pixi_run[@]}" /usr/bin/xargs -0 -r "${online[@]}" --
