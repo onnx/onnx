@@ -118,9 +118,19 @@ std::vector<const Graph*>& EnclosingGraphScope::stack() {
   return graphs;
 }
 
+void AssertTensorDataLoaded(const Tensor& tensor) {
+  // data_location decides where the data is, as in the checker: with DEFAULT,
+  // any external_data entries are ignored and the data is inline.
+  ONNX_ASSERTM(
+      tensor.data_location() != TensorProto_DataLocation_EXTERNAL,
+      "Tensor '",
+      tensor.name(),
+      "' is stored as external data that has not been loaded; load the external data before converting the model")
+}
+
 const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
   const Node* producer = value->node();
-  if (producer->kind() == kConstant && (producer->domain().empty() || producer->domain() == "ai.onnx")) {
+  if (IsDefaultDomainConstant(producer)) {
     return producer->hasAttribute(kvalue) ? &producer->t(kvalue) : nullptr;
   }
   if (graph.is_constant_initializer(value)) {
@@ -154,5 +164,16 @@ const Tensor* FindConstantTensor(const Graph& graph, const Value* value) {
     }
   }
   return nullptr;
+}
+
+void RemoveUnusedConstant(Graph& graph, Value* value) {
+  if (!value->uses().empty()) {
+    return;
+  }
+  if (IsDefaultDomainConstant(value->node())) {
+    value->node()->destroy();
+  } else if (graph.is_constant_initializer(value)) {
+    graph.eraseInitializerAndInput(value);
+  }
 }
 } // namespace ONNX_NAMESPACE::version_conversion
