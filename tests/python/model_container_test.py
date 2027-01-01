@@ -113,6 +113,16 @@ class TestLargeOnnx:
             loaded_model = onnx.load_model(filename, load_external_data=True)
             onnx.checker.check_model(loaded_model)
 
+    def test_getitem_unknown_name_raises_key_error(self):
+        large_model = _large_linear_regression()
+        with pytest.raises(onnx.model_container.LargeTensorNotFoundError) as exc_info:
+            _ = large_model["#missing"]
+        # KeyError follows the item-lookup convention; ValueError was raised by
+        # earlier versions, so existing handlers must still catch it.
+        assert isinstance(exc_info.value, KeyError)
+        assert isinstance(exc_info.value, ValueError)
+        assert str(exc_info.value).startswith("Unable to find large tensor '#missing'")
+
     @pytest.mark.parametrize("all_tensors_to_one_file", [True, False])
     def test_large_model_values_roundtrip(self, all_tensors_to_one_file):
         # Regression test: writes now go through the same hardened

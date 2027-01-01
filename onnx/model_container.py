@@ -78,6 +78,19 @@ def make_large_tensor_proto(
     return tensor
 
 
+class LargeTensorNotFoundError(KeyError, ValueError):
+    """Raised by :meth:`ModelContainer.__getitem__` for an unknown tensor name.
+
+    It derives from :class:`KeyError`, as a missing key in a mapping does, and
+    also from :class:`ValueError`, which earlier versions raised, so existing
+    ``except ValueError`` handlers keep working.
+    """
+
+    def __str__(self) -> str:
+        # KeyError.__str__ would wrap the message in quotes.
+        return str(self.args[0]) if len(self.args) == 1 else super().__str__()
+
+
 class ModelContainer:
     """Implements an API to store large tensors outside the main ModelProto,
     it avoids copying large initializers when defining the model and these initializers
@@ -94,9 +107,14 @@ class ModelContainer:
             onnx.checker.check_model(self.model_proto)
 
     def __getitem__(self, name: str) -> np.ndarray:
-        """Returns an external tensor given its name."""
+        """Returns an external tensor given its name.
+
+        Raises:
+            LargeTensorNotFoundError: if no large tensor has that name. It is
+                a subclass of both :class:`KeyError` and :class:`ValueError`.
+        """
         if name not in self.large_initializers:
-            raise ValueError(
+            raise LargeTensorNotFoundError(
                 f"Unable to find large tensor {name!r} among {sorted(self.large_initializers)}."
             )
         return self.large_initializers[name]
