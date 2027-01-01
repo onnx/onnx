@@ -11,6 +11,26 @@ from onnx.reference import ReferenceEvaluator
 
 
 class TestInliner:
+    def test_reduce_l2_preserves_double_range(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 8, opset_import: ["" : 18]>
+            graph (double[3,2] X) => (double[3] Y) {
+                axes = Constant <value_ints = [-1]> ()
+                Y = ReduceL2 <keepdims = 0> (X, axes)
+            }
+            """
+        )
+        expanded = inliner.inline_selected_functions(
+            model, [("", "ReduceL2")], inline_schema_functions=True
+        )
+        assert all(node.op_type != "ReduceL2" for node in expanded.graph.node)
+        x = np.array([[3e20, 4e20], [3e-30, 4e-30], [1, 1]], dtype=np.float64)
+        (actual,) = ReferenceEvaluator(expanded).run(None, {"X": x})
+        np.testing.assert_allclose(
+            actual, np.hypot(x[:, 0], x[:, 1]), rtol=1e-14, atol=0
+        )
+
     def test_nested_sparse_initializer_collision(self):
         model = parser.parse_model(
             """
