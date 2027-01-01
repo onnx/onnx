@@ -156,7 +156,8 @@ pydot = "*"
 sphinx = "<9"  # Seems to be required by sphinx-tabs?
 sphinx-copybutton = "*"
 sphinx-tabs = "*"
-linkify-it-py = "*"
+# markdown-it-py still uses APIs removed in linkify-it-py 3 (pretest and re lookups).
+linkify-it-py = "<3"
 [feature.docs.pypi-dependencies]
 sphinx-exec-code = "*"
 

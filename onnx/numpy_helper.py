@@ -62,7 +62,8 @@ def to_float8e8m0(
     normal_mask = np.isfinite(magnitude) & (exponent <= max_exponent)
     output = np.where(normal_mask, exponent - min_exponent, 0xFF).astype(np.uint8)
 
-    return output.view(ml_dtypes.float8_e8m0fnu)
+    result: np.ndarray = output.view(ml_dtypes.float8_e8m0fnu)
+    return result
 
 
 def _unpack_4bit(
