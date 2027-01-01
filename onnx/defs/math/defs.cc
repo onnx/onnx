@@ -2400,6 +2400,37 @@ static bool BuildContextDependentFunctionBody(
       .Const1D("axes", static_cast<int64_t>(1))
       .Add("expanded_target = Unsqueeze (target, axes)");
 
+  const bool widen_reduction = input_type == TensorProto::FLOAT16 || input_type == TensorProto::BFLOAT16;
+  auto weighted_reduce = [&] {
+    if (reduction_attr != "none" && widen_reduction) {
+      builder.Add(R"(
+        values = Cast <to = 1> (loss_unweighted)
+        weights = Cast <to = 1> (weight_gather)
+        weighted = Mul (values, weights)
+        numerator = ReduceSum <keepdims = 0> (weighted)
+      )");
+      if (reduction_attr == "mean") {
+        builder.Add("denominator = ReduceSum <keepdims = 0> (weights)").Add("quotient = Div (numerator, denominator)");
+        builder.Add("loss = Cast (quotient)", "to", static_cast<int64_t>(input_type));
+      } else {
+        builder.Add("loss = Cast (numerator)", "to", static_cast<int64_t>(input_type));
+      }
+    } else if (reduction_attr == "none") {
+      builder.Add("loss = Mul (loss_unweighted, weight_gather)");
+    } else {
+      builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
+      if (reduction_attr == "mean") {
+        builder.Add(R"(
+          loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
+          weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
+          loss = Div (loss_sum, weight_gather_sum)
+        )");
+      } else {
+        builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
+      }
+    }
+  };
+
   // Gather target losses directly when every target denotes a class.
   if (ctx.getAttribute("ignore_index") == nullptr) {
     builder.Add(R"(
@@ -2413,7 +2444,12 @@ static bool BuildContextDependentFunctionBody(
         builder.Add("loss = Squeeze (loss_N1dd, axes)");
       } else {
         builder.Add("loss_Ndd = Squeeze (loss_N1dd, axes)");
-        if (reduction_attr == "mean") {
+        if (widen_reduction) {
+          builder.Add("values = Cast <to = 1> (loss_Ndd)");
+          builder.Add(reduction_attr == "mean" ? "reduced = ReduceMean <keepdims = 0> (values)"
+                                              : "reduced = ReduceSum <keepdims = 0> (values)");
+          builder.Add("loss = Cast (reduced)", "to", static_cast<int64_t>(input_type));
+        } else if (reduction_attr == "mean") {
           builder.Add("loss = ReduceMean <keepdims = 0> (loss_Ndd)");
         } else {
           builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
@@ -2422,20 +2458,7 @@ static bool BuildContextDependentFunctionBody(
     } else {
       builder.Add("weight_gather = Gather (weight, target)");
       builder.Add("loss_unweighted = Squeeze (loss_N1dd, axes)");
-      if (reduction_attr == "none") {
-        builder.Add("loss = Mul (loss_unweighted, weight_gather)");
-      } else {
-        builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
-        if (reduction_attr == "mean") {
-          builder.Add(R"(
-            loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
-            weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
-            loss = Div (loss_sum, weight_gather_sum)
-          )");
-        } else {
-          builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
-        }
-      }
+      weighted_reduce();
     }
   } else {
     // Mask ignored targets before gathering so out-of-range ignore values are safe.
@@ -2476,20 +2499,7 @@ static bool BuildContextDependentFunctionBody(
     }
 
     builder.Add("loss_unweighted = Squeeze (loss_N1dd, axes)");
-    if (reduction_attr == "none") {
-      builder.Add("loss = Mul (loss_unweighted, weight_gather)");
-    } else {
-      builder.Add("loss_Ndd = Mul (loss_unweighted, weight_gather)");
-      if (reduction_attr == "mean") {
-        builder.Add(R"(
-            loss_sum = ReduceSum <keepdims = 0> (loss_Ndd)
-            weight_gather_sum = ReduceSum <keepdims = 0> (weight_gather)
-            loss = Div (loss_sum, weight_gather_sum)
-        )");
-      } else {
-        builder.Add("loss = ReduceSum <keepdims = 0> (loss_Ndd)");
-      }
-    }
+    weighted_reduce();
   }
 
   // Materialize the selected weighting and reduction path as the function body.
@@ -2538,7 +2548,9 @@ ONNX_OPERATOR_SET_SCHEMA(
             "Type of reduction to apply to loss: none, sum, mean (default). "
             "'none': the output is the loss for each sample. "
             "'sum': the output will be summed. "
-            "'mean': the sum of the output will be divided by the sum of applied weights.",
+            "'mean': the sum of the output will be divided by the sum of applied weights. "
+            "For float16 and bfloat16 inputs, sum and mean compute weighted products and accumulate in at least "
+            "float32 precision before converting the reduced loss to the input type.",
             AttributeProto::STRING,
             std::string("mean"))
         .Attr(
