@@ -425,7 +425,7 @@ def from_array(array: np.ndarray, /, name: str | None = None) -> onnx.TensorProt
     tensor.dims.extend(array.shape)
     if name:
         tensor.name = name
-    if array.dtype == object or np.issubdtype(array.dtype, np.str_):
+    if array.dtype.kind in "OSU":
         # Special care for strings.
         tensor.data_type = onnx.TensorProto.STRING
         # TODO: Introduce full string support.
