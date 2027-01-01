@@ -50,6 +50,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Remove both Win32 entries when main advances to 1.26.0.
+        # See docs/OnnxReleases.md; the 1.25 release branch keeps these builds.
         build:
           - "cp311-win_amd64"
           - "cp311-win32"
@@ -158,7 +160,7 @@ jobs:
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
         with:
           output-dir: dist/
           only: ${{ matrix.build }}
