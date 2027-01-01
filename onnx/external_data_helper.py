@@ -109,15 +109,36 @@ class ExternalDataInfo:
                 )
 
 
+def _required_external_data_bytes(tensor: TensorProto) -> int | None:
+    """Return required byte count for a fixed-width tensor, or None if unavailable."""
+    dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
+    if dtype is None or tensor.data_type == TensorProto.STRING:
+        return None
+    if any(dim < 0 for dim in tensor.dims):
+        return None
+    if tensor.HasField("segment") and (
+        not tensor.segment.HasField("begin")
+        or not tensor.segment.HasField("end")
+        or tensor.segment.begin < 0
+        or tensor.segment.end < tensor.segment.begin
+    ):
+        return None
+    return helper._raw_data_size(tensor, dtype.np_dtype)
+
+
 def _validate_external_data_file_bounds(
     data_file: IO[bytes],
     info: ExternalDataInfo,
     tensor_name: str,
+    expected_bytes: int | None = None,
 ) -> bytes:
     """Validate offset/length against actual file size and read data.
 
     Layer 3 defense-in-depth (CWE-400): prevents memory exhaustion even if the
     model was crafted via direct protobuf APIs that bypass Python parsing.
+
+    When ``info.length`` is omitted and ``expected_bytes`` is provided, reads
+    ``expected_bytes`` bytes from the resolved offset rather than to EOF.
 
     Returns the raw bytes read from the file.
     """
@@ -131,9 +152,10 @@ def _validate_external_data_file_bounds(
             )
         data_file.seek(info.offset)
 
+    read_start = info.offset if info.offset is not None else 0
+    available = file_size - read_start
+
     if info.length is not None:
-        read_start = info.offset if info.offset is not None else 0
-        available = file_size - read_start
         if info.length > available:
             raise ValueError(
                 f"External data length ({info.length}) exceeds available data "
@@ -141,10 +163,19 @@ def _validate_external_data_file_bounds(
                 f"for tensor {tensor_name!r}"
             )
         return data_file.read(info.length)
+    if expected_bytes is not None:
+        if expected_bytes > available:
+            raise ValueError(
+                f"External data for tensor {tensor_name!r} is too small: "
+                f"expected at least {expected_bytes} bytes, got {available}"
+            )
+        return data_file.read(expected_bytes)
     return data_file.read()
 
 
-def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
+def _read_external_data_bytes(
+    tensor: TensorProto, base_dir: str, *, validate_size: bool = False
+) -> bytes:
     """Reads and returns the raw bytes stored in the external file for tensor.
 
     Unlike load_external_data_for_tensor, this does not mutate tensor: the
@@ -154,14 +185,25 @@ def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
+        validate_size: Check the minimum byte count before materialization.
 
     Returns:
         The raw bytes read from the external data file.
     """
     info = ExternalDataInfo(tensor)
+    required = _required_external_data_bytes(tensor)
     fd = _open_external_data_fd(base_dir, info.location, tensor.name, True)
     with os.fdopen(fd, "rb") as data_file:
-        return _validate_external_data_file_bounds(data_file, info, tensor.name)
+        data = _validate_external_data_file_bounds(
+            data_file, info, tensor.name, expected_bytes=required
+        )
+    # Check the actual read as well, in case the file was truncated.
+    if validate_size and required is not None and len(data) < required:
+        raise ValueError(
+            f"External data for tensor {tensor.name!r} is too small: "
+            f"expected at least {required} bytes, got {len(data)}"
+        )
+    return data
 
 
 def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
@@ -170,22 +212,16 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
 
     After this call, tensor.raw_data holds the loaded bytes and tensor no longer
     describes external data: data_location is reset to DEFAULT and external_data is
-    cleared. If the data is too short for a fixed-width tensor, a ValueError
-    is raised before the tensor is modified.
+    cleared. When ``length`` is omitted for a fixed-width tensor, only the bytes
+    required for the tensor's shape and data type are read. If the data is too
+    short for a fixed-width tensor, a ValueError is raised before the tensor is
+    modified.
 
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    data = _read_external_data_bytes(tensor, base_dir)
-    dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
-    if dtype is not None and tensor.data_type != TensorProto.STRING:
-        required = helper._raw_data_size(tensor, dtype.np_dtype)
-        if len(data) < required:
-            raise ValueError(
-                f"External data for tensor {tensor.name!r} is too small: "
-                f"expected at least {required} bytes, got {len(data)}"
-            )
+    data = _read_external_data_bytes(tensor, base_dir, validate_size=True)
     tensor.raw_data = data
     tensor.data_location = TensorProto.DEFAULT
     del tensor.external_data[:]

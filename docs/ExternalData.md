@@ -93,6 +93,14 @@ Recognized keys are:
 * `"length"` (optional) - number of bytes containing data. Integer stored as string.
 * `"checksum"` (optional) - SHA1 digest of file specified in under 'location' key.
 
+When `length` is omitted, the ONNX Python loader reads only the bytes required
+by a fixed-width tensor's shape and data type, starting at `offset` (zero by
+default). For a tensor segment, it uses the segment's element count. Trailing
+padding and data for subsequent tensors are excluded from `raw_data`. An
+explicit `length` still determines the number of bytes read. If the loader
+cannot determine the tensor size and `length` is omitted, it reads to the
+end of the file.
+
 After an ONNX file is loaded, all `external_data` fields may be updated with an additional key `("basepath")`, which stores the path to the directory from which he ONNX model file was loaded.
 
 ### External data files

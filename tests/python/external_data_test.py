@@ -38,6 +38,7 @@ from onnx.external_data_helper import (
     set_external_data,
     write_external_data_tensors,
 )
+from onnx.model_container import ModelContainer
 from onnx.numpy_helper import from_array, to_array
 
 if TYPE_CHECKING:
@@ -851,10 +852,10 @@ class TestCheckExternalDataBounds:
         return model_filename
 
     @pytest.mark.parametrize("offset", [0, 8])
-    @pytest.mark.parametrize("payload_size", [15, 16])
+    @pytest.mark.parametrize("payload_size", [15, 16, 24])
     def test_check_model_segment(self, offset: int, payload_size: int) -> None:
         model_filename = self.create_test_model(
-            {"offset": str(offset)}, bytes(offset + payload_size)
+            {"offset": str(offset)}, bytes(offset) + bytes(range(payload_size))
         )
         model = onnx.load(model_filename, load_external_data=False)
         model.graph.initializer[0].segment.begin = 1
@@ -862,9 +863,10 @@ class TestCheckExternalDataBounds:
         with open(model_filename, "wb") as model_file:
             model_file.write(model.SerializeToString())
 
-        if payload_size == 16:
+        if payload_size >= 16:
             checker.check_model(model_filename)
-            onnx.load(model_filename)
+            loaded = onnx.load(model_filename)
+            assert loaded.graph.initializer[0].raw_data == bytes(range(16))
         else:
             with pytest.raises(checker.ValidationError, match="too small"):
                 checker.check_model(model_filename)
@@ -907,7 +909,98 @@ class TestCheckExternalDataBounds:
             external_data, prefix + self.value.tobytes() + suffix
         )
         checker.check_model(model_filename)
-        onnx.load(model_filename)
+        loaded = onnx.load(model_filename)
+        np.testing.assert_array_equal(to_array(loaded.graph.initializer[0]), self.value)
+
+    @pytest.mark.parametrize("explicit_second_length", [False, True])
+    def test_omitted_length_shared_file_and_reserialize(
+        self, explicit_second_length: bool
+    ) -> None:
+        first, second = self.value, self.value + 100
+        path = self.create_test_model(
+            {"offset": "0"}, first.tobytes() + second.tobytes()
+        )
+        model = onnx.load(path, load_external_data=False)
+        neighbor = from_array(second, "neighbor")
+        set_external_data(
+            neighbor,
+            "data.bin",
+            offset=first.nbytes,
+            length=second.nbytes if explicit_second_length else None,
+        )
+        neighbor.ClearField("raw_data")
+        model.graph.initializer.append(neighbor)
+        model.graph.output.append(
+            helper.make_tensor_value_info("neighbor", TensorProto.FLOAT, second.shape)
+        )
+        with open(path, "wb") as f:
+            f.write(model.SerializeToString())
+
+        checker.check_model(path)
+        np.testing.assert_array_equal(
+            to_array(model.graph.initializer[0], self.temp_dir), first
+        )
+        container = ModelContainer()
+        container.load(path, load_large_initializers=True)
+        loaded = onnx.load(path)
+        for i, value in enumerate((first, second)):
+            np.testing.assert_array_equal(container[f"#t{i}"], value)
+            tensor = loaded.graph.initializer[i]
+            assert len(tensor.raw_data) == value.nbytes
+            np.testing.assert_array_equal(to_array(tensor), value)
+
+        repacked = os.path.join(self.temp_dir, "repacked.onnx")
+        onnx.save_model(
+            loaded,
+            repacked,
+            save_as_external_data=True,
+            location="weights.bin",
+            size_threshold=0,
+        )
+        checker.check_model(repacked)
+        metadata = onnx.load(repacked, load_external_data=False)
+        restored = onnx.load(repacked)
+        for i, value in enumerate((first, second)):
+            assert (
+                ExternalDataInfo(metadata.graph.initializer[i]).length == value.nbytes
+            )
+            np.testing.assert_array_equal(
+                to_array(restored.graph.initializer[i]), value
+            )
+
+    @pytest.mark.parametrize(
+        ("data_type", "dims", "expected_size"),
+        [
+            (TensorProto.FLOAT, [], 4),
+            (TensorProto.FLOAT, [0, 4], 0),
+            (TensorProto.UINT4, [5], 3),
+            (TensorProto.INT2, [5], 2),
+            (TensorProto.FLOAT6E2M3, [5], 4),
+        ],
+        ids=["scalar", "empty", "uint4", "int2", "float6e2m3"],
+    )
+    def test_omitted_length_special_shapes_and_packed_types(
+        self, data_type: int, dims: list[int], expected_size: int
+    ) -> None:
+        payload = bytes(range(1, expected_size + 1))
+        with open(os.path.join(self.temp_dir, "packed.bin"), "wb") as data_file:
+            data_file.write(b"\xaa" * 8 + payload + b"\xbb" * 8)
+
+        tensor = helper.make_tensor("t", data_type, dims, payload, raw=True)
+        set_external_data(tensor, "packed.bin", offset=8)
+        tensor.ClearField("raw_data")
+
+        load_external_data_for_tensor(tensor, self.temp_dir)
+        assert tensor.raw_data == payload
+        assert tensor.data_location == TensorProto.DEFAULT
+        assert not tensor.external_data
+
+    def test_explicit_larger_length_preserved(self) -> None:
+        payload = self.value.tobytes() + b"\x00" * 8
+        model_filename = self.create_test_model({"length": str(len(payload))}, payload)
+        checker.check_model(model_filename)
+        loaded = onnx.load(model_filename)
+        assert loaded.graph.initializer[0].raw_data == payload
 
     def test_check_model_in_memory_does_not_resolve_against_cwd(self) -> None:
         model_filename = self.create_test_model({}, self.value.tobytes())
