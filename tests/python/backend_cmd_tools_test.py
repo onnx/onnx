@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 import onnx
-from onnx import TensorProto, checker, helper, numpy_helper
+from onnx import SequenceProto, TensorProto, checker, helper, numpy_helper
 from onnx.backend.test import cmd_tools
 from onnx.backend.test.case import model as model_cases
 from onnx.backend.test.case.test_case import TestCase
@@ -63,6 +63,7 @@ def test_generate_data_sequence_input_output(
                 (generated / f"test_data_set_{i}" / f"{prefix}_0.pb").read_bytes()
             )
             assert proto.name == name
+            assert proto.elem_type == SequenceProto.TENSOR
             actual = numpy_helper.to_list(proto)
             assert len(actual) == len(expected)
             for got, want in zip(actual, expected, strict=True):
