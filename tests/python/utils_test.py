@@ -252,3 +252,40 @@ class TestUtilityFunctions:
             with tarfile.open(tar_path) as tar:  # noqa: SIM117
                 with pytest.raises(RuntimeError, match="directory traversal"):
                     onnx.utils._tar_members_filter(tar, base)
+
+    def test_extract_model_preserves_subgraph_outer_scope_dependencies(
+        self, tmp_path
+    ) -> None:
+        cond = helper.make_tensor_value_info("cond", TensorProto.BOOL, [1])
+        x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [2])
+        y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [2])
+        w = numpy_helper.from_array(np.array([1.0, 2.0], dtype=np.float32), "w")
+
+        z_node = helper.make_node("Relu", ["x"], ["z"])
+        then_graph = helper.make_graph(
+            [helper.make_node("Add", ["z", "w"], ["out"])],
+            "then",
+            [],
+            [helper.make_tensor_value_info("out", TensorProto.FLOAT, [2])],
+        )
+        else_graph = helper.make_graph(
+            [helper.make_node("Identity", ["z"], ["out"])],
+            "else",
+            [],
+            [helper.make_tensor_value_info("out", TensorProto.FLOAT, [2])],
+        )
+        if_node = helper.make_node(
+            "If", ["cond"], ["y"], then_branch=then_graph, else_branch=else_graph
+        )
+        model = helper.make_model(
+            helper.make_graph([z_node, if_node], "main", [cond, x], [y], [w])
+        )
+
+        input_path = tmp_path / "input.onnx"
+        output_path = tmp_path / "extracted.onnx"
+        onnx.save(model, input_path)
+
+        onnx.utils.extract_model(input_path, output_path, ["cond", "x"], ["y"])
+        extracted = onnx.load(output_path)
+        assert [node.op_type for node in extracted.graph.node] == ["Relu", "If"]
+        assert [init.name for init in extracted.graph.initializer] == ["w"]
