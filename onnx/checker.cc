@@ -304,6 +304,39 @@ static bool has_dots_and_spaces_component(const std::filesystem::path& normalize
   });
 }
 
+#ifndef _WIN32
+// The model directory that check_model(path) keeps open on this thread. It is
+// not a member of CheckerContext, so that the layout of that public class does
+// not change for callers built with older headers.
+struct PinnedModelDir {
+  int fd = -1;
+  std::string path;
+};
+static thread_local PinnedModelDir pinned_model_dir;
+
+class PinnedModelDirScope final {
+ public:
+  PinnedModelDirScope(int fd, const std::string& path) : previous_(std::move(pinned_model_dir)) {
+    pinned_model_dir = PinnedModelDir{fd, path};
+  }
+  ~PinnedModelDirScope() {
+    pinned_model_dir = std::move(previous_);
+  }
+  PinnedModelDirScope(const PinnedModelDirScope&) = delete;
+  PinnedModelDirScope& operator=(const PinnedModelDirScope&) = delete;
+  PinnedModelDirScope(PinnedModelDirScope&&) = delete;
+  PinnedModelDirScope& operator=(PinnedModelDirScope&&) = delete;
+
+ private:
+  PinnedModelDir previous_;
+};
+
+// Returns -1 if the directory of this context is not kept open.
+static int get_model_dir_fd(const CheckerContext& ctx) {
+  return ctx.model_dir_from_path() && ctx.get_model_dir() == pinned_model_dir.path ? pinned_model_dir.fd : -1;
+}
+#endif
+
 #ifdef _WIN32
 // NtCreateFile uses NT names, while the lexical path checks use Win32 names.
 // Apply the same name rules to every component below a possible drive prefix.
@@ -612,14 +645,14 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
 #ifdef _WIN32
           data_path = resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
 #else
-          if (ctx.get_model_dir_fd() < 0) {
+          if (get_model_dir_fd(ctx) < 0) {
             data_path = resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
           } else {
             const auto relative_path =
                 check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
             data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
             const ONNX_NAMESPACE::ScopedFd file_guard(
-                static_cast<int>(open_external_data_at(ctx.get_model_dir_fd(), entry.value(), tensor.name())));
+                static_cast<int>(open_external_data_at(get_model_dir_fd(ctx), entry.value(), tensor.name())));
             struct stat file_stat{};
             if (fstat(file_guard.get(), &file_stat) != 0) {
               fail_check("Unable to get the size of external data file for tensor ", tensor.name());
@@ -675,7 +708,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
             ec.message());
       }
 #else
-      if (ctx.get_model_dir_fd() < 0) {
+      if (get_model_dir_fd(ctx) < 0) {
         std::error_code ec;
         file_size = std::filesystem::file_size(data_path, ec);
         if (ec) {
@@ -2421,12 +2454,12 @@ void check_model(
   }
 #endif
   ctx.set_model_dir(path_to_utf8(absolute_model_path.parent_path()));
-#ifndef _WIN32
-  ctx.set_model_dir_fd(model_dir_pinned ? dir_guard.get() : -1);
-#endif
   ctx.set_skip_opset_compatibility_check(skip_opset_compatibility_check);
   ctx.set_check_custom_domain(check_custom_domain);
   ctx.set_check_external_data_files(check_external_data_files);
+#ifndef _WIN32
+  const PinnedModelDirScope pinned_scope(model_dir_pinned ? dir_guard.get() : -1, ctx.get_model_dir());
+#endif
   check_model(model, ctx);
 
   if (full_check) {

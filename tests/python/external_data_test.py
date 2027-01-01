@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import tracemalloc
 import uuid
 import warnings
 import zipfile
@@ -2960,6 +2961,29 @@ class TestPosixModelPath:
         _write_model(tmp_path, 1.0)
         monkeypatch.chdir(tmp_path)
         assert _weight(onnx.load("model.onnx")) == 1.0
+
+    def test_serialized_model_is_released_before_external_data(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        size = 8 * 1024 * 1024
+        path = _write_model(tmp_path, 1.0)
+        model = onnx.load(path, load_external_data=False)
+        model.graph.initializer.append(from_array(np.zeros(size, np.uint8), "inline"))
+        path.write_bytes(model.SerializeToString())
+        traced = []
+
+        def record_memory(*_: Any, **__: Any) -> None:
+            traced.append(tracemalloc.get_traced_memory()[0])
+
+        monkeypatch.setattr(onnx, "load_external_data_for_model", record_memory)
+        del model
+        tracemalloc.start()
+        try:
+            onnx.load(path)
+        finally:
+            tracemalloc.stop()
+        assert len(traced) == 1
+        assert traced[0] < size
 
     def test_checker_validates_every_location(self, tmp_path: Path) -> None:
         path = _write_model(tmp_path, 1.0, "missing.bin", "w.bin")

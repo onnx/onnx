@@ -282,8 +282,8 @@ def load_model(
         try:
             model_fd = os.open(filename, os.O_RDONLY, dir_fd=dir_fd)
             with os.fdopen(model_fd, "rb") as readable:
-                model_bytes = readable.read()
-            model = serializer.deserialize_proto(model_bytes, ModelProto())
+                # Do not keep the serialized model while loading external data.
+                model = serializer.deserialize_proto(readable.read(), ModelProto())
             _reject_serialized_external_data(model)
             if _has_external_data(model):
                 load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)

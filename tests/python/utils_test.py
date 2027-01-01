@@ -97,6 +97,7 @@ class TestUtilityFunctions:
         (outside / "weights.bin").write_bytes(
             np.array([99.0, 99.0], dtype=np.float32).tobytes()
         )
+        inference_inputs: list[str] = []
         if large_input:
             inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
@@ -126,8 +127,8 @@ class TestUtilityFunctions:
         onnx.utils.extract_model(
             input_path, output_path, ["X"], ["Y"], check_model=False
         )
+        assert len(inference_inputs) == int(large_input)
         if large_input:
-            assert len(inference_inputs) == 1
             copied = os.path.basename(inference_inputs[0]).startswith(
                 ".extract_model_input_"
             )
@@ -218,13 +219,12 @@ class TestUtilityFunctions:
                 np.array([99.0, 99.0], dtype=np.float32).tobytes()
             )
 
+        inference_inputs: list[str] = []
         if large_input:
-            # Take the infer_shapes_path branch used for inputs larger than 2GB.
             inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
-        if large_input:
-            assert len(inference_inputs) == 1
+        assert len(inference_inputs) == int(large_input)
 
         extracted = onnx.load(output_path)
         np.testing.assert_array_equal(
@@ -306,12 +306,12 @@ class TestUtilityFunctions:
         output_path = output_dir / "extracted.onnx"
         self._save_model_with_sidecar(input_path)
         input_files = self._snapshot(input_dir)
+        inference_inputs: list[str] = []
         if large_input:
             inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         onnx.utils.extract_model(input_path, output_path, ["X"], ["Y"])
-        if large_input:
-            assert len(inference_inputs) == 1
+        assert len(inference_inputs) == int(large_input)
 
         # No intermediate inferred model is left behind next to the output.
         assert [p.name for p in output_dir.iterdir()] == ["extracted.onnx"]
@@ -342,13 +342,13 @@ class TestUtilityFunctions:
             output_path.write_bytes(b"previous output")
         input_files = self._snapshot(input_dir)
         output_files = self._snapshot(output_dir)
+        inference_inputs: list[str] = []
         if large_input:
             inference_inputs = self._pretend_input_is_oversized(monkeypatch)
 
         with pytest.raises(ValueError, match="not found"):
             onnx.utils.extract_model(input_path, output_path, ["X"], ["missing"])
-        if large_input:
-            assert len(inference_inputs) == 1
+        assert len(inference_inputs) == int(large_input)
 
         # Neither a partial model at output_path nor a temporary file is left.
         assert self._snapshot(output_dir) == output_files
