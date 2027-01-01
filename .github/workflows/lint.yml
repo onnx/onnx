@@ -66,11 +66,12 @@ jobs:
           python -m check_jsonschema --schemafile "https://raw.githubusercontent.com/openvex/spec/a68ccd19b15a9604d28ef66ebf33f27a772ba4ec/openvex_json_schema.json" .vex/*.openvex.json
 
   enforce-style:
+    if: >-
+      ${{ !(github.repository == 'onnx/onnx' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     name: Enforce style
     runs-on: ubuntu-latest
-    permissions:
-      security-events: write
-    steps:
+    steps: &lint-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -109,9 +110,10 @@ jobs:
         run: |
           python -m lintrunner_adapters to-sarif lint.json lintrunner.sarif
       - name: Upload SARIF file
-        # Use always() to always upload SARIF even if lintrunner returns with error code
+        # GitHub permits PR uploads without security-events: write. Other
+        # unprivileged runs retain the SARIF artifact, including merge groups.
         # To toggle linter comments in the files page, press `i` on the keyboard
-        if: always()
+        if: always() && (github.event_name == 'pull_request' || github.job == 'enforce-style-main')
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -144,3 +146,14 @@ jobs:
             exit 1
           fi
           echo -e "::endgroup::"
+
+  enforce-style-main:
+    if: >-
+      ${{ github.repository == 'onnx/onnx' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    name: Enforce style on main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps: *lint-steps
