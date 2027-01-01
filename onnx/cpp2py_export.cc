@@ -688,6 +688,9 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
       nb::arg("check_external_data_files") = true);
 
   checker.def("_open_external_data", &checker::open_external_data);
+#ifndef _WIN32
+  checker.def("_open_external_data_at", &checker::open_external_data_at);
+#endif
 
   // Submodule `version_converter`
   auto version_converter = onnx_cpp2py_export.def_submodule("version_converter");

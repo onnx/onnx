@@ -144,7 +144,9 @@ def _validate_external_data_file_bounds(
     return data_file.read()
 
 
-def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
+def _read_external_data_bytes(
+    tensor: TensorProto, base_dir: str, base_dir_fd: int | None = None
+) -> bytes:
     """Reads and returns the raw bytes stored in the external file for tensor.
 
     Unlike load_external_data_for_tensor, this does not mutate tensor: the
@@ -154,17 +156,24 @@ def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
+        base_dir_fd: descriptor of the directory pinned when the model was opened.
 
     Returns:
         The raw bytes read from the external data file.
     """
     info = ExternalDataInfo(tensor)
-    fd = _open_external_data_fd(base_dir, info.location, tensor.name, True)
+    fd = (
+        c_checker._open_external_data_at(base_dir_fd, info.location, tensor.name)
+        if base_dir_fd is not None
+        else _open_external_data_fd(base_dir, info.location, tensor.name, True)
+    )
     with os.fdopen(fd, "rb") as data_file:
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
 
 
-def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
+def load_external_data_for_tensor(
+    tensor: TensorProto, base_dir: str, *, _base_dir_fd: int | None = None
+) -> None:
     """Loads data from an external file for tensor and converts it to an in-memory tensor.
     Ideally TensorProto should not hold any raw data but if it does it will be ignored.
 
@@ -177,7 +186,7 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    data = _read_external_data_bytes(tensor, base_dir)
+    data = _read_external_data_bytes(tensor, base_dir, _base_dir_fd)
     dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
     if dtype is not None and tensor.data_type != TensorProto.STRING:
         required = helper._raw_data_size(tensor, dtype.np_dtype)
@@ -191,7 +200,9 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
     del tensor.external_data[:]
 
 
-def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
+def load_external_data_for_model(
+    model: ModelProto, base_dir: str, *, _base_dir_fd: int | None = None
+) -> None:
     """Loads external tensors into model
 
     Arguments:
@@ -200,7 +211,7 @@ def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
     """
     for tensor in _get_all_tensors(model, include_sparse_values=True):
         if uses_external_data(tensor):
-            load_external_data_for_tensor(tensor, base_dir)
+            load_external_data_for_tensor(tensor, base_dir, _base_dir_fd=_base_dir_fd)
 
 
 def set_external_data(

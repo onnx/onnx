@@ -3,12 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ctypes
+import importlib
 import io
+import multiprocessing
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
+import threading
 import uuid
 import warnings
+import zipfile
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -20,6 +27,7 @@ from onnx import (
     NodeProto,
     TensorProto,
     checker,
+    external_data_helper,
     helper,
     parser,
     shape_inference,
@@ -39,10 +47,381 @@ from onnx.external_data_helper import (
     write_external_data_tensors,
 )
 from onnx.numpy_helper import from_array, to_array
+from onnx.onnx_cpp2py_export import checker as cpp_checker
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFO paths are POSIX-only")
+def test_load_model_rejects_fifo_external_data(tmp_path: pathlib.Path) -> None:
+    os.mkfifo(tmp_path / "weight.bin")
+    tensor = TensorProto(name="w", data_type=TensorProto.FLOAT, dims=[1])
+    tensor.data_location = TensorProto.EXTERNAL
+    tensor.external_data.add(key="location", value="weight.bin")
+    model = helper.make_model(helper.make_graph([], "g", [], [], [tensor]))
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(model.SerializeToString())
+    code = (
+        "import sys\n"
+        "import onnx\n"
+        "import pytest\n"
+        "with pytest.raises(onnx.checker.ValidationError, match='not a regular file'):\n"
+        "    onnx.load_model(sys.argv[1])\n"
+    )
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code, str(model_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_load_model_zip_member_without_external_data(tmp_path: pathlib.Path) -> None:
+    model = helper.make_model(helper.make_graph([], "graph", [], []))
+    archive = tmp_path / "models.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("model.onnx", model.SerializeToString())
+    with zipfile.ZipFile(archive) as zf, zf.open("model.onnx") as member:
+        assert onnx.load_model(member).graph.name == "graph"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file descriptor path")
+def test_load_model_pipe_path_without_external_data() -> None:
+    model = helper.make_model(helper.make_graph([], "graph", [], []))
+    read_fd, write_fd = os.pipe()
+
+    def write_model() -> None:
+        with os.fdopen(write_fd, "wb") as writer:
+            writer.write(model.SerializeToString())
+
+    thread = threading.Thread(target=write_model)
+    thread.start()
+    try:
+        assert (
+            onnx.load_model(f"/dev/fd/{read_fd}", load_external_data=False).graph.name
+            == "graph"
+        )
+    finally:
+        thread.join()
+        os.close(read_fd)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+def test_load_model_execute_only_directory_without_external_data(
+    tmp_path: pathlib.Path,
+) -> None:
+    directory = tmp_path / "model-dir"
+    directory.mkdir()
+    model_path = directory / "model.onnx"
+    model_path.write_bytes(
+        helper.make_model(helper.make_graph([], "graph", [], [])).SerializeToString()
+    )
+    directory.chmod(0o100)
+    try:
+        assert onnx.load_model(model_path).graph.name == "graph"
+    finally:
+        directory.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace an open file")
+def test_load_model_open_file_after_replace_without_external_data(
+    tmp_path: pathlib.Path,
+) -> None:
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(
+        helper.make_model(helper.make_graph([], "first", [], [])).SerializeToString()
+    )
+    with model_path.open("rb") as opened:
+        model_path.replace(tmp_path / "old.onnx")
+        model_path.write_bytes(
+            helper.make_model(
+                helper.make_graph([], "second", [], [])
+            ).SerializeToString()
+        )
+        assert onnx.load_model(opened).graph.name == "first"
+
+
+def _swap_checker_directories(real: str, link: str, stop: Any, ready: Any) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    while not stop.is_set():
+        if libc.renameat2(-100, os.fsencode(real), -100, os.fsencode(link), 2) != 0:
+            raise OSError(ctypes.get_errno(), "renameat2 failed")
+        ready.set()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux renameat2 is required")
+def test_checker_size_uses_contained_directory_descriptor(tmp_path: Path) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    sub = model_dir / "sub"
+    sub.mkdir()
+    (sub / "data.bin").write_bytes(b"")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data.bin").write_bytes(b"A" * 100)
+    swap = model_dir / "swap"
+    swap.symlink_to(outside, target_is_directory=True)
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    set_external_data(tensor, "sub/data.bin")
+    tensor.ClearField("raw_data")
+    tensor.data_location = TensorProto.EXTERNAL
+    model = helper.make_model(helper.make_graph([], "graph", [], [], [tensor]))
+    model_path = model_dir / "model.onnx"
+    model_path.write_bytes(model.SerializeToString())
+    with pytest.raises(checker.ValidationError):
+        checker.check_model(model_path)
+
+    context = multiprocessing.get_context("fork")
+    stop = context.Event()
+    ready = context.Event()
+    child = context.Process(
+        target=_swap_checker_directories, args=(str(sub), str(swap), stop, ready)
+    )
+    child.start()
+    accepted = False
+    try:
+        assert ready.wait(3)
+        for _ in range(5000):
+            try:
+                checker.check_model(model_path)
+            except checker.ValidationError:
+                pass
+            else:
+                accepted = True
+                break
+    finally:
+        stop.set()
+        child.join(3)
+        if child.is_alive():
+            child.terminate()
+            child.join()
+    assert child.exitcode == 0
+    assert not accepted, "checker accepted the outside file size"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors are required")
+def test_load_model_uses_pinned_directory_after_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "model_dir"
+    model_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    graph = helper.make_graph([], "graph", [], [], [tensor])
+    model = helper.make_model(graph)
+    model_path = model_dir / "model.onnx"
+    onnx.save_model(
+        model,
+        model_path,
+        save_as_external_data=True,
+        location="weight.bin",
+        size_threshold=0,
+    )
+    (outside / "weight.bin").write_bytes(np.array([2.0], dtype=np.float32).tobytes())
+
+    original = external_data_helper._read_external_data_bytes
+    swapped = False
+
+    def swap_before_external_read(
+        tensor: TensorProto, base_dir: str, base_dir_fd: int | None = None
+    ) -> bytes:
+        nonlocal swapped
+        if not swapped:
+            moved = tmp_path / "moved_model_dir"
+            model_dir.rename(moved)
+            model_dir.symlink_to(outside, target_is_directory=True)
+            swapped = True
+        return original(tensor, base_dir, base_dir_fd)
+
+    monkeypatch.setattr(
+        external_data_helper, "_read_external_data_bytes", swap_before_external_read
+    )
+    loaded = onnx.load_model(model_path)
+    assert swapped
+    np.testing.assert_array_equal(
+        to_array(loaded.graph.initializer[0]), np.array([1.0], dtype=np.float32)
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors are required")
+def test_load_model_accepts_symlinked_model_directory(tmp_path: Path) -> None:
+    model_dir = tmp_path / "model_dir"
+    model_dir.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(model_dir, target_is_directory=True)
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    model = helper.make_model(helper.make_graph([], "graph", [], [], [tensor]))
+    onnx.save_model(
+        model,
+        model_dir / "model.onnx",
+        save_as_external_data=True,
+        location="weight.bin",
+        size_threshold=0,
+    )
+    loaded = onnx.load_model(alias / "model.onnx")
+    np.testing.assert_array_equal(
+        to_array(loaded.graph.initializer[0]), np.array([1.0], dtype=np.float32)
+    )
+    with open(alias / "model.onnx", "rb") as model_file:
+        loaded_from_file = onnx.load_model(model_file)
+    np.testing.assert_array_equal(
+        to_array(loaded_from_file.graph.initializer[0]),
+        np.array([1.0], dtype=np.float32),
+    )
+
+
+@pytest.mark.parametrize(
+    "entry", ["bytes", "string", "load-no-external", "load-default"]
+)
+@pytest.mark.parametrize("save_as_external_data", [False, True])
+def test_serialized_external_data_cannot_choose_save_target(
+    tmp_path: pathlib.Path, entry: str, save_as_external_data: bool
+) -> None:
+    existing = tmp_path / "existing.bin"
+    existing.write_bytes(b"ORIGINAL")
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    set_external_data(tensor, "existing.bin")
+    tensor.data_location = TensorProto.EXTERNAL
+    model = helper.make_model(helper.make_graph([], "graph", [], [], [tensor]))
+    serialized = model.SerializeToString()
+    model_path = tmp_path / "model.onnx"
+
+    source_path = tmp_path / "source.onnx"
+    source_path.write_bytes(serialized)
+
+    def save_untrusted_model() -> None:
+        if entry == "bytes":
+            onnx.save_model(
+                serialized, model_path, save_as_external_data=save_as_external_data
+            )
+        elif entry == "string":
+            onnx.save_model(
+                onnx.load_model_from_string(serialized),
+                model_path,
+                save_as_external_data=save_as_external_data,
+            )
+        else:
+            onnx.save_model(
+                onnx.load_model(
+                    source_path, load_external_data=entry == "load-default"
+                ),
+                model_path,
+                save_as_external_data=save_as_external_data,
+            )
+
+    with pytest.raises(
+        checker.ValidationError, match="external location and inline raw_data"
+    ):
+        save_untrusted_model()
+    assert existing.read_bytes() == b"ORIGINAL"
+    assert not model_path.exists()
+
+
+def test_shape_inference_rejects_serialized_external_data_with_inline_bytes() -> None:
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    set_external_data(tensor, "existing.bin")
+    tensor.data_location = TensorProto.EXTERNAL
+    model = helper.make_model(helper.make_graph([], "graph", [], [], [tensor]))
+    with pytest.raises(
+        checker.ValidationError, match="external location and inline raw_data"
+    ):
+        shape_inference.infer_shapes(model.SerializeToString())
+
+
+def test_convert_model_to_external_data_before_save_still_works(
+    tmp_path: pathlib.Path,
+) -> None:
+    tensor = from_array(np.array([1.0], dtype=np.float32), name="weight")
+    model = helper.make_model(helper.make_graph([], "graph", [], [], [tensor]))
+    convert_model_to_external_data(model, location="weights.bin", size_threshold=0)
+    model_path = tmp_path / "model.onnx"
+    onnx.save_model(model, model_path)
+    assert (tmp_path / "weights.bin").read_bytes() == np.array(
+        [1.0], dtype=np.float32
+    ).tobytes()
+
+
+@pytest.mark.parametrize("step", ["infer_shapes", "convert_version"])
+def test_convert_model_to_external_data_survives_internal_round_trip(
+    tmp_path: pathlib.Path, step: str
+) -> None:
+    weight = from_array(np.ones((4, 4), dtype=np.float32), name="w")
+    graph = helper.make_graph(
+        [helper.make_node("Add", ["x", "w"], ["y"])],
+        "graph",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4, 4])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [weight],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    convert_model_to_external_data(model, location="w.bin", size_threshold=0)
+    if step == "infer_shapes":
+        model = shape_inference.infer_shapes(model)
+    else:
+        model = onnx.version_converter.convert_version(model, 19)
+    model_path = tmp_path / "model.onnx"
+    onnx.save_model(model, model_path)
+    loaded = onnx.load_model(model_path)
+    np.testing.assert_array_equal(
+        to_array(loaded.graph.initializer[0]), np.ones((4, 4), np.float32)
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+def test_external_data_windows_component_opens(tmp_path: pathlib.Path) -> None:
+    winapi = importlib.import_module("_winapi")
+
+    base = tmp_path / "model"
+    outside = tmp_path / "outside"
+    base.mkdir()
+    outside.mkdir()
+    (outside / "secret.bin").write_bytes(b"outside")
+    winapi.CreateJunction(str(outside), str(base / "junction"))
+
+    def open_data(location: str, read_only: bool) -> int:
+        return cpp_checker._open_external_data(str(base), location, "tensor", read_only)
+
+    with pytest.raises(checker.ValidationError):
+        open_data("junction/secret.bin", True)
+    with pytest.raises(checker.ValidationError):
+        open_data("junction/created.bin", False)
+    assert not (outside / "created.bin").exists()
+
+    # A final-component junction is also a reparse point.
+    with pytest.raises(checker.ValidationError):
+        open_data("junction", True)
+    with pytest.raises(checker.ValidationError):
+        open_data("junction", False)
+
+    nested = base / "a" / "b"
+    nested.mkdir(parents=True)
+    (nested / "existing.bin").write_bytes(b"inside")
+    fd = open_data("a/b/existing.bin", True)
+    try:
+        assert os.read(fd, 16) == b"inside"
+    finally:
+        os.close(fd)
+    fd = open_data("a/b/created.bin", False)
+    os.close(fd)
+    assert (nested / "created.bin").exists()
+
+    (base / "drive.bin").write_bytes(b"drive")
+    fd = open_data(f"{base.drive}drive.bin", True)
+    try:
+        assert os.read(fd, 16) == b"drive"
+    finally:
+        os.close(fd)
+
+    for location in ("dot.bin.", "space.bin ", "ads.bin:x", "a/dot.bin."):
+        with pytest.raises(checker.ValidationError):
+            open_data(location, False)
+    assert not (base / "dot.bin").exists()
+    assert not (base / "ads.bin").exists()
 
 
 class TestLoadExternalDataBase:
@@ -878,6 +1257,36 @@ class TestCheckExternalDataBounds:
         with pytest.raises(ValueError, match="expected at least 24 bytes, got 12"):
             load_external_data_for_tensor(tensor, self.temp_dir)
         assert tensor.SerializeToString() == before
+
+    @pytest.mark.skipif(
+        os.name == "nt", reason="POSIX directory descriptors are required"
+    )
+    def test_load_model_checks_size_in_pinned_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # After the swap, only the file at the original path is large enough.
+        model_dir = tmp_path / "model_dir"
+        outside = tmp_path / "outside"
+        model_dir.mkdir()
+        outside.mkdir()
+        self.temp_dir = str(model_dir)
+        model_filename = self.create_test_model({}, bytes(12))
+        (outside / "data.bin").write_bytes(self.value.tobytes())
+        original = external_data_helper._read_external_data_bytes
+
+        def swap_before_read(
+            tensor: TensorProto, base_dir: str, base_dir_fd: int | None = None
+        ) -> bytes:
+            model_dir.rename(tmp_path / "moved_model_dir")
+            model_dir.symlink_to(outside, target_is_directory=True)
+            return original(tensor, base_dir, base_dir_fd)
+
+        monkeypatch.setattr(
+            external_data_helper, "_read_external_data_bytes", swap_before_read
+        )
+        with pytest.raises(ValueError, match="expected at least 24 bytes, got 12"):
+            onnx.load(model_filename)
+        assert model_dir.is_symlink()
 
     def test_check_model_empty_segment(self) -> None:
         model_filename = self.create_test_model({}, b"")
@@ -1860,6 +2269,106 @@ class TestLoadExternalDataSymlinkProtection(TestLoadExternalDataBase):
             load_external_data_for_model(loaded_model, "")
         with pytest.raises(checker.ValidationError):
             checker.check_model("model.onnx")
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Symlinks require elevated privileges on Windows"
+)
+class TestSymlinkedModelDirectory(TestLoadExternalDataBase):
+    """A symlink on the model directory path is followed only if no other user can replace it."""
+
+    def _save_model(self, model_dir: str) -> str:
+        os.makedirs(model_dir)
+        model, _ = _make_external_data_test_model()
+        model_path = os.path.join(model_dir, "model.onnx")
+        onnx.save_model(
+            model,
+            model_path,
+            save_as_external_data=True,
+            all_tensors_to_one_file=True,
+            location="data.bin",
+            size_threshold=1024,
+        )
+        return model_path
+
+    def _make_link(self, parent_mode: int) -> tuple[str, str]:
+        """Return (real model directory, symlink to it) with the link in a directory of the given mode."""
+        model_dir = os.path.join(self.temp_dir, "v1")
+        self._save_model(model_dir)
+        parent = os.path.join(self.temp_dir, "models")
+        os.makedirs(parent)
+        link = os.path.join(parent, "current")
+        os.symlink(model_dir, link)
+        os.chmod(parent, parent_mode)
+        return model_dir, link
+
+    def test_load_through_symlink_in_private_directory(self) -> None:
+        _, link = self._make_link(0o755)
+        model = onnx.load(os.path.join(link, "model.onnx"))
+        assert model.graph.initializer[0].raw_data
+
+    def test_load_through_own_symlink_in_sticky_directory(self) -> None:
+        _, link = self._make_link(0o1777)
+        model = onnx.load(os.path.join(link, "model.onnx"))
+        assert model.graph.initializer[0].raw_data
+
+    def test_load_rejects_symlink_in_directory_others_can_modify(self) -> None:
+        # Another user who can write the directory holding the link could
+        # repoint it, so it is not followed.
+        model_dir, link = self._make_link(0o777)
+        loaded_model = onnx.load(
+            os.path.join(model_dir, "model.onnx"), load_external_data=False
+        )
+        with pytest.raises(checker.ValidationError, match="other users can modify"):
+            load_external_data_for_model(loaded_model, link)
+
+    def test_save_rejects_symlink_in_directory_others_can_modify(self) -> None:
+        model_dir, link = self._make_link(0o777)
+        model, _ = _make_external_data_test_model()
+        with pytest.raises(checker.ValidationError, match="other users can modify"):
+            onnx.save_model(
+                model,
+                os.path.join(link, "model2.onnx"),
+                save_as_external_data=True,
+                all_tensors_to_one_file=True,
+                location="data2.bin",
+                size_threshold=1024,
+            )
+        assert not os.path.exists(os.path.join(model_dir, "data2.bin"))
+
+    def test_load_with_real_directory_in_directory_others_can_modify(self) -> None:
+        # A real directory is not redirected by the check, only symlinks are.
+        parent = os.path.join(self.temp_dir, "shared")
+        model_path = self._save_model(os.path.join(parent, "v1"))
+        os.chmod(parent, 0o777)  # noqa: S103 - the test needs a world-writable directory
+        model = onnx.load(model_path)
+        assert model.graph.initializer[0].raw_data
+
+    @pytest.mark.skipif(
+        not hasattr(os, "O_PATH"), reason="Needs lookup-only directory descriptors"
+    )
+    def test_load_and_save_below_directory_without_read_permission(self) -> None:
+        # Only search permission is needed on the directories above the model.
+        parent = os.path.join(self.temp_dir, "home")
+        model_dir = os.path.join(parent, "v1")
+        self._save_model(model_dir)
+        model = onnx.load(
+            os.path.join(model_dir, "model.onnx"), load_external_data=False
+        )
+        os.chmod(parent, 0o300)
+        try:
+            load_external_data_for_model(model, model_dir)
+            assert model.graph.initializer[0].raw_data
+            onnx.save_model(
+                model,
+                os.path.join(model_dir, "model2.onnx"),
+                save_as_external_data=True,
+                location="data2.bin",
+                size_threshold=1024,
+            )
+            assert os.path.exists(os.path.join(model_dir, "data2.bin"))
+        finally:
+            os.chmod(parent, 0o700)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Hardlinks behave differently on Windows")

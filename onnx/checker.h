@@ -114,6 +114,16 @@ class CheckerContext final {
     return model_dir_;
   }
 
+#ifndef _WIN32
+  // Non-owning descriptor held by check_model(path) for the duration of validation.
+  void set_model_dir_fd(int fd) {
+    model_dir_fd_ = fd;
+  }
+  int get_model_dir_fd() const {
+    return model_dir_fd_;
+  }
+#endif
+
   bool model_dir_from_path() const {
     return model_dir_from_path_;
   }
@@ -152,6 +162,9 @@ class CheckerContext final {
   bool is_main_graph_ = true;
   const ISchemaRegistry* schema_registry_ = OpSchemaRegistry::Instance();
   std::string model_dir_;
+#ifndef _WIN32
+  int model_dir_fd_ = -1;
+#endif
   bool model_dir_from_path_ = false;
   bool skip_opset_compatibility_check_ = false;
   bool check_custom_domain_ = false;
@@ -269,6 +282,10 @@ int64_t open_external_data(
     const std::string& location,
     const std::string& tensor_name,
     bool read_only);
+#ifndef _WIN32
+// Open relative to a directory already pinned by the model loader.
+int64_t open_external_data_at(int base_dir_fd, const std::string& location, const std::string& tensor_name);
+#endif
 ONNX_API bool check_is_experimental_op(const NodeProto& node);
 
 } // namespace ONNX_NAMESPACE::checker

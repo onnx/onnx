@@ -5,7 +5,9 @@
 #include "onnx/checker.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <climits>
 #include <cstdint>
 #include <filesystem> // NOLINT(build/c++17)
 #include <iostream>
@@ -30,6 +32,17 @@
 #include <Windows.h>
 #include <fcntl.h>
 #include <io.h>
+// onnx/common/path.h undefines OPTIONAL to avoid a protobuf enum conflict;
+// winternl.h still uses it as a parameter annotation.
+#ifndef OPTIONAL
+#define OPTIONAL
+#define ONNX_UNDEF_OPTIONAL_AFTER_WINTERNL
+#endif
+#include <winternl.h>
+#ifdef ONNX_UNDEF_OPTIONAL_AFTER_WINTERNL
+#undef OPTIONAL
+#undef ONNX_UNDEF_OPTIONAL_AFTER_WINTERNL
+#endif
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -346,6 +359,21 @@ static std::filesystem::path check_external_data_location_syntax(
         "current or parent directory: ",
         location);
   }
+#ifdef _WIN32
+  // NtCreateFile uses NT names, while the path checks above use Win32 names.
+  // Apply the same name rules to every component below a possible drive prefix.
+  for (const auto& component : relative_path.relative_path()) {
+    const auto name = component.native();
+    if (!name.empty() && (name.back() == L'.' || name.back() == L' ' || name.find(L':') != std::wstring::npos)) {
+      fail_check_with_code(
+          error_code::kExternalDataLocationInvalid,
+          "Tensor ",
+          tensor_name,
+          " external data path has a Windows-ambiguous component: ",
+          location);
+    }
+  }
+#endif
   return relative_path;
 }
 
@@ -529,6 +557,9 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     // of each key is the one that describes the data.
     bool has_location = false;
     std::filesystem::path data_path;
+#ifndef _WIN32
+    std::string data_location;
+#endif
     const StringStringEntryProto* offset_entry = nullptr;
     const StringStringEntryProto* length_entry = nullptr;
     for (const StringStringEntryProto& entry : tensor.external_data()) {
@@ -537,6 +568,9 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
       }
       if (entry.key() == "location") {
         has_location = true;
+#ifndef _WIN32
+        data_location = entry.value();
+#endif
         // An in-memory model has no model directory, so an external data
         // location must not be resolved against the current working
         // directory. (A '#' location refers to in-memory data, not a
@@ -556,7 +590,17 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
               "' cannot be resolved. Pass a model path to check_model to check external data.");
         }
         if (ctx.check_external_data_files()) {
+#ifdef _WIN32
           data_path = resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
+#else
+          if (ctx.get_model_dir_fd() < 0) {
+            data_path = resolve_external_data_location(ctx.get_model_dir(), entry.value(), tensor.name());
+          } else {
+            const auto relative_path =
+                check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
+            data_path = utf8_to_path(ctx.get_model_dir()) / relative_path;
+          }
+#endif
         } else {
           const auto relative_path =
               check_external_data_location_syntax(ctx.get_model_dir(), entry.value(), tensor.name());
@@ -592,6 +636,7 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
     }
     std::optional<std::uintmax_t> file_size;
     if (ctx.check_external_data_files()) {
+#ifdef _WIN32
       std::error_code ec;
       file_size = std::filesystem::file_size(data_path, ec);
       if (ec) {
@@ -603,6 +648,23 @@ void check_tensor(const TensorProto& tensor, const CheckerContext& ctx) {
             "): ",
             ec.message());
       }
+#else
+      if (ctx.get_model_dir_fd() < 0) {
+        std::error_code ec;
+        file_size = std::filesystem::file_size(data_path, ec);
+        if (ec) {
+          fail_check("Unable to get the size of external data file for tensor ", tensor.name(), ": ", ec.message());
+        }
+      } else {
+        ONNX_NAMESPACE::ScopedFd file_guard(
+            static_cast<int>(open_external_data_at(ctx.get_model_dir_fd(), data_location, tensor.name())));
+        struct stat file_stat{};
+        if (fstat(file_guard.get(), &file_stat) != 0) {
+          fail_check("Unable to get the size of external data file for tensor ", tensor.name());
+        }
+        file_size = static_cast<std::uintmax_t>(file_stat.st_size);
+      }
+#endif
     }
     check_external_data_size(tensor, nelem, file_size, offset, length);
     return;
@@ -2275,7 +2337,9 @@ void check_model(
     bool check_custom_domain,
     bool check_external_data_files) {
   ModelProto model;
+#ifdef _WIN32
   LoadProtoFromPath(model_path, model);
+#endif
 
   CheckerContext ctx;
   // Keep the effective model directory, including its Windows drive, for all
@@ -2286,7 +2350,66 @@ void check_model(
   if (ec) {
     fail_check("Unable to determine the model directory for ", model_path, ": ", ec.message());
   }
+#ifndef _WIN32
+  // Only external-data checks need a pinned directory. O_PATH allows an
+  // execute-only model directory on platforms that provide it.
+  int dir_flags = O_DIRECTORY | O_CLOEXEC;
+#ifdef O_PATH
+  // POSIX open flags are int bitmasks.
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
+  dir_flags |= O_PATH;
+#else
+  dir_flags |= O_RDONLY;
+#endif
+  ONNX_NAMESPACE::ScopedFd dir_guard(
+      check_external_data_files ? open(absolute_model_path.parent_path().c_str(), dir_flags) : -1);
+  const bool model_dir_pinned = dir_guard.get() >= 0;
+  if (check_external_data_files && dir_guard.get() < 0 && errno != EACCES) {
+    fail_check("Unable to open model directory for ", model_path);
+  }
+  if (dir_guard.get() < 0) {
+    LoadProtoFromPath(model_path, model);
+  } else {
+    ONNX_NAMESPACE::ScopedFd model_guard(
+        openat(dir_guard.get(), absolute_model_path.filename().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    if (model_guard.get() < 0) {
+      fail_check("Unable to open proto file: ", model_path, ". Please check if it is a valid proto. ");
+    }
+    struct stat model_stat{};
+    if (fstat(model_guard.get(), &model_stat) != 0 || model_stat.st_size > std::numeric_limits<int>::max()) {
+      fail_check(
+          "Unable to parse proto from file: ", model_path, ". Please check if it is a valid protobuf file of proto. ");
+    }
+    if (!S_ISREG(model_stat.st_mode)) {
+      // Keep pipes usable while reading the same descriptor that was opened
+      // relative to the pinned directory.
+      const int flags = fcntl(model_guard.get(), F_GETFL);
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      if (flags < 0 || fcntl(model_guard.get(), F_SETFL, flags & ~O_NONBLOCK) < 0) {
+        fail_check("Unable to set blocking mode for model file: ", model_path);
+      }
+    }
+    google::protobuf::io::FileInputStream input(model_guard.get());
+    input.SetCloseOnDelete(false);
+    bool parsed = false;
+    {
+      google::protobuf::io::CodedInputStream coded_input(&input);
+      coded_input.SetTotalBytesLimit(std::numeric_limits<int>::max());
+      parsed = model.ParseFromCodedStream(&coded_input) && coded_input.ConsumedEntireMessage();
+    }
+    const void* remaining_data = nullptr;
+    int remaining_size = 0;
+    const bool has_remaining_data = input.Next(&remaining_data, &remaining_size);
+    if (!parsed || has_remaining_data || input.GetErrno() != 0) {
+      fail_check(
+          "Unable to parse proto from file: ", model_path, ". Please check if it is a valid protobuf file of proto. ");
+    }
+  }
+#endif
   ctx.set_model_dir(path_to_utf8(absolute_model_path.parent_path()));
+#ifndef _WIN32
+  ctx.set_model_dir_fd(model_dir_pinned ? dir_guard.get() : -1);
+#endif
   ctx.set_skip_opset_compatibility_check(skip_opset_compatibility_check);
   ctx.set_check_custom_domain(check_custom_domain);
   ctx.set_check_external_data_files(check_external_data_files);
@@ -2338,14 +2461,6 @@ using ONNX_NAMESPACE::ScopedFd;
 using ONNX_NAMESPACE::utf8_to_path;
 #ifdef _WIN32
 using ONNX_NAMESPACE::ScopedHandle;
-#endif
-
-#ifdef _WIN32
-// Compare two BY_HANDLE_FILE_INFORMATION structs by volume + file index (inode equivalent).
-static bool same_file(const BY_HANDLE_FILE_INFORMATION& a, const BY_HANDLE_FILE_INFORMATION& b) {
-  return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
-      a.nFileIndexLow == b.nFileIndexLow;
-}
 #endif
 
 // Canonicalize data_path, verify containment within base_dir.
@@ -2437,6 +2552,57 @@ validate_write_location(const std::string& base_dir, const std::string& location
 
 #ifdef _WIN32
 
+// Open one component relative to a held directory handle. OBJ_DONT_REPARSE
+// rejects junctions and symlinks before the open can traverse them.
+static HANDLE open_external_data_component(
+    HANDLE parent,
+    const std::filesystem::path& component,
+    const std::string& tensor_name,
+    bool directory,
+    bool read_only) {
+  const auto name = component.native();
+  if (name.size() >= USHRT_MAX / sizeof(wchar_t)) {
+    fail_check("External data path component is too long for tensor ", tensor_name);
+  }
+  UNICODE_STRING unicode_name{};
+  unicode_name.Buffer = const_cast<PWSTR>(name.c_str());
+  unicode_name.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  unicode_name.MaximumLength = static_cast<USHORT>(unicode_name.Length + sizeof(wchar_t));
+  OBJECT_ATTRIBUTES attributes{};
+  InitializeObjectAttributes(&attributes, &unicode_name, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, parent, nullptr);
+  IO_STATUS_BLOCK io_status{};
+  HANDLE child = INVALID_HANDLE_VALUE;
+  static auto nt_create_file =
+      reinterpret_cast<decltype(&NtCreateFile)>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile"));
+  if (nt_create_file == nullptr) {
+    fail_check("Cannot safely open external data for tensor ", tensor_name);
+  }
+  const ACCESS_MASK access = directory
+      ? (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+      : (read_only ? (GENERIC_READ | SYNCHRONIZE) : (GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE));
+  const ULONG disposition = directory || read_only ? FILE_OPEN : FILE_OPEN_IF;
+  const ULONG options = (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) | FILE_SYNCHRONOUS_IO_NONALERT;
+  const ULONG share = directory ? (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) : FILE_SHARE_READ;
+  const NTSTATUS status = nt_create_file(
+      &child, access, &attributes, &io_status, nullptr, FILE_ATTRIBUTE_NORMAL, share, disposition, options, nullptr, 0);
+  if (status < 0) {
+    if (status == static_cast<NTSTATUS>(0xC000000D)) { // STATUS_INVALID_PARAMETER
+      fail_check(
+          "Cannot safely open external data for tensor ",
+          tensor_name,
+          ": OBJ_DONT_REPARSE requires Windows 10 version 1803 or later.");
+    }
+    fail_check("Cannot open external data for tensor ", tensor_name);
+  }
+  ScopedHandle guard(child);
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(child, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      (directory && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
+    fail_check("Tensor ", tensor_name, " external data is not a regular path component.");
+  }
+  return guard.release();
+}
+
 int64_t open_external_data(
     const std::string& base_dir,
     const std::string& location,
@@ -2451,52 +2617,36 @@ int64_t open_external_data(
     verify_path_containment(data_path.parent_path(), base_dir, tensor_name);
   }
 
-  // CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT: opens reparse point itself
-  // (symlink/junction) without following, and returns CRT-independent HANDLE.
-  DWORD access = read_only ? GENERIC_READ : (GENERIC_READ | GENERIC_WRITE);
-  DWORD creation = read_only ? OPEN_EXISTING : OPEN_ALWAYS;
-  HANDLE h = CreateFileW(
-      data_path.native().c_str(),
-      access,
-      FILE_SHARE_READ,
-      nullptr,
-      creation,
-      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-      nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    fail_check("Cannot open external data for tensor ", tensor_name);
-  }
-  ScopedHandle guard(h);
-
-  // Reject symlinks/junctions.
-  BY_HANDLE_FILE_INFORMATION file_info;
-  if (!GetFileInformationByHandle(h, &file_info)) {
-    fail_check("Tensor ", tensor_name, " external data: cannot query file information.");
-  }
-  if (file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-    fail_check("Tensor ", tensor_name, " external data is a reparse point (symlink/junction).");
-  }
-
-  // Inode comparison: open canonical path, compare volume + file index.
-  auto canonical_data = verify_path_containment(data_path, base_dir, tensor_name);
-  HANDLE h2 = CreateFileW(
-      canonical_data.native().c_str(),
-      0,
-      FILE_SHARE_READ | FILE_SHARE_WRITE,
+  auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
+  const auto normalized_base_dir = base_dir.empty() ? std::string(".") : base_dir;
+  const auto absolute_base = std::filesystem::absolute(utf8_to_path(normalized_base_dir));
+  check_external_data_location_in_model_dir(path_to_utf8(absolute_base), relative_path, tensor_name);
+  // A same-drive spelling such as "C:data.bin" is relative to the model
+  // directory after joining. Use only its relative portion below the handle.
+  relative_path = relative_path.relative_path();
+  HANDLE dir = CreateFileW(
+      utf8_to_path(normalized_base_dir).native().c_str(),
+      FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
       OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT,
+      FILE_FLAG_BACKUP_SEMANTICS,
       nullptr);
-  if (h2 == INVALID_HANDLE_VALUE) {
-    fail_check("Tensor ", tensor_name, " external data: cannot open canonical path for verification.");
+  if (dir == INVALID_HANDLE_VALUE) {
+    fail_check("Cannot open external data base directory for tensor ", tensor_name);
   }
-  ScopedHandle guard2(h2);
-  BY_HANDLE_FILE_INFORMATION canon_info;
-  if (!GetFileInformationByHandle(h2, &canon_info)) {
-    fail_check("Tensor ", tensor_name, " external data: cannot query canonical path file information.");
+  ONNX_NAMESPACE::ScopeExit dir_guard([&dir]() noexcept { CloseHandle(dir); });
+  for (const auto& component : relative_path.parent_path()) {
+    HANDLE next = open_external_data_component(dir, component, tensor_name, true, true);
+    CloseHandle(dir);
+    dir = next;
   }
-  if (!same_file(file_info, canon_info)) {
-    fail_check("Tensor ", tensor_name, " external data: fd/path mismatch (possible TOCTOU attack).");
+  HANDLE h = open_external_data_component(dir, relative_path.filename(), tensor_name, false, read_only);
+  ScopedHandle guard(h);
+
+  BY_HANDLE_FILE_INFORMATION file_info{};
+  if (!GetFileInformationByHandle(h, &file_info)) {
+    fail_check("Tensor ", tensor_name, " external data: cannot query file information.");
   }
 
   // Hardlink check (fail closed).
@@ -2517,20 +2667,172 @@ int64_t open_external_data(
 
 #else // POSIX
 
-// Try kernel-level contained open.
+namespace {
+
+// Owns a directory file descriptor while a path is walked.
+class DirFd {
+ public:
+  DirFd() = default;
+  ~DirFd() {
+    reset(-1);
+  }
+  DirFd(const DirFd&) = delete;
+  DirFd& operator=(const DirFd&) = delete;
+  int get() const {
+    return fd_;
+  }
+  void reset(int fd) {
+    if (fd_ >= 0) {
+      ::close(fd_);
+    }
+    fd_ = fd;
+  }
+  int release() {
+    int fd = fd_;
+    fd_ = -1;
+    return fd;
+  }
+
+ private:
+  int fd_ = -1;
+};
+
+// Directories on the path are only used for lookups, so do not require read
+// permission on them where the platform allows it.
+// POSIX open flags are int bitmasks.
+// NOLINTBEGIN(bugprone-signed-bitwise)
+#if defined(O_PATH)
+constexpr int kDirLookupFlags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+#elif defined(O_SEARCH)
+constexpr int kDirLookupFlags = O_SEARCH | O_DIRECTORY | O_CLOEXEC;
+#else
+constexpr int kDirLookupFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#endif
+// NOLINTEND(bugprone-signed-bitwise)
+
+// Whether a symbolic link found in a directory can be followed without letting
+// another user choose its target. Another user can replace an entry when the
+// directory is owned by someone other than root or the current user, or when it
+// is group- or world-writable. In a sticky directory (such as /tmp) other users
+// cannot replace entries they do not own, so a link owned by root or the
+// current user is still safe there.
+bool symlink_is_trusted(const struct stat& dir_st, const struct stat& link_st) {
+  const uid_t euid = geteuid();
+  if (dir_st.st_uid != 0 && dir_st.st_uid != euid) {
+    return false;
+  }
+  // POSIX permission bits are int bitmasks.
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
+  if ((dir_st.st_mode & (S_IWGRP | S_IWOTH)) == 0) {
+    return true;
+  }
+  return (dir_st.st_mode & S_ISVTX) != 0 && (link_st.st_uid == 0 || link_st.st_uid == euid);
+}
+
+// Splits path at '/' and inserts its non-empty components at the front of pending.
+void prepend_components(const std::string& path, std::vector<std::string>& pending) {
+  std::vector<std::string> parts;
+  size_t start = 0;
+  while (start <= path.size()) {
+    const size_t end = path.find('/', start);
+    const size_t stop = end == std::string::npos ? path.size() : end;
+    if (stop > start) {
+      parts.emplace_back(path.substr(start, stop - start));
+    }
+    if (end == std::string::npos) {
+      break;
+    }
+    start = end + 1;
+  }
+  pending.insert(pending.begin(), parts.begin(), parts.end());
+}
+
+std::string read_link_at(int dirfd, const std::string& name, const std::string& tensor_name) {
+  std::vector<char> buf(256);
+  for (;;) {
+    const ssize_t len = readlinkat(dirfd, name.c_str(), buf.data(), buf.size());
+    if (len < 0) {
+      fail_check("Tensor ", tensor_name, " model directory: cannot read a symbolic link in its path.");
+    }
+    if (static_cast<size_t>(len) < buf.size()) {
+      return std::string(buf.data(), static_cast<size_t>(len));
+    }
+    buf.resize(buf.size() * 2);
+  }
+}
+
+// Opens base_dir as a directory file descriptor. The path is walked one
+// component at a time with O_NOFOLLOW, so the directory that is opened is the
+// one the external data file is later opened relative to. A symbolic link on
+// the path is followed only when no other user can replace it (see
+// symlink_is_trusted). This keeps a user who can rename entries next to the
+// model directory, or next to any directory above it, from redirecting it.
+int open_model_directory(const std::string& base_dir, const std::string& tensor_name) {
+  constexpr int kMaxSymlinks = 40;
+  const std::string path = base_dir.empty() ? std::string(".") : base_dir;
+  DirFd cur;
+  cur.reset(open(path[0] == '/' ? "/" : ".", kDirLookupFlags));
+  if (cur.get() < 0) {
+    fail_check("Tensor ", tensor_name, " model directory could not be opened.");
+  }
+  std::vector<std::string> pending;
+  prepend_components(path, pending);
+  int symlinks_followed = 0;
+  while (!pending.empty()) {
+    const std::string name = pending.front();
+    pending.erase(pending.begin());
+    if (name == ".") {
+      continue;
+    }
+    // NOLINTNEXTLINE(bugprone-signed-bitwise)
+    const int next = openat(cur.get(), name.c_str(), kDirLookupFlags | O_NOFOLLOW);
+    if (next >= 0) {
+      cur.reset(next);
+      continue;
+    }
+    struct stat link_st{};
+    if (fstatat(cur.get(), name.c_str(), &link_st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISLNK(link_st.st_mode)) {
+      fail_check("Tensor ", tensor_name, " model directory could not be opened.");
+    }
+    struct stat dir_st{};
+    if (fstat(cur.get(), &dir_st) != 0) {
+      fail_check("Tensor ", tensor_name, " model directory: fstat failed.");
+    }
+    if (!symlink_is_trusted(dir_st, link_st)) {
+      fail_check_with_code(
+          error_code::kExternalDataLocationInvalid,
+          "Tensor ",
+          tensor_name,
+          " model directory path passes through a symbolic link in a directory that other users can modify.");
+    }
+    if (++symlinks_followed > kMaxSymlinks) {
+      fail_check("Tensor ", tensor_name, " model directory path has too many levels of symbolic links.");
+    }
+    const std::string target = read_link_at(cur.get(), name, tensor_name);
+    if (target.empty()) {
+      fail_check("Tensor ", tensor_name, " model directory path contains an empty symbolic link.");
+    }
+    if (target[0] == '/') {
+      cur.reset(open("/", kDirLookupFlags));
+      if (cur.get() < 0) {
+        fail_check("Tensor ", tensor_name, " model directory could not be opened.");
+      }
+    }
+    prepend_components(target, pending);
+  }
+  return cur.release();
+}
+
+} // namespace
+
+// Try kernel-level contained open beneath a pinned directory.
 // Returns fd >= 0 on success, -1 if feature unavailable (fall through to legacy).
 // Calls fail_check on kernel rejection (symlink, escape) — does NOT fall through.
 static int try_kernel_contained_open(
-    const std::string& base_dir,
+    [[maybe_unused]] int base_dir_fd,
     const std::string& location,
     [[maybe_unused]] const std::string& tensor_name,
     [[maybe_unused]] bool read_only) {
-  const auto normalized_base_dir = base_dir.empty() ? std::string(".") : base_dir;
-  int raw_dirfd = open(normalized_base_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (raw_dirfd < 0) {
-    return -1;
-  }
-  ScopedFd dirfd_guard(raw_dirfd);
   auto rel = std::filesystem::path(location).lexically_normal().string();
   int fd = -1;
 
@@ -2538,11 +2840,12 @@ static int try_kernel_contained_open(
   static thread_local bool openat2_supported = true;
   if (openat2_supported) {
     struct open_how how = {};
-    how.flags =
-        read_only ? static_cast<uint64_t>(O_RDONLY | O_CLOEXEC) : static_cast<uint64_t>(O_CREAT | O_RDWR | O_CLOEXEC);
+    // O_NONBLOCK: a FIFO must reach the regular-file check instead of blocking.
+    how.flags = read_only ? static_cast<uint64_t>(O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                          : static_cast<uint64_t>(O_CREAT | O_RDWR | O_CLOEXEC);
     how.mode = read_only ? 0 : 0600;
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-    fd = static_cast<int>(syscall(SYS_openat2, raw_dirfd, rel.c_str(), &how, sizeof(how)));
+    fd = static_cast<int>(syscall(SYS_openat2, base_dir_fd, rel.c_str(), &how, sizeof(how)));
     if (fd < 0) {
       if (errno == ENOSYS) {
         openat2_supported = false; // kernel too old, fall through
@@ -2559,9 +2862,9 @@ static int try_kernel_contained_open(
   flags |= O_NOFOLLOW;
 #endif
   if (read_only) {
-    fd = openat(raw_dirfd, rel.c_str(), flags | O_RDONLY);
+    fd = openat(base_dir_fd, rel.c_str(), flags | O_RDONLY | O_NONBLOCK);
   } else {
-    fd = openat(raw_dirfd, rel.c_str(), flags | O_CREAT | O_RDWR, 0600);
+    fd = openat(base_dir_fd, rel.c_str(), flags | O_CREAT | O_RDWR, 0600);
   }
   // NOLINTEND(bugprone-signed-bitwise)
   if (fd < 0) {
@@ -2572,41 +2875,97 @@ static int try_kernel_contained_open(
   return fd;
 }
 
+// Open every component relative to a held directory fd when a kernel-level
+// contained open is unavailable. O_NOFOLLOW on the final component alone does
+// not protect intermediate directories from a concurrent symlink swap.
+static int open_external_data_from_dirfd(
+    int base_dir_fd,
+    const std::filesystem::path& relative_path,
+    const std::string& tensor_name,
+    bool read_only) {
+#ifndef O_NOFOLLOW
+  fail_check("Cannot safely open external data for tensor ", tensor_name, " (O_NOFOLLOW unavailable)");
+#else
+  int dirfd = dup(base_dir_fd);
+  if (dirfd < 0) {
+    fail_check("Cannot open external data base directory for tensor ", tensor_name);
+  }
+  ONNX_NAMESPACE::ScopeExit dirfd_guard([&dirfd]() noexcept { close(dirfd); });
+
+  for (const auto& component : relative_path.parent_path()) {
+    int nextfd = openat(dirfd, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (nextfd < 0) {
+      if (errno == ENOENT) {
+        fail_check_with_code(
+            error_code::kExternalDataFileMissing, "Cannot find external data for tensor ", tensor_name);
+      }
+      if (errno == ELOOP || errno == ENOTDIR) {
+        fail_check_with_code(
+            error_code::kExternalDataLocationInvalid, "Invalid external data directory for tensor ", tensor_name);
+      }
+      fail_check("Cannot open external data directory for tensor ", tensor_name);
+    }
+    close(dirfd);
+    dirfd = nextfd;
+  }
+
+  // Avoid blocking on a FIFO before the regular-file check in open_external_data_at().
+  // NOLINTNEXTLINE(bugprone-signed-bitwise)
+  const int flags = (read_only ? (O_RDONLY | O_NONBLOCK) : (O_CREAT | O_RDWR)) | O_CLOEXEC | O_NOFOLLOW;
+  int fd = read_only ? openat(dirfd, relative_path.filename().c_str(), flags)
+                     : openat(dirfd, relative_path.filename().c_str(), flags, 0600);
+  if (fd < 0) {
+    if (errno == ENOENT) {
+      fail_check_with_code(error_code::kExternalDataFileMissing, "Cannot find external data for tensor ", tensor_name);
+    }
+    if (errno == ELOOP || errno == ENOTDIR) {
+      fail_check_with_code(
+          error_code::kExternalDataLocationInvalid, "Invalid external data path for tensor ", tensor_name);
+    }
+    fail_check("Cannot open external data for tensor ", tensor_name);
+  }
+  return fd;
+#endif
+}
+
+int64_t open_external_data_at(int base_dir_fd, const std::string& location, const std::string& tensor_name) {
+  const auto relative_path = check_external_data_location_syntax("", location, tensor_name);
+  ScopedFd guard(open_external_data_from_dirfd(base_dir_fd, relative_path, tensor_name, true));
+  struct stat fd_stat{};
+  if (fstat(guard.get(), &fd_stat) != 0 || !S_ISREG(fd_stat.st_mode)) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid, "Tensor ", tensor_name, " external data is not a regular file.");
+  }
+  if (fd_stat.st_nlink > 1) {
+    fail_check("Tensor ", tensor_name, " external data has multiple hard links (possible hardlink attack).");
+  }
+  return guard.release();
+}
+
 int64_t open_external_data(
     const std::string& base_dir,
     const std::string& location,
     const std::string& tensor_name,
     bool read_only) {
-  // Pre-open validation (defense-in-depth).
-  std::filesystem::path data_path;
+  // Pre-open validation gives specific errors for missing files, symbolic
+  // links and hard links. It works on path strings, so it is not what keeps
+  // the open inside the model directory; the pinned directory below is.
   if (read_only) {
-    data_path = resolve_external_data_location(base_dir, location, tensor_name);
+    resolve_external_data_location(base_dir, location, tensor_name);
   } else {
-    data_path = validate_write_location(base_dir, location, tensor_name);
+    const auto data_path = validate_write_location(base_dir, location, tensor_name);
     // Pre-open parent-dir check (final-component-only flags don't protect parents).
     verify_path_containment(data_path.parent_path(), base_dir, tensor_name);
   }
 
-  // Try kernel-level contained open (openat2 or O_RESOLVE_BENEATH).
-  int fd = try_kernel_contained_open(base_dir, location, tensor_name, read_only);
-  bool kernel_verified = (fd >= 0);
-
-  // Fallback: open() + O_NOFOLLOW + post-open inode verification.
+  // Pin the model directory once and open the file relative to it, so that
+  // renaming the model directory, or a directory above it, after validation
+  // cannot redirect the open.
+  const ScopedFd dir_guard(open_model_directory(base_dir, tensor_name));
+  int fd = try_kernel_contained_open(dir_guard.get(), location, tensor_name, read_only);
   if (fd < 0) {
-    // POSIX open flags are int bitmasks.
-    // NOLINTBEGIN(bugprone-signed-bitwise)
-    int flags = read_only ? O_RDONLY : (O_CREAT | O_RDWR);
-#ifdef O_CLOEXEC
-    flags |= O_CLOEXEC;
-#endif
-#ifdef O_NOFOLLOW
-    flags |= O_NOFOLLOW;
-#endif
-    fd = read_only ? open(data_path.c_str(), flags) : open(data_path.c_str(), flags, 0600);
-    // NOLINTEND(bugprone-signed-bitwise)
-    if (fd == -1) {
-      fail_check("Cannot open external data for tensor ", tensor_name);
-    }
+    const auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
+    fd = open_external_data_from_dirfd(dir_guard.get(), relative_path, tensor_name, read_only);
   }
   ScopedFd guard(fd);
 
@@ -2615,16 +2974,9 @@ int64_t open_external_data(
   if (fstat(fd, &fd_stat) != 0) {
     fail_check("Tensor ", tensor_name, " external data: fstat failed.");
   }
-  if (!kernel_verified) {
-    // Verify containment via canonical path + inode comparison.
-    auto canonical_data = verify_path_containment(data_path, base_dir, tensor_name);
-    struct stat path_stat{};
-    if (stat(canonical_data.c_str(), &path_stat) != 0) {
-      fail_check("Tensor ", tensor_name, " external data: cannot stat canonical path.");
-    }
-    if (path_stat.st_dev != fd_stat.st_dev || path_stat.st_ino != fd_stat.st_ino) {
-      fail_check("Tensor ", tensor_name, " external data: fd/path mismatch (possible TOCTOU attack).");
-    }
+  if (!S_ISREG(fd_stat.st_mode)) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid, "Tensor ", tensor_name, " external data is not a regular file.");
   }
   if (fd_stat.st_nlink > 1) {
     fail_check("Tensor ", tensor_name, " external data has multiple hard links (possible hardlink attack).");
