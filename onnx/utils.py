@@ -64,6 +64,39 @@ class Extractor:
             )
         return [self.value_infos[name] for name in io_names_to_extract]
 
+    @staticmethod
+    def _collect_subgraph_outer_inputs(graph) -> set[str]:
+        local_names = {inp.name for inp in graph.input}
+        local_names.update(init.name for init in graph.initializer)
+        for node in graph.node:
+            local_names.update(out for out in node.output if out != "")
+
+        outer_inputs: set[str] = set()
+        for node in graph.node:
+            for inp in node.input:
+                if inp != "" and inp not in local_names:
+                    outer_inputs.add(inp)
+            for attribute in node.attribute:
+                if attribute.HasField("g"):
+                    for inp in Extractor._collect_subgraph_outer_inputs(attribute.g):
+                        if inp not in local_names:
+                            outer_inputs.add(inp)
+                for subgraph in attribute.graphs:
+                    for inp in Extractor._collect_subgraph_outer_inputs(subgraph):
+                        if inp not in local_names:
+                            outer_inputs.add(inp)
+        return outer_inputs
+
+    @staticmethod
+    def _collect_node_inputs(node: NodeProto) -> list[str]:
+        inputs = [inp for inp in node.input if inp != ""]
+        for attribute in node.attribute:
+            if attribute.HasField("g"):
+                inputs.extend(Extractor._collect_subgraph_outer_inputs(attribute.g))
+            for subgraph in attribute.graphs:
+                inputs.extend(Extractor._collect_subgraph_outer_inputs(subgraph))
+        return inputs
+
     def _dfs_search_reachable_nodes(
         self,
         node_output_name: str,
@@ -89,11 +122,7 @@ class Extractor:
                 if index not in reachable:
                     # add nodes connected to this output to sets
                     reachable.add(index)
-                    stack += [
-                        input_name
-                        for input_name in self.graph.node[index].input
-                        if input_name != ""
-                    ]
+                    stack += self._collect_node_inputs(self.graph.node[index])
 
     def _collect_reachable_nodes(
         self,
@@ -141,7 +170,7 @@ class Extractor:
     ) -> tuple[list[TensorProto], list[ValueInfoProto]]:
         all_tensors_names: set[str] = set()
         for node in nodes:
-            all_tensors_names.update(node.input)
+            all_tensors_names.update(self._collect_node_inputs(node))
             all_tensors_names.update(node.output)
         initializer = [
             self.initializers[t] for t in self.initializers if t in all_tensors_names
