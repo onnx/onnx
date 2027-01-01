@@ -2979,11 +2979,16 @@ class TestPosixModelPath:
         del model
         tracemalloc.start()
         try:
+            # Some protobuf implementations keep the tensor data in Python
+            # objects, so compare with the memory of the loaded model alone.
+            model = onnx.load(path, load_external_data=False)
+            expected = tracemalloc.get_traced_memory()[0]
+            del model
             onnx.load(path)
         finally:
             tracemalloc.stop()
         assert len(traced) == 1
-        assert traced[0] < size
+        assert traced[0] < expected + size // 2
 
     def test_checker_validates_every_location(self, tmp_path: Path) -> None:
         path = _write_model(tmp_path, 1.0, "missing.bin", "w.bin")

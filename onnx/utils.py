@@ -248,7 +248,7 @@ def extract_model(
     # before them is a symbolic link.
     base_dir = os.path.dirname(os.fsdecode(input_path)) or os.curdir
     dir_fd = None
-    if infer_shapes and os.name != "nt":
+    if os.name != "nt":
         dir_fd = onnx.external_data_helper._open_directory_for_lookup(base_dir)
     try:
         _extract_model_from_pinned_input(
@@ -343,7 +343,7 @@ def _extract_model_from_pinned_input(
         finally:
             os.remove(inferred_path)
         onnx.load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
-    elif infer_shapes:
+    else:
         if dir_fd is not None:
             with open(
                 input_name,
@@ -353,10 +353,9 @@ def _extract_model_from_pinned_input(
                 model = onnx.load(input_file, load_external_data=False)
         else:
             model = onnx.load(input_path, load_external_data=False)
-        model = onnx.shape_inference.infer_shapes(model)
+        if infer_shapes:
+            model = onnx.shape_inference.infer_shapes(model)
         onnx.load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
-    else:
-        model = onnx.load(input_path)
 
     e = Extractor(model)
     extracted = e.extract_model(input_names, output_names)

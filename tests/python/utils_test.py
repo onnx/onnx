@@ -232,8 +232,9 @@ class TestUtilityFunctions:
         )
 
     @pytest.mark.skipif(os.name == "nt", reason="Needs directory descriptors")
+    @pytest.mark.parametrize("infer_shapes", [False, True])
     def test_extract_model_rejects_directory_replaced_during_check(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, infer_shapes: bool
     ) -> None:
         for name in ("v1", "v2"):
             (tmp_path / name).mkdir()
@@ -250,7 +251,13 @@ class TestUtilityFunctions:
         monkeypatch.setattr(onnx.checker, "check_model", switch_and_check)
         output_path = tmp_path / "extracted.onnx"
         with pytest.raises(ValueError, match="was replaced during extraction"):
-            onnx.utils.extract_model(link / "model.onnx", output_path, ["X"], ["Y"])
+            onnx.utils.extract_model(
+                link / "model.onnx",
+                output_path,
+                ["X"],
+                ["Y"],
+                infer_shapes=infer_shapes,
+            )
         assert not output_path.exists()
 
     @staticmethod

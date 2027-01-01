@@ -305,6 +305,8 @@ static bool has_dots_and_spaces_component(const std::filesystem::path& normalize
 }
 
 #ifndef _WIN32
+namespace {
+
 // The model directory that check_model(path) keeps open on this thread. It is
 // not a member of CheckerContext, so that the layout of that public class does
 // not change for callers built with older headers.
@@ -312,12 +314,13 @@ struct PinnedModelDir {
   int fd = -1;
   std::string path;
 };
-static thread_local PinnedModelDir pinned_model_dir;
+thread_local PinnedModelDir pinned_model_dir;
 
 class PinnedModelDirScope final {
  public:
   PinnedModelDirScope(int fd, const std::string& path) : previous_(std::move(pinned_model_dir)) {
-    pinned_model_dir = PinnedModelDir{fd, path};
+    pinned_model_dir.fd = fd;
+    pinned_model_dir.path = path;
   }
   ~PinnedModelDirScope() {
     pinned_model_dir = std::move(previous_);
@@ -332,9 +335,11 @@ class PinnedModelDirScope final {
 };
 
 // Returns -1 if the directory of this context is not kept open.
-static int get_model_dir_fd(const CheckerContext& ctx) {
+int get_model_dir_fd(const CheckerContext& ctx) {
   return ctx.model_dir_from_path() && ctx.get_model_dir() == pinned_model_dir.path ? pinned_model_dir.fd : -1;
 }
+
+} // namespace
 #endif
 
 #ifdef _WIN32
