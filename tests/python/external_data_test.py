@@ -1390,6 +1390,9 @@ class TestCheckExternalSparseIndicesWithoutFiles:
         ):
             checker.check_model(model_path)
         checker.check_model(model_path, check_external_data_files=False)
+        loaded_indices = onnx.load(model_path).graph.sparse_initializer[0].indices
+        assert loaded_indices.data_location == TensorProto.EXTERNAL
+        assert not loaded_indices.HasField("raw_data")
 
     @pytest.mark.parametrize(
         ("index_shape", "dtype", "dense_shape", "length", "match"),
@@ -2250,3 +2253,113 @@ class TestRemoveExternalDataField:
         tensor = self._make_tensor([("location", "a.bin")])
         remove_external_data_field(tensor, "checksum")
         assert self._entries(tensor) == [("location", "a.bin")]
+
+
+@pytest.mark.parametrize("kind", ["sparse", "nested", "dense"])
+def test_load_external_initializer_for_relocation(tmp_path: Path, kind: str) -> None:
+    values = np.array([3.0, -2.0], dtype=np.float32)
+    indices = np.array([0, 2], dtype=np.int64)
+    tensor = from_array(values, "weight")
+    (tmp_path / "weights.bin").write_bytes(tensor.raw_data)
+    set_external_data(tensor, "weights.bin", length=values.nbytes)
+    tensor.ClearField("raw_data")
+    output = helper.make_tensor_value_info(
+        "y", TensorProto.FLOAT, [3 if kind != "dense" else 2]
+    )
+    initializers = (
+        {"initializer": [tensor]}
+        if kind == "dense"
+        else {
+            "sparse_initializer": [
+                helper.make_sparse_tensor(tensor, from_array(indices), [3])
+            ]
+        }
+    )
+    graph = helper.make_graph(
+        [
+            helper.make_node("Identity", ["weight"], ["y"])
+            if kind == "dense"
+            else helper.make_node(
+                "Constant", [], ["y"], value=from_array(np.zeros(3, dtype=np.float32))
+            )
+        ],
+        "graph",
+        [],
+        [output],
+        **initializers,
+    )
+    if kind == "nested":
+        condition = from_array(np.array(True), "condition")
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "If",
+                    ["condition"],
+                    ["result"],
+                    then_branch=graph,
+                    else_branch=graph,
+                )
+            ],
+            "outer",
+            [],
+            [helper.make_tensor_value_info("result", TensorProto.FLOAT, [3])],
+            initializer=[condition],
+        )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    src = tmp_path / "source.onnx"
+    src.write_bytes(model.SerializeToString())
+    checker.check_model(src, full_check=True)
+
+    def tensors(model: ModelProto) -> list[TensorProto]:
+        graphs = (
+            [a.g for a in model.graph.node[0].attribute]
+            if kind == "nested"
+            else [model.graph]
+        )
+        return [
+            g.initializer[0] if kind == "dense" else g.sparse_initializer[0].values
+            for g in graphs
+        ]
+
+    unloaded = onnx.load(src, load_external_data=False)
+    assert all(
+        t.data_location == TensorProto.EXTERNAL and not t.raw_data
+        for t in tensors(unloaded)
+    )
+    loaded = onnx.load(src)
+    assert all(
+        t.data_location == TensorProto.DEFAULT and t.raw_data == values.tobytes()
+        for t in tensors(loaded)
+    )
+    destination = tmp_path / "out" / "copy.onnx"
+    destination.parent.mkdir()
+    onnx.save(loaded, destination)
+    (tmp_path / "weights.bin").unlink()
+    checker.check_model(destination, full_check=True)
+    relocated = onnx.load(destination)
+    for t in tensors(relocated):
+        np.testing.assert_array_equal(to_array(t), values)
+    if kind != "dense":
+        graphs = (
+            [a.g for a in relocated.graph.node[0].attribute]
+            if kind == "nested"
+            else [relocated.graph]
+        )
+        for g in graphs:
+            np.testing.assert_array_equal(
+                to_array(g.sparse_initializer[0].indices), indices
+            )
+        external_path = destination.parent / "external.onnx"
+        onnx.save(
+            relocated,
+            external_path,
+            save_as_external_data=True,
+            size_threshold=0,
+            convert_attribute=True,
+        )
+        saved = onnx.load(external_path, load_external_data=False)
+        assert all(
+            t.data_location == TensorProto.DEFAULT and t.raw_data == values.tobytes()
+            for t in tensors(saved)
+        )
+        checker.check_model(external_path, full_check=True)
