@@ -10,6 +10,8 @@ target_sources(onnx PRIVATE
     axis_attribute_to_input.h
     axis_input_to_attribute.h
     batch_normalization_13_14.h
+    batch_normalization_14_13.h
+    batch_normalization_15_14.h
     broadcast_backward_compatibility.h
     broadcast_forward_compatibility.h
     cast_9_8.h
