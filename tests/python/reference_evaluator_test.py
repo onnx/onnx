@@ -1409,6 +1409,17 @@ class TestReferenceEvaluator:
         got = sess.run(None, {"X": x})[0]
         assert_allclose(x * x, got)
 
+    @pytest.mark.parametrize(
+        "dtype", [np.float16, np.float32, np.float64, ml_dtypes.bfloat16]
+    )
+    def test_sigmoid_large_magnitudes(self, dtype):
+        node = make_node("Sigmoid", ["X"], ["Y"])
+        x = np.array([-np.inf, -1000, 0, 1000, np.inf], dtype=dtype)
+        with np.errstate(over="raise", invalid="raise"):
+            got = ReferenceEvaluator(node).run(None, {"X": x})[0]
+
+        assert_array_equal(got, np.array([0, 0, 0.5, 1, 1], dtype=dtype))
+
     def test_greater(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Y = make_tensor_value_info("Y", TensorProto.FLOAT, [None])
