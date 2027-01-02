@@ -84,23 +84,23 @@ class SparseTensor:
     """
 
     def __init__(
-        self, values: np.ndarray, indices: np.ndarray, shape: tuple[int]
+        self, values: np.ndarray, indices: np.ndarray, shape: tuple[int, ...]
     ) -> None:
-        self.values = values
-        self.indices = indices
-        self.shape = shape
+        self.values: np.ndarray = values
+        self.indices: np.ndarray = indices
+        self.shape: tuple[int, ...] = shape
 
     @property
     def dtype(self) -> Any:
         return self.values.dtype
 
 
-def to_sparse_tensor(att: onnx.AttributeProto) -> SparseTensor:
+def to_sparse_tensor(att: onnx.SparseTensorProto) -> SparseTensor:
     """Hosts a sparse tensor."""
-    shape = tuple(d for d in att.dims)  # type: ignore[attr-defined]
+    shape = tuple(d for d in att.dims)
     return SparseTensor(
-        onnx.numpy_helper.to_array(att.values),  # type: ignore[attr-defined]
-        onnx.numpy_helper.to_array(att.indices),  # type: ignore[attr-defined]
+        onnx.numpy_helper.to_array(att.values),
+        onnx.numpy_helper.to_array(att.indices),
         shape,
     )
 
