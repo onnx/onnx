@@ -3725,6 +3725,113 @@ class TestReferenceEvaluator:
         )[0]
         np.testing.assert_array_equal(got, np.array(["new", "untouched"]))
 
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    @pytest.mark.parametrize("dtype", [np.str_, object])
+    def test_scatter_string_longer_updates(self, op, dtype):
+        indices = np.array(
+            [0] if op == "ScatterElements" else [[0]],
+            dtype=np.int64,
+        )
+        graph = make_graph(
+            [make_node(op, ["X", "I", "U"], ["Z"])],
+            "scatter_string",
+            [
+                make_tensor_value_info("X", TensorProto.STRING, [2]),
+                make_tensor_value_info("I", TensorProto.INT64, list(indices.shape)),
+                make_tensor_value_info("U", TensorProto.STRING, [1]),
+            ],
+            [make_tensor_value_info("Z", TensorProto.STRING, [2])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        check_model(model, full_check=True)
+        data = np.array(["a", "b"], dtype=dtype)
+        updates = np.array(["long"], dtype=dtype)
+        got = ReferenceEvaluator(model).run(
+            None, {"X": data, "I": indices, "U": updates}
+        )[0]
+        assert got.tolist() == ["long", "b"]
+        assert data.tolist() == ["a", "b"]
+
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    @pytest.mark.parametrize(
+        ("reduction", "expected"),
+        [
+            ("min", ["a", "long"]),
+            ("max", ["long", "z"]),
+        ],
+    )
+    def test_scatter_string_reduction_min_max(self, op, reduction, expected):
+        indices = np.array(
+            [0, 1] if op == "ScatterElements" else [[0], [1]],
+            dtype=np.int64,
+        )
+        graph = make_graph(
+            [make_node(op, ["X", "I", "U"], ["Z"], reduction=reduction)],
+            "scatter_string_minmax",
+            [
+                make_tensor_value_info("X", TensorProto.STRING, [2]),
+                make_tensor_value_info("I", TensorProto.INT64, list(indices.shape)),
+                make_tensor_value_info("U", TensorProto.STRING, [2]),
+            ],
+            [make_tensor_value_info("Z", TensorProto.STRING, [2])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        check_model(model, full_check=True)
+        got = ReferenceEvaluator(model).run(
+            None,
+            {
+                "X": np.array(["a", "z"]),
+                "I": indices,
+                "U": np.array(["long", "long"]),
+            },
+        )[0]
+        assert got.tolist() == expected
+
+    @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
+    def test_scatter_bytes_longer_updates(self, op):
+        indices = np.array(
+            [0] if op == "ScatterElements" else [[0]],
+            dtype=np.int64,
+        )
+        node = make_node(op, ["X", "I", "U"], ["Z"])
+        ref = ReferenceEvaluator(node)
+        got = ref.run(
+            None,
+            {
+                "X": np.array([b"a", b"b"]),
+                "I": indices,
+                "U": np.array([b"long"]),
+            },
+        )[0]
+        assert got.tolist() == [b"long", b"b"]
+
+        # Mixed bytes and str inputs should preserve values without crashing or truncating.
+        got_mixed = ref.run(
+            None,
+            {
+                "X": np.array([b"a", b"b"]),
+                "I": indices,
+                "U": np.array(["long"]),
+            },
+        )[0]
+        assert got_mixed.tolist() == ["long", b"b"]
+
+        # Element-level min/max on bytes must also preserve full length.
+        indices_both = np.array(
+            [0, 1] if op == "ScatterElements" else [[0], [1]],
+            dtype=np.int64,
+        )
+        node_max = make_node(op, ["X", "I", "U"], ["Z"], reduction="max")
+        got_max = ReferenceEvaluator(node_max).run(
+            None,
+            {
+                "X": np.array([b"a", b"z"]),
+                "I": indices_both,
+                "U": np.array([b"long", b"long"]),
+            },
+        )[0]
+        assert got_max.tolist() == [b"long", b"z"]
+
     @skip_if_no_torch
     @pytest.mark.parametrize("op", ["ScatterElements", "ScatterND"])
     @pytest.mark.parametrize("axis", [0, 1, -1])
@@ -6705,6 +6812,114 @@ class TestReferenceEvaluator:
                     "P": np.array([-2, 2], dtype=np.int64),
                 },
             )
+
+    @pytest.mark.parametrize("version", [13, 18, 21])
+    @pytest.mark.parametrize("dtype", [object, np.str_])
+    def test_pad_string_omitted_constant_value(self, version, dtype):
+        graph = make_graph(
+            [make_node("Pad", ["X", "P"], ["Z"], mode="constant")],
+            "pad_string",
+            [
+                make_tensor_value_info("X", TensorProto.STRING, [1]),
+                make_tensor_value_info("P", TensorProto.INT64, [2]),
+            ],
+            [make_tensor_value_info("Z", TensorProto.STRING, [3])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", version)])
+        check_model(model, full_check=True)
+        got = ReferenceEvaluator(model).run(
+            None,
+            {
+                "X": np.array(["a"], dtype=dtype),
+                "P": np.array([1, 1], dtype=np.int64),
+            },
+        )[0]
+        assert got.tolist() == ["", "a", ""]
+
+    @pytest.mark.parametrize("cv_dtype", [object, np.str_])
+    def test_pad_string_longer_constant_value_no_truncation(self, cv_dtype):
+        graph = make_graph(
+            [make_node("Pad", ["X", "P", "V"], ["Z"], mode="constant")],
+            "pad_string_long_cv",
+            [
+                make_tensor_value_info("X", TensorProto.STRING, [None]),
+                make_tensor_value_info("P", TensorProto.INT64, [2]),
+                make_tensor_value_info("V", TensorProto.STRING, []),
+            ],
+            [make_tensor_value_info("Z", TensorProto.STRING, [None])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        check_model(model, full_check=True)
+        ref = ReferenceEvaluator(model)
+
+        got = ref.run(
+            None,
+            {
+                "X": np.array(["a"]),
+                "P": np.array([1, 1], dtype=np.int64),
+                "V": np.array("long_pad", dtype=cv_dtype),
+            },
+        )[0]
+        assert got.tolist() == ["long_pad", "a", "long_pad"]
+
+        # Overcropped path also preserves full constant_value strings.
+        got_overcropped = ref.run(
+            None,
+            {
+                "X": np.array(["a", "b"]),
+                "P": np.array([-3, 2], dtype=np.int64),
+                "V": np.array("long_pad", dtype=cv_dtype),
+            },
+        )[0]
+        assert got_overcropped.tolist() == ["long_pad"]
+
+    def test_pad_bytes_empty_and_legacy_versions(self):
+        from onnx.reference.ops.op_pad import Pad_1, Pad_2  # noqa: PLC0415
+
+        node = make_node("Pad", ["X", "P"], ["Z"], mode="constant")
+        ref = ReferenceEvaluator(node)
+
+        for x_bytes in (np.array([b"a"]), np.array([b"a"], dtype=object)):
+            got_bytes = ref.run(
+                None, {"X": x_bytes, "P": np.array([1, 1], dtype=np.int64)}
+            )[0]
+            assert got_bytes.tolist() == [b"", b"a", b""]
+
+        for x_empty in (np.array([], dtype=object), np.array([], dtype="U")):
+            got_empty = ref.run(
+                None, {"X": x_empty, "P": np.array([1, 1], dtype=np.int64)}
+            )[0]
+            assert got_empty.tolist() == ["", ""]
+
+        node_with_cv = make_node("Pad", ["X", "P", "V"], ["Z"], mode="constant")
+        got_long_bytes = ReferenceEvaluator(node_with_cv).run(
+            None,
+            {
+                "X": np.array([b"a"]),
+                "P": np.array([1, 1], dtype=np.int64),
+                "V": np.array(b"long_pad"),
+            },
+        )[0]
+        assert got_long_bytes.tolist() == [b"long_pad", b"a", b"long_pad"]
+
+        got_bool = ref.run(
+            None,
+            {
+                "X": np.array([True], dtype=np.bool_),
+                "P": np.array([1, 1], dtype=np.int64),
+            },
+        )[0]
+        assert got_bool.dtype == np.bool_
+        assert got_bool.tolist() == [False, True, False]
+
+        assert Pad_1.eval(
+            np.array(["a"], dtype=object), paddings=[1, 1], mode="constant"
+        ).tolist() == ["", "a", ""]
+        assert Pad_2.eval(np.array(["a"]), pads=[1, 1], mode="constant").tolist() == [
+            "",
+            "a",
+            "",
+        ]
 
     def test_gather_elements_empty_indices(self):
         data_info = make_tensor_value_info("X", TensorProto.FLOAT, None)
@@ -10399,6 +10614,78 @@ class TestReferenceEvaluator:
             None, {"boxes": boxes, "scores": scores, **optional_inputs}
         )
         assert_array_equal(got, np.array(expected, dtype=np.int64).reshape(-1, 3))
+
+    @pytest.mark.parametrize("x_dtype", [np.str_, object])
+    @pytest.mark.parametrize("y_dtype", [np.str_, object])
+    def test_where_string_no_truncation(self, x_dtype, y_dtype) -> None:
+        graph = make_graph(
+            [make_node("Where", ["C", "X", "Y"], ["Z"])],
+            "where_string",
+            [
+                make_tensor_value_info("C", TensorProto.BOOL, [None]),
+                make_tensor_value_info("X", TensorProto.STRING, [None]),
+                make_tensor_value_info("Y", TensorProto.STRING, [None]),
+            ],
+            [make_tensor_value_info("Z", TensorProto.STRING, [None])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", 18)])
+        check_model(model, full_check=True)
+        ref = ReferenceEvaluator(model)
+
+        (got,) = ref.run(
+            None,
+            {
+                "C": np.array([False]),
+                "X": np.array(["a"], dtype=x_dtype),
+                "Y": np.array(["long"], dtype=y_dtype),
+            },
+        )
+        assert got.tolist() == ["long"]
+
+        (got_multi,) = ref.run(
+            None,
+            {
+                "C": np.array([True, False]),
+                "X": np.array(["a", "b"], dtype=x_dtype),
+                "Y": np.array(["longer", "word"], dtype=y_dtype),
+            },
+        )
+        assert got_multi.tolist() == ["a", "word"]
+
+        (got_empty,) = ref.run(
+            None,
+            {
+                "C": np.array([], dtype=np.bool_),
+                "X": np.array([], dtype=x_dtype),
+                "Y": np.array([], dtype=y_dtype),
+            },
+        )
+        assert got_empty.shape == (0,)
+        assert got_empty.tolist() == []
+
+    def test_where_bytes_and_mixed_string_no_truncation(self) -> None:
+        node = make_node("Where", ["C", "X", "Y"], ["Z"])
+        ref = ReferenceEvaluator(node)
+
+        (got_bytes,) = ref.run(
+            None,
+            {
+                "C": np.array([False, True]),
+                "X": np.array([b"a", b"b"]),
+                "Y": np.array([b"long", b"word"]),
+            },
+        )
+        assert got_bytes.tolist() == [b"long", b"b"]
+
+        (got_mixed,) = ref.run(
+            None,
+            {
+                "C": np.array([True, False]),
+                "X": np.array([b"\xff", b"b"]),
+                "Y": np.array(["long", "word"]),
+            },
+        )
+        assert got_mixed.tolist() == [b"\xff", "word"]
 
 
 class TestReferenceEvaluatorShapeAnnotationChecking:

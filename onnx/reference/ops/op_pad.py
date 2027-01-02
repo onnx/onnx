@@ -10,7 +10,63 @@ from onnx.reference.op_run import OpRun
 _MIN_REFLECT_AXIS_LENGTH = 2
 
 
-def _pad_impl(data, raw_pads, mode, constant_values=0.0, axes=None):
+def _is_bytes_array(arr: np.ndarray) -> bool:
+    if arr.dtype.kind == "S":
+        return True
+    if arr.dtype.kind == "O" and arr.size > 0:
+        return all(isinstance(el, bytes) for el in arr.flat)
+    return False
+
+
+def _is_string_array(arr: np.ndarray) -> bool:
+    if arr.dtype.kind in ("U", "S"):
+        return True
+    if arr.dtype.kind == "O":
+        return arr.size == 0 or any(isinstance(el, (str, bytes)) for el in arr.flat)
+    return False
+
+
+def _is_string_pad(data: np.ndarray, constant_values) -> bool:
+    if data.dtype.kind in ("U", "S"):
+        return True
+    if data.dtype.kind == "O":
+        if data.size > 0:
+            return any(isinstance(el, (str, bytes)) for el in data.flat)
+        if constant_values is None or isinstance(constant_values, (str, bytes)):
+            return True
+        if isinstance(constant_values, np.ndarray):
+            return _is_string_array(constant_values)
+        return False
+    return isinstance(constant_values, (str, bytes)) or (
+        isinstance(constant_values, np.ndarray) and _is_string_array(constant_values)
+    )
+
+
+def _default_constant_value(data: np.ndarray):
+    if _is_bytes_array(data):
+        return b""
+    if _is_string_array(data):
+        return ""
+    if data.dtype == np.bool_:
+        return False
+    return 0
+
+
+def _pad_impl(data, raw_pads, mode, constant_values=None, axes=None):
+    if mode is None:
+        mode = "constant"
+    is_string = _is_string_pad(data, constant_values)
+    if constant_values is None:
+        constant_values = _default_constant_value(data)
+    if is_string:
+        data = data.astype(object)
+        if mode == "constant":
+            constant_values = (
+                constant_values.astype(object)
+                if isinstance(constant_values, np.ndarray)
+                else np.array(constant_values, dtype=object)
+            )
+
     input_rank = data.ndim
     if axes is None:
         axes = list(range(input_rank))
@@ -78,22 +134,28 @@ def _pad_impl(data, raw_pads, mode, constant_values=0.0, axes=None):
 
 class Pad_1(OpRun):
     def _run(self, data, paddings=None, mode=None, value=None):
-        if value is None:
-            value = 0
+        if value is None or (
+            _is_string_array(data)
+            and all(a.name != "value" for a in self.onnx_node.attribute)
+        ):
+            value = _default_constant_value(data)
         return (_pad_impl(data, paddings, mode=mode, constant_values=value),)
 
 
 class Pad_2(OpRun):
     def _run(self, data, pads=None, mode=None, value=None):
-        if value is None:
-            value = 0
+        if value is None or (
+            _is_string_array(data)
+            and all(a.name != "value" for a in self.onnx_node.attribute)
+        ):
+            value = _default_constant_value(data)
         return (_pad_impl(data, pads, mode=mode, constant_values=value),)
 
 
 class Pad_11(OpRun):
     def _run(self, data, pads, constant_value=None, mode=None):
         if constant_value is None:
-            constant_value = 0
+            constant_value = _default_constant_value(data)
         return (
             _pad_impl(data, pads, mode=mode, constant_values=constant_value, axes=None),
         )
@@ -102,7 +164,7 @@ class Pad_11(OpRun):
 class Pad_18(OpRun):
     def _run(self, data, pads, constant_value=None, axes=None, mode=None):
         if constant_value is None:
-            constant_value = 0
+            constant_value = _default_constant_value(data)
         return (
             _pad_impl(data, pads, mode=mode, constant_values=constant_value, axes=axes),
         )
