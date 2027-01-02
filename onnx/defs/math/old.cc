@@ -1187,6 +1187,58 @@ ONNX_OPERATOR_SET_SCHEMA(
         .TypeConstraint("T", OpSchema::all_numeric_types(), "Constrain input and output types to all numeric tensors.")
         .TypeAndShapeInferenceFunction(propagateShapeAndTypeFromFirstInput));
 
+// Checks shared by the Gemm versions that take two matrices (opsets 7 to 13): after the optional
+// transpositions the inner dimensions of A and B must match, and C, when given, must be
+// unidirectionally broadcastable to the output shape (M, N).
+static void GemmCheckInputShapes_opset7_to_13(InferenceContext& ctx) {
+  const auto* a_shape = hasInputShape(ctx, 0) ? &getInputShape(ctx, 0) : nullptr;
+  const auto* b_shape = hasInputShape(ctx, 1) ? &getInputShape(ctx, 1) : nullptr;
+  if (a_shape && a_shape->dim_size() != 2) {
+    fail_shape_inference("First input does not have rank 2");
+  }
+  if (b_shape && b_shape->dim_size() != 2) {
+    fail_shape_inference("Second input does not have rank 2");
+  }
+  const bool transA = getAttribute(ctx, "transA", int64_t{0}) != 0;
+  const bool transB = getAttribute(ctx, "transB", int64_t{0}) != 0;
+  if (a_shape && b_shape) {
+    const auto& a_k = a_shape->dim(transA ? 0 : 1);
+    const auto& b_k = b_shape->dim(transB ? 1 : 0);
+    if (a_k.has_dim_value() && b_k.has_dim_value() && a_k.dim_value() != b_k.dim_value()) {
+      fail_shape_inference(
+          "Gemm inputs A and B have incompatible inner dimensions: ", a_k.dim_value(), " vs ", b_k.dim_value(), ".");
+    }
+  }
+  if (!ctx.hasInput(2) || !hasInputShape(ctx, 2)) {
+    return;
+  }
+  const auto& c_shape = getInputShape(ctx, 2);
+  if (c_shape.dim_size() > 2) {
+    fail_shape_inference(
+        "Gemm input C must be unidirectionally broadcastable to the output shape (M, N), but has rank ",
+        c_shape.dim_size(),
+        ".");
+  }
+  // A determines M and B determines N independently, even when the other shape is unknown.
+  const Dim* output_dims[2] = {
+      a_shape ? &a_shape->dim(transA ? 1 : 0) : nullptr, b_shape ? &b_shape->dim(transB ? 0 : 1) : nullptr};
+  for (int i = 0; i < c_shape.dim_size(); ++i) {
+    const auto& c_dim = c_shape.dim(i);
+    const auto* y_dim = output_dims[2 - c_shape.dim_size() + i];
+    if (y_dim && y_dim->has_dim_value() && c_dim.has_dim_value() && c_dim.dim_value() != 1 &&
+        c_dim.dim_value() != y_dim->dim_value()) {
+      fail_shape_inference(
+          "Gemm input C must be unidirectionally broadcastable to the output shape (M, N), but dimension ",
+          i,
+          " of C has size ",
+          c_dim.dim_value(),
+          " instead of 1 or ",
+          y_dim->dim_value(),
+          ".");
+    }
+  }
+}
+
 ONNX_OPERATOR_SET_SCHEMA(
     Gemm,
     13,
@@ -1264,6 +1316,7 @@ ONNX_OPERATOR_SET_SCHEMA(
           }
           // Output shape is (M, N)
           updateOutputShape(ctx, 0, {M, N});
+          GemmCheckInputShapes_opset7_to_13(ctx);
         }));
 
 ONNX_OPERATOR_SET_SCHEMA(
@@ -1321,6 +1374,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             updateOutputShape(ctx, 0, {first_input_shape.dim(transA ? 1 : 0), second_input_shape.dim(transB ? 0 : 1)});
           }
+          GemmCheckInputShapes_opset7_to_13(ctx);
         }));
 
 static void matmulShapeInference_opset_9(ONNX_NAMESPACE::InferenceContext& ctx, size_t input1Idx, size_t input2Idx) {
@@ -2686,6 +2740,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             updateOutputShape(ctx, 0, {first_input_shape.dim(transA ? 1 : 0), second_input_shape.dim(transB ? 0 : 1)});
           }
+          GemmCheckInputShapes_opset7_to_13(ctx);
         }));
 
 ONNX_OPERATOR_SET_SCHEMA(
@@ -2739,6 +2794,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
             updateOutputShape(ctx, 0, {first_input_shape.dim(transA ? 1 : 0), second_input_shape.dim(transB ? 0 : 1)});
           }
+          GemmCheckInputShapes_opset7_to_13(ctx);
         }));
 
 ONNX_OPERATOR_SET_SCHEMA(
