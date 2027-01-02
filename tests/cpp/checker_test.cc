@@ -54,6 +54,119 @@ TEST(CHECKER, OptionalMapOfTensors) {
 #endif
 }
 
+TEST(CHECKER, CheckMapMissingAndUndefinedFields) {
+  checker::CheckerContext ctx;
+  MapProto valid_map;
+  valid_map.set_name("m");
+  valid_map.set_key_type(TensorProto::INT64);
+  valid_map.add_keys(1);
+  auto* values = valid_map.mutable_values();
+  values->set_elem_type(SequenceProto::TENSOR);
+  auto* tensor = values->add_tensor_values();
+  tensor->set_data_type(TensorProto::FLOAT);
+  tensor->add_float_data(1.0F);
+  checker::check_map(valid_map, ctx);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  auto expect_validation_error = [&](const MapProto& map, const char* expected_substr) {
+    try {
+      checker::check_map(map, ctx);
+      FAIL() << "Expected ValidationError containing: " << expected_substr;
+    } catch (const checker::ValidationError& e) {
+      EXPECT_NE(std::string(e.what()).find(expected_substr), std::string::npos) << e.what();
+    }
+  };
+
+  MapProto missing_key_type = valid_map;
+  missing_key_type.clear_key_type();
+  expect_validation_error(missing_key_type, "Field 'key_type' of 'map' is required but missing.");
+
+  MapProto undefined_key_type = valid_map;
+  undefined_key_type.set_key_type(TensorProto::UNDEFINED);
+  expect_validation_error(undefined_key_type, "UNDEFINED is not allowed");
+
+  MapProto missing_values = valid_map;
+  missing_values.clear_values();
+  expect_validation_error(missing_values, "Field 'values' of 'map' is required but missing.");
+
+  MapProto mismatched_len = valid_map;
+  mismatched_len.add_keys(2);
+  expect_validation_error(mismatched_len, "Length of map keys and map values are not the same");
+#endif
+}
+
+TEST(CHECKER, CheckMapValueElementTypes) {
+  checker::CheckerContext ctx;
+
+#ifndef ONNX_NO_EXCEPTIONS
+  auto expect_length_mismatch = [&](const MapProto& map) {
+    try {
+      checker::check_map(map, ctx);
+      FAIL() << "Expected ValidationError for key/value length mismatch";
+    } catch (const checker::ValidationError& e) {
+      EXPECT_NE(std::string(e.what()).find("Length of map keys and map values are not the same"), std::string::npos)
+          << e.what();
+    }
+  };
+#endif
+
+  // SPARSE_TENSOR values
+  MapProto sparse_map;
+  sparse_map.set_name("sparse_map");
+  sparse_map.set_key_type(TensorProto::STRING);
+  sparse_map.add_string_keys("s0");
+  auto* sparse_seq = sparse_map.mutable_values();
+  sparse_seq->set_elem_type(SequenceProto::SPARSE_TENSOR);
+  auto* sparse_tensor = sparse_seq->add_sparse_tensor_values();
+  sparse_tensor->add_dims(2);
+  auto* sparse_vals = sparse_tensor->mutable_values();
+  sparse_vals->set_data_type(TensorProto::FLOAT);
+  sparse_vals->add_dims(1);
+  sparse_vals->add_float_data(3.0F);
+  auto* sparse_idx = sparse_tensor->mutable_indices();
+  sparse_idx->set_data_type(TensorProto::INT64);
+  sparse_idx->add_dims(1);
+  sparse_idx->add_int64_data(0);
+  checker::check_map(sparse_map, ctx);
+#ifndef ONNX_NO_EXCEPTIONS
+  MapProto sparse_mismatch = sparse_map;
+  sparse_mismatch.clear_string_keys();
+  expect_length_mismatch(sparse_mismatch);
+#endif
+
+  // SEQUENCE values
+  MapProto seq_map;
+  seq_map.set_name("seq_map");
+  seq_map.set_key_type(TensorProto::INT64);
+  seq_map.add_keys(1);
+  auto* seq_values = seq_map.mutable_values();
+  seq_values->set_elem_type(SequenceProto::SEQUENCE);
+  seq_values->add_sequence_values()->set_elem_type(SequenceProto::TENSOR);
+  checker::check_map(seq_map, ctx);
+#ifndef ONNX_NO_EXCEPTIONS
+  MapProto seq_mismatch = seq_map;
+  seq_mismatch.add_keys(2);
+  expect_length_mismatch(seq_mismatch);
+#endif
+
+  // MAP values
+  MapProto nested_map;
+  nested_map.set_name("nested_map");
+  nested_map.set_key_type(TensorProto::STRING);
+  nested_map.add_string_keys("inner");
+  auto* map_values = nested_map.mutable_values();
+  map_values->set_elem_type(SequenceProto::MAP);
+  auto* inner = map_values->add_map_values();
+  inner->set_key_type(TensorProto::INT64);
+  inner->mutable_values()->set_elem_type(SequenceProto::TENSOR);
+  checker::check_map(nested_map, ctx);
+#ifndef ONNX_NO_EXCEPTIONS
+  MapProto nested_mismatch = nested_map;
+  nested_mismatch.clear_string_keys();
+  expect_length_mismatch(nested_mismatch);
+#endif
+}
+
 TEST(CHECKER, ValidDataLocationTest) {
 #ifndef ONNX_NO_EXCEPTIONS
   EXPECT_THROW(
