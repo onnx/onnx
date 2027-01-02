@@ -7,12 +7,51 @@ import argparse
 import json
 import os
 import shutil
+from typing import TYPE_CHECKING, Any
 
 import onnx.backend.test.case.model as model_test
-from onnx import TensorProto, numpy_helper
+from onnx import MapProto, SequenceProto, TensorProto, numpy_helper
+
+if TYPE_CHECKING:
+    from onnx import TypeProto, ValueInfoProto
 
 TOP_DIR = os.path.realpath(os.path.dirname(__file__))
 DATA_DIR = os.path.join(TOP_DIR, "data")
+
+
+def _set_empty_sequence_types(sequence: SequenceProto, element_type: TypeProto) -> None:
+    # from_list defaults empty lists to TENSOR, including inside nested sequences.
+    if sequence.elem_type == SequenceProto.TENSOR and not sequence.tensor_values:
+        if element_type.HasField("sequence_type"):
+            sequence.elem_type = SequenceProto.SEQUENCE
+        elif element_type.HasField("map_type"):
+            sequence.elem_type = SequenceProto.MAP
+    elif element_type.HasField("sequence_type"):
+        for child in sequence.sequence_values:
+            _set_empty_sequence_types(child, element_type.sequence_type.elem_type)
+
+
+def _serialize_value(value: Any, info: ValueInfoProto) -> bytes:
+    value_type = info.type
+    if value_type.HasField("map_type"):
+        if isinstance(value, dict) and not value:
+            map_type = value_type.map_type
+            proto = MapProto(name=info.name, key_type=map_type.key_type)
+            proto.values.elem_type = SequenceProto.TENSOR
+            _set_empty_sequence_types(proto.values, map_type.value_type)
+            return proto.SerializeToString()
+        return numpy_helper.from_dict(value, info.name).SerializeToString()
+    if value_type.HasField("sequence_type"):
+        sequence = numpy_helper.from_list(value, info.name)
+        _set_empty_sequence_types(sequence, value_type.sequence_type.elem_type)
+        return sequence.SerializeToString()
+    if value_type.HasField("optional_type"):
+        return numpy_helper.from_optional(value, info.name).SerializeToString()
+
+    assert value_type.HasField("tensor_type")
+    if isinstance(value, TensorProto):
+        return value.SerializeToString()
+    return numpy_helper.from_array(value, info.name).SerializeToString()
 
 
 def generate_data(args: argparse.Namespace) -> None:
@@ -48,68 +87,10 @@ def generate_data(args: argparse.Namespace) -> None:
                 prepare_dir(data_set_dir)
                 for j, input in enumerate(inputs):
                     with open(os.path.join(data_set_dir, f"input_{j}.pb"), "wb") as f:
-                        if case.model.graph.input[j].type.HasField("map_type"):
-                            f.write(
-                                numpy_helper.from_dict(
-                                    input, case.model.graph.input[j].name
-                                ).SerializeToString()
-                            )
-                        elif case.model.graph.input[j].type.HasField("sequence_type"):
-                            f.write(
-                                numpy_helper.from_list(
-                                    input, case.model.graph.input[j].name
-                                ).SerializeToString()
-                            )
-                        elif case.model.graph.input[j].type.HasField("optional_type"):
-                            f.write(
-                                numpy_helper.from_optional(
-                                    input, case.model.graph.input[j].name
-                                ).SerializeToString()
-                            )
-                        else:
-                            assert case.model.graph.input[j].type.HasField(
-                                "tensor_type"
-                            )
-                            if isinstance(input, TensorProto):
-                                f.write(input.SerializeToString())
-                            else:
-                                f.write(
-                                    numpy_helper.from_array(
-                                        input, case.model.graph.input[j].name
-                                    ).SerializeToString()
-                                )
+                        f.write(_serialize_value(input, case.model.graph.input[j]))
                 for j, output in enumerate(outputs):
                     with open(os.path.join(data_set_dir, f"output_{j}.pb"), "wb") as f:
-                        if case.model.graph.output[j].type.HasField("map_type"):
-                            f.write(
-                                numpy_helper.from_dict(
-                                    output, case.model.graph.output[j].name
-                                ).SerializeToString()
-                            )
-                        elif case.model.graph.output[j].type.HasField("sequence_type"):
-                            f.write(
-                                numpy_helper.from_list(
-                                    output, case.model.graph.output[j].name
-                                ).SerializeToString()
-                            )
-                        elif case.model.graph.output[j].type.HasField("optional_type"):
-                            f.write(
-                                numpy_helper.from_optional(
-                                    output, case.model.graph.output[j].name
-                                ).SerializeToString()
-                            )
-                        else:
-                            assert case.model.graph.output[j].type.HasField(
-                                "tensor_type"
-                            )
-                            if isinstance(output, TensorProto):
-                                f.write(output.SerializeToString())
-                            else:
-                                f.write(
-                                    numpy_helper.from_array(
-                                        output, case.model.graph.output[j].name
-                                    ).SerializeToString()
-                                )
+                        f.write(_serialize_value(output, case.model.graph.output[j]))
 
 
 def parse_args() -> argparse.Namespace:
