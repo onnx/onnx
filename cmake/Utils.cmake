@@ -40,6 +40,12 @@ function(add_onnx_hardening_flags target)
     return()
   endif()
 
+  # Stop the program when a repeated field is indexed out of range, instead of
+  # reading or writing other memory. Protobuf 34 and later always do this,
+  # Protobuf 31 to 33 have the same checks behind this macro.
+  target_compile_definitions(${target} PRIVATE
+    PROTOBUF_INTERNAL_BOUNDS_CHECK_MODE_ABORT)
+
   if(MSVC)
     # MSVC hardening compile flags
     target_compile_options(${target} PRIVATE
