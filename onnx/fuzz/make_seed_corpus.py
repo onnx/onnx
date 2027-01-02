@@ -76,6 +76,34 @@ def _make_model_unchecked(
     return model.SerializeToString()
 
 
+def _make_if_model_missing_inputs(op_type: str, attrs: dict) -> bytes:
+    """Opset 11 If model whose branches hold a node without inputs."""
+
+    def branch(name: str):
+        return helper.make_graph(
+            [helper.make_node(op_type, [], ["Y"], **attrs)],
+            name,
+            [],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, None)],
+        )
+
+    node = helper.make_node(
+        "If", ["C"], ["Z"], then_branch=branch("then"), else_branch=branch("else")
+    )
+    graph = helper.make_graph(
+        [node],
+        f"if-{op_type.lower()}-missing-input",
+        [helper.make_tensor_value_info("C", TensorProto.BOOL, [])],
+        [helper.make_tensor_value_info("Z", TensorProto.FLOAT, None)],
+    )
+    model = helper.make_model(
+        graph,
+        producer_name="oss-fuzz",
+        opset_imports=[helper.make_opsetid("", 11)],
+    )
+    return model.SerializeToString()
+
+
 # Text-format seeds for fuzz_parser, extracted from tests/python/parser_test.py.
 # Includes malformed numeric literals, which must produce parser.ParseError.
 _PARSER_SEEDS: dict[str, str] = {
@@ -580,6 +608,21 @@ def main() -> int:
             "Add", 13, ["X", "W"], ["Y"], ["X"], ["Y"]
         ),
     }
+    # Shape inference does not reject these nodes inside a subgraph, so they
+    # reach the opset 11 -> 10 adapters without the inputs those expect.
+    for op_type, attrs in {
+        "Clip": {},
+        "Compress": {"axis": -1},
+        "Gemm": {},
+        "Hardmax": {"axis": -1},
+        "Pad": {},
+        "Split": {"axis": -1},
+        "Squeeze": {"axes": [-1]},
+        "TopK": {},
+    }.items():
+        version_converter_seeds[f"if_11_{op_type.lower()}_missing_input.onnx"] = (
+            _make_if_model_missing_inputs(op_type, attrs)
+        )
 
     # Seed models for fuzz_checker: valid serialized ModelProtos covering a
     # range of op types and opset versions so the checker reaches real

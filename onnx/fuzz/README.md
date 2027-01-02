@@ -179,7 +179,10 @@ loading fails, the final byte controls the structured fallback:
 The structured builder samples a short chain of default-domain operator schemas
 across all historical opset versions, with typed inputs, constant initializers,
 optional/omitted inputs, and schema-derived attributes, to reach upgrade and
-downgrade adapters in `onnx/version_converter/adapters/`.
+downgrade adapters in `onnx/version_converter/adapters/`. Graph attributes can
+hold a node of any of these schemas, with zero up to more than the minimum number
+of inputs: shape inference rejects a node with too few inputs in the main graph,
+but not in a subgraph.
 
 ### `fuzz_external_data.py` filesystem boundary
 

@@ -44,7 +44,8 @@ env:
   UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:abort_on_error=1
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The event name keeps pushes to main from cancelling the nightly run.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -158,67 +159,80 @@ jobs:
             echo "seconds=60" >> "$GITHUB_OUTPUT"
           fi
 
+      # Each harness runs even if an earlier one failed, so that one finding does
+      # not hide others.
       - name: Run fuzz_checker.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_checker.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/checker/ corpus/checker
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_model_loader.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_model_loader.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/model_loader/ corpus/model_loader
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_parser.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_parser.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/parser/ corpus/parser
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_shape_inference.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_shape_inference.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/shape_inference/ corpus/shape_inference
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_version_converter.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_version_converter.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/version_converter/ corpus/version_converter
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_compose.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_compose.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/compose/ corpus/compose
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_external_data.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_external_data.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/external_data/ corpus/external_data
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_inliner.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_inliner.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/inliner/ corpus/inliner
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_reference_ops.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_reference_ops.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/reference_ops/ corpus/reference_ops
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_reference_ops_extra.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_reference_ops_extra.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/reference_ops_extra/ corpus/reference_ops_extra
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
           LD_PRELOAD: ${{ steps.sanitizer.outputs.preload }}
 
       - name: Run fuzz_helpers.py
+        if: ${{ !cancelled() && steps.duration.outcome == 'success' }}
         run: python onnx/fuzz/fuzz_helpers.py -max_total_time="$FUZZ_SECONDS" -timeout=20 -artifact_prefix=crashes/helpers/ corpus/helpers
         env:
           FUZZ_SECONDS: ${{ steps.duration.outputs.seconds }}
