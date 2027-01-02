@@ -6,12 +6,22 @@ from __future__ import annotations
 import math
 from fractions import Fraction
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.ops._op import OpRunReduceNumpy
 
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+
 
 def _mean(data, axes, keepdims):
+    if data.dtype in _LOW_PRECISION_FLOATS:
+        # Accumulate float16 and bfloat16 in float32: the running sum stalls at
+        # 256 in bfloat16 and, along non-contiguous axes, at 2048 in float16, so
+        # the mean of 4096 ones came out as 0.0625 or 0.5.
+        return np.asarray(_mean(data.astype(np.float32), axes, keepdims)).astype(
+            data.dtype
+        )
     # Preserve NumPy's precision and fast path for ordinary finite results.
     with np.errstate(over="ignore", invalid="ignore"):
         direct = np.mean(data, axis=axes, keepdims=keepdims, dtype=data.dtype)
