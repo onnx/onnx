@@ -38,7 +38,7 @@ def convert_version(model: ModelProto, target_version: int) -> ModelProto:
         )
     model_str = model.SerializeToString()
     converted_model_str = C.convert_version(model_str, target_version)
-    return onnx.load_from_string(converted_model_str)
+    return onnx._deserialize_model_without_external_data_check(converted_model_str)
 
 
 ConvertError = C.ConvertError

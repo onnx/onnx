@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 from typing import TYPE_CHECKING
 
@@ -29,6 +31,67 @@ if TYPE_CHECKING:
 
 
 class TestChecker:
+    @pytest.mark.skipif(os.name == "nt", reason="FIFO paths are POSIX-only")
+    def test_check_model_rejects_fifo_external_data(self, tmp_path: Path) -> None:
+        os.mkfifo(tmp_path / "weight.bin")
+        tensor = TensorProto(name="w", data_type=TensorProto.FLOAT, dims=[1])
+        tensor.data_location = TensorProto.EXTERNAL
+        tensor.external_data.add(key="location", value="weight.bin")
+        model = helper.make_model(helper.make_graph([], "g", [], [], [tensor]))
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(model.SerializeToString())
+        code = (
+            "import sys\n"
+            "import onnx\n"
+            "import pytest\n"
+            "with pytest.raises(onnx.checker.ValidationError, match='not a regular file'):\n"
+            "    onnx.checker.check_model(sys.argv[1])\n"
+        )
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", code, str(model_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+    @pytest.mark.skipif(os.name == "nt", reason="FIFO paths are POSIX-only")
+    def test_check_model_fifo_path_with_external_data(self, tmp_path: Path) -> None:
+        fifo = tmp_path / "model.onnx"
+        os.mkfifo(fifo)
+        (tmp_path / "weight.bin").write_bytes(b"\x00" * 4)
+        tensor = TensorProto(name="w", data_type=TensorProto.FLOAT, dims=[1])
+        tensor.data_location = TensorProto.EXTERNAL
+        tensor.external_data.add(key="location", value="weight.bin")
+        model = helper.make_model(helper.make_graph([], "g", [], [], [tensor]))
+        source = tmp_path / "source.onnx"
+        source.write_bytes(model.SerializeToString())
+        writer_code = (
+            "import sys; open(sys.argv[1], 'wb').write(open(sys.argv[2], 'rb').read())"
+        )
+        writer = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-c", writer_code, str(fifo), str(source)]
+        )
+        try:
+            result = subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    "-c",
+                    "import onnx, sys; onnx.checker.check_model(sys.argv[1])",
+                    str(fifo),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            if writer.poll() is None:
+                writer.kill()
+            writer.wait(timeout=5)
+        assert result.returncode == 0, result.stderr
+
     @property
     def _sample_float_tensor(self) -> TensorProto:
         np_array = np.random.randn(2, 3).astype(np.float32)

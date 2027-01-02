@@ -227,6 +227,31 @@ TEST(CHECKER, OpenExternalDataTest) {
   } // fd closed by ScopedFd
   EXPECT_TRUE(fs::exists(dir / "new.bin"));
 
+  // Nested paths must work through both the kernel opener and the POSIX fallback.
+  fs::create_directories(dir / "nested" / "child");
+  {
+    std::ofstream ofs(dir / "nested" / "child" / "existing.bin", std::ios::binary);
+    ofs << "nested";
+  }
+  raw = ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "nested/child/existing.bin", "t", true);
+  {
+    ScopedFd fd(static_cast<int>(raw));
+    ASSERT_GE(fd.get(), 0);
+    char buf[6];
+#ifdef _WIN32
+    EXPECT_EQ(_read(fd.get(), buf, 6), 6);
+#else
+    EXPECT_EQ(read(fd.get(), buf, 6), 6);
+#endif
+    EXPECT_EQ(std::string(buf, 6), "nested");
+  }
+  raw = ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "nested/child/created.bin", "t", false);
+  {
+    ScopedFd fd(static_cast<int>(raw));
+    ASSERT_GE(fd.get(), 0);
+  }
+  EXPECT_TRUE(fs::exists(dir / "nested" / "child" / "created.bin"));
+
   // Reject invalid locations
   EXPECT_THROW(
       ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "missing.bin", "t", true),
@@ -258,7 +283,25 @@ TEST(CHECKER, OpenExternalDataTest) {
   EXPECT_THROW(
       ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "link.data", "t", true),
       ONNX_NAMESPACE::checker::ValidationError);
+  fs::create_directory_symlink(outside, dir / "outside_dir");
+  EXPECT_THROW(
+      ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "outside_dir/secret.data", "t", true),
+      ONNX_NAMESPACE::checker::ValidationError);
+  EXPECT_THROW(
+      ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "outside_dir/created.data", "t", false),
+      ONNX_NAMESPACE::checker::ValidationError);
+  EXPECT_FALSE(fs::exists(outside / "created.data"));
   fs::remove_all(outside);
+  // A link that stays inside the directory is rejected as well.
+  fs::create_directory_symlink(dir / "nested", dir / "inside_dir");
+  for (const bool read_only : {true, false}) {
+    EXPECT_THROW(
+        ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "inside_dir/child/existing.bin", "t", read_only),
+        ONNX_NAMESPACE::checker::ValidationError);
+  }
+  EXPECT_THROW(
+      ONNX_NAMESPACE::checker::resolve_external_data_location(dir_utf8, "inside_dir/child/existing.bin", "t"),
+      ONNX_NAMESPACE::checker::ValidationError);
 #endif
 
   fs::remove_all(dir);

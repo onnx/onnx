@@ -61,6 +61,41 @@ class TestBasicFunctions:
         assert len(model.opset_import) == 2
         self.check_graph(model.graph)
 
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            'float[1] w = ["location": "weights.bin"] {1.0}',
+            'float[1] w = {1.0} ["location": "weights.bin"]',
+        ],
+    )
+    def test_external_initializer_cannot_also_have_values(self, literal: str) -> None:
+        model_text = (
+            '<ir_version: 8, opset_import: ["": 18]> '
+            "g (float[1] x) => (float[1] y) "
+            f"<{literal}> {{ y = Add(x, w) }}"
+        )
+        with pytest.raises(onnx.parser.ParseError):
+            onnx.parser.parse_model(model_text)
+
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            'float[1] w = ["location": "weights.bin"]',
+            'float[1] w = ["location": "weights.bin", "raw_data": "AAAA"]',
+        ],
+    )
+    def test_parsed_external_initializer_has_no_inline_raw_data(
+        self, literal: str
+    ) -> None:
+        model_text = (
+            '<ir_version: 8, opset_import: ["": 18]> '
+            "g (float[1] x) => (float[1] y) "
+            f"<{literal}> {{ y = Add(x, w) }}"
+        )
+        tensor = onnx.parser.parse_model(model_text).graph.initializer[0]
+        assert tensor.data_location == TensorProto.EXTERNAL
+        assert not tensor.HasField("raw_data")
+
     def test_parse_graph_error(self) -> None:
         input = """
            agraph (float[N, 128] X, float[128,10] W, float[10] B) => (float[N] C)

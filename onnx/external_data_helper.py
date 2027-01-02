@@ -26,9 +26,19 @@ if TYPE_CHECKING:
 
 
 def _open_external_data_fd(
-    base_dir: str, location: str, tensor_name: str, read_only: bool
+    base_dir: str,
+    location: str,
+    tensor_name: str,
+    read_only: bool,
+    base_dir_fd: int | None = None,
 ) -> int:
-    """Open external data via C++ and return a CRT file descriptor."""
+    """Open external data via C++ and return a CRT file descriptor.
+
+    If ``base_dir_fd`` is given, open the file for reading relative to that
+    directory descriptor instead of looking up ``base_dir`` again.
+    """
+    if base_dir_fd is not None:
+        return c_checker._open_external_data_at(base_dir_fd, location, tensor_name)
     return c_checker._open_external_data(base_dir, location, tensor_name, read_only)
 
 
@@ -109,6 +119,24 @@ class ExternalDataInfo:
                 )
 
 
+def _open_directory_for_lookup(base_dir: str) -> int | None:
+    """Open a directory only to look up files in it.
+
+    O_PATH and O_SEARCH do not require read permission on the directory. Returns
+    None if the platform has neither and the directory is not readable. Callers
+    then look up the paths instead.
+    """
+    flags = (
+        getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        return os.open(base_dir, flags)
+    except PermissionError:
+        return None
+
+
 def _validate_external_data_file_bounds(
     data_file: IO[bytes],
     info: ExternalDataInfo,
@@ -144,7 +172,9 @@ def _validate_external_data_file_bounds(
     return data_file.read()
 
 
-def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
+def _read_external_data_bytes(
+    tensor: TensorProto, base_dir: str, base_dir_fd: int | None = None
+) -> bytes:
     """Reads and returns the raw bytes stored in the external file for tensor.
 
     Unlike load_external_data_for_tensor, this does not mutate tensor: the
@@ -154,17 +184,20 @@ def _read_external_data_bytes(tensor: TensorProto, base_dir: str) -> bytes:
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
+        base_dir_fd: descriptor of the directory pinned when the model was opened.
 
     Returns:
         The raw bytes read from the external data file.
     """
     info = ExternalDataInfo(tensor)
-    fd = _open_external_data_fd(base_dir, info.location, tensor.name, True)
+    fd = _open_external_data_fd(base_dir, info.location, tensor.name, True, base_dir_fd)
     with os.fdopen(fd, "rb") as data_file:
         return _validate_external_data_file_bounds(data_file, info, tensor.name)
 
 
-def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
+def load_external_data_for_tensor(
+    tensor: TensorProto, base_dir: str, *, _base_dir_fd: int | None = None
+) -> None:
     """Loads data from an external file for tensor and converts it to an in-memory tensor.
     Ideally TensorProto should not hold any raw data but if it does it will be ignored.
 
@@ -177,7 +210,7 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    data = _read_external_data_bytes(tensor, base_dir)
+    data = _read_external_data_bytes(tensor, base_dir, _base_dir_fd)
     dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
     if dtype is not None and tensor.data_type != TensorProto.STRING:
         required = helper._raw_data_size(tensor, dtype.np_dtype)
@@ -191,7 +224,9 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
     del tensor.external_data[:]
 
 
-def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
+def load_external_data_for_model(
+    model: ModelProto, base_dir: str, *, _base_dir_fd: int | None = None
+) -> None:
     """Loads external tensors into model
 
     Arguments:
@@ -200,7 +235,7 @@ def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
     """
     for tensor in _get_all_tensors(model, include_sparse_values=True):
         if uses_external_data(tensor):
-            load_external_data_for_tensor(tensor, base_dir)
+            load_external_data_for_tensor(tensor, base_dir, _base_dir_fd=_base_dir_fd)
 
 
 def set_external_data(
@@ -471,11 +506,31 @@ def _get_attribute_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto
         yield from _get_attribute_tensors_from_graph(function)
 
 
+# Names that Windows opens as a device, depending on its version also with an
+# extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {
+        f"{port}{number}"
+        for port in ("COM", "LPT")
+        for number in "123456789\u00b9\u00b2\u00b3"
+    }
+)
+
+
 def _is_valid_filename(filename: str) -> bool:
-    """Utility to check whether the provided filename is valid."""
-    exp = re.compile('^[^<>:;,?"*|/]+$')
-    match = exp.match(filename)
-    return bool(match)
+    """Utility to check whether the provided filename is valid.
+
+    The result is the same on every platform, so that a saved model can also be
+    loaded on Windows.
+    """
+    if not re.match('^[^<>:;,?"*|/]+$', filename):
+        return False
+    # Windows removes a dot or space at the end of a name.
+    if filename.endswith((".", " ")):
+        return False
+    stem = filename.split(".", maxsplit=1)[0].rstrip(" ")
+    return stem.upper() not in _WINDOWS_DEVICE_NAMES
 
 
 def uses_external_data(tensor: TensorProto) -> bool:

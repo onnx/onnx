@@ -58,7 +58,9 @@ def infer_shapes(
         inferred_model_str = C.infer_shapes(
             model_str, check_type, strict_mode, data_prop
         )
-        return onnx.load_from_string(inferred_model_str)
+        if isinstance(model, bytes):
+            return onnx.load_from_string(inferred_model_str)
+        return onnx._deserialize_model_without_external_data_check(inferred_model_str)
     if isinstance(model, (str, os.PathLike)):
         raise TypeError(
             "infer_shapes only accepts ModelProto or bytes,"

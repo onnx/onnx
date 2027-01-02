@@ -276,6 +276,21 @@ jobs:
           export LD_LIBRARY_PATH="./.setuptools-cmake-build/:$LD_LIBRARY_PATH"
           ./.setuptools-cmake-build/onnx_gtests
 
+      - name: Test POSIX external-data fallback
+        if: >-
+          ${{ matrix.os == 'ubuntu-24.04' &&
+              matrix.python_version == '3.11' &&
+              matrix.debug_build == 0 &&
+              matrix.protobuf_type == 'Internal' &&
+              matrix.unity_build == 0 &&
+              matrix.onnx_ml == 1 }}
+        run: |
+          cc -shared -fPIC -o "$RUNNER_TEMP/force-openat2-fallback.so" workflow_scripts/force_openat2_fallback.c -ldl
+          export LD_PRELOAD="$RUNNER_TEMP/force-openat2-fallback.so"
+          export LD_LIBRARY_PATH="./.setuptools-cmake-build/:$LD_LIBRARY_PATH"
+          ./.setuptools-cmake-build/onnx_gtests --gtest_filter='CHECKER.*'
+          python -m pytest -q tests/python/external_data_test.py
+
       - name: Install gcovr
         if: >-
           ${{ matrix.os == 'ubuntu-24.04' &&

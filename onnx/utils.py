@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tarfile
 import tempfile
 from collections import deque
@@ -243,10 +244,62 @@ def extract_model(
     if len(output_names) != len(set(output_names)):
         raise ValueError("Duplicate names found in the output tensor names.")
 
+    # Keep ".." components: removing them changes the directory if the component
+    # before them is a symbolic link.
+    base_dir = os.path.dirname(os.fsdecode(input_path)) or os.curdir
+    dir_fd = None
+    if os.name != "nt":
+        dir_fd = onnx.external_data_helper._open_directory_for_lookup(base_dir)
+    try:
+        _extract_model_from_pinned_input(
+            input_path,
+            output_path,
+            input_names,
+            output_names,
+            check_model,
+            infer_shapes,
+            base_dir,
+            dir_fd,
+        )
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _get_input_size(input_path, input_name, dir_fd) -> int:
+    if dir_fd is None:
+        return os.path.getsize(input_path)
+    return os.stat(input_name, dir_fd=dir_fd).st_size
+
+
+def _extract_model_from_pinned_input(
+    input_path,
+    output_path,
+    input_names,
+    output_names,
+    check_model,
+    infer_shapes,
+    base_dir,
+    dir_fd,
+) -> None:
     if check_model:
         onnx.checker.check_model(input_path)
+        # The checker looks up the path itself. Make sure that it has checked
+        # the directory that the model is extracted from.
+        if dir_fd is not None and not os.path.samestat(
+            os.stat(base_dir), os.fstat(dir_fd)
+        ):
+            raise ValueError(
+                f"The directory of {input_path} was replaced during extraction."
+            )
 
-    if infer_shapes and os.path.getsize(input_path) > onnx.checker.MAXIMUM_PROTOBUF:
+    input_name = os.path.basename(input_path)
+
+    if (
+        infer_shapes
+        and _get_input_size(input_path, input_name, dir_fd)
+        > onnx.checker.MAXIMUM_PROTOBUF
+    ):
         # Write the inferred model to a temporary file, not to output_path, so
         # output_path is only written once extraction has succeeded. The file
         # goes next to the output, which must be writable anyway. Its external
@@ -258,18 +311,51 @@ def extract_model(
         )
         os.close(fd)
         try:
-            onnx.shape_inference.infer_shapes_path(input_path, inferred_path)
+            pinned_path = input_path if dir_fd is None else None
+            if dir_fd is not None:
+                # The model and its external data must come from the same directory.
+                for fd_root in ("/proc/self/fd", "/dev/fd"):
+                    candidate = f"{fd_root}/{dir_fd}/{input_name}"
+                    if os.path.exists(candidate):
+                        pinned_path = candidate
+                        break
+            if pinned_path is None:
+                # macOS cannot resolve a child through /dev/fd/<directory fd>.
+                # Copy the already pinned input before passing a path to C++.
+                with tempfile.NamedTemporaryFile(
+                    suffix=".onnx",
+                    prefix=".extract_model_input_",
+                    dir=os.path.dirname(os.path.abspath(output_path)),
+                ) as copied_model:
+                    with open(
+                        input_name,
+                        "rb",
+                        opener=lambda name, flags: os.open(name, flags, dir_fd=dir_fd),
+                    ) as input_file:
+                        shutil.copyfileobj(input_file, copied_model, length=1024 * 1024)
+                    copied_model.flush()
+                    onnx.shape_inference.infer_shapes_path(
+                        copied_model.name, inferred_path
+                    )
+            else:
+                onnx.shape_inference.infer_shapes_path(pinned_path, inferred_path)
             model = onnx.load(inferred_path, load_external_data=False)
         finally:
             os.remove(inferred_path)
-        onnx.load_external_data_for_model(model, os.path.dirname(input_path))
-    elif infer_shapes:
-        model = onnx.load(input_path, load_external_data=False)
-        model = onnx.shape_inference.infer_shapes(model)
-        base_dir = os.path.dirname(input_path)
-        onnx.load_external_data_for_model(model, base_dir)
+        onnx.load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
     else:
-        model = onnx.load(input_path)
+        if dir_fd is not None:
+            with open(
+                input_name,
+                "rb",
+                opener=lambda name, flags: os.open(name, flags, dir_fd=dir_fd),
+            ) as input_file:
+                model = onnx.load(input_file, load_external_data=False)
+        else:
+            model = onnx.load(input_path, load_external_data=False)
+        if infer_shapes:
+            model = onnx.shape_inference.infer_shapes(model)
+        onnx.load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
 
     e = Extractor(model)
     extracted = e.extract_model(input_names, output_names)

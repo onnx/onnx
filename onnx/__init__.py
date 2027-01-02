@@ -83,7 +83,10 @@ from typing import IO, Literal
 from onnx import serialization
 from onnx.onnx_cpp2py_export import ONNX_ML
 from onnx.external_data_helper import (
+    _get_all_tensors,
+    _open_directory_for_lookup,
     load_external_data_for_model,
+    uses_external_data,
     write_external_data_tensors,
     convert_model_to_external_data,
 )
@@ -162,8 +165,12 @@ _SupportedFormat = Literal["protobuf", "textproto", "onnxtxt", "json"] | str  # 
 _DEFAULT_FORMAT = "protobuf"
 
 
+def _is_readable(f: IO[bytes] | str | os.PathLike) -> bool:
+    return callable(getattr(f, "read", None))
+
+
 def _load_bytes(f: IO[bytes] | str | os.PathLike) -> bytes:
-    if hasattr(f, "read") and callable(typing.cast("IO[bytes]", f).read):
+    if _is_readable(f):
         content = typing.cast("IO[bytes]", f).read()
     else:
         f = typing.cast("str | os.PathLike", f)
@@ -188,6 +195,19 @@ def _get_file_path(f: IO[bytes] | str | os.PathLike | None) -> str | None:
         assert f is not None
         return os.path.abspath(f.name)
     return None
+
+
+def _split_model_path(f: IO[bytes] | str | os.PathLike) -> tuple[str, str]:
+    """Split the path of a model into the directory of its external data and the file name.
+
+    Keep ".." components on POSIX: removing them changes the directory if the
+    component before them is a symbolic link. Windows itself removes them first.
+    """
+    path = os.fsdecode(f if isinstance(f, (str, os.PathLike)) else f.name)
+    if os.name == "nt":
+        path = os.path.abspath(path)
+    base_dir, filename = os.path.split(path)
+    return base_dir or os.curdir, filename
 
 
 def _get_serializer(
@@ -230,7 +250,65 @@ def load_model(
     Returns:
         Loaded in-memory ModelProto.
     """
-    model = _get_serializer(format, f).deserialize_proto(_load_bytes(f), ModelProto())
+    serializer = _get_serializer(format, f)
+    model_filepath = _get_file_path(f) if load_external_data else None
+    if model_filepath and os.name != "nt" and _is_readable(f):
+        # A caller already holds this file. Only external tensors require its
+        # directory to remain associated with the opened file.
+        model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
+        _reject_serialized_external_data(model)
+        if not _has_external_data(model):
+            return model
+        base_dir, filename = _split_model_path(f)
+        try:
+            file_stat = os.fstat(typing.cast("IO[bytes]", f).fileno())
+        except (AttributeError, OSError):
+            file_stat = None
+        if file_stat is None or getattr(f, "name", None) == "<stdin>":
+            # The name does not identify a file: a named BytesIO, or standard input.
+            load_external_data_for_model(model, base_dir)
+            return model
+        dir_fd = _open_directory_for_lookup(base_dir)
+        try:
+            path_stat = (
+                os.stat(os.path.join(base_dir, filename))
+                if dir_fd is None
+                else os.stat(filename, dir_fd=dir_fd)
+            )
+            if not os.path.samestat(file_stat, path_stat):
+                raise ValueError("Model file does not belong to its named directory")
+            load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
+            return model
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
+    if model_filepath and os.name != "nt":
+        # Pin the directory before opening the model. A path lookup after the
+        # model read can resolve to a different directory if it is renamed.
+        base_dir, filename = _split_model_path(f)
+        dir_fd = _open_directory_for_lookup(base_dir)
+        if dir_fd is None:
+            model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
+            _reject_serialized_external_data(model)
+            load_external_data_for_model(model, base_dir)
+            return model
+        try:
+            with open(
+                filename,
+                "rb",
+                opener=lambda name, flags: os.open(name, flags, dir_fd=dir_fd),
+            ) as readable:
+                # Do not keep the serialized model while loading external data.
+                model = serializer.deserialize_proto(readable.read(), ModelProto())
+            _reject_serialized_external_data(model)
+            if _has_external_data(model):
+                load_external_data_for_model(model, base_dir, _base_dir_fd=dir_fd)
+            return model
+        finally:
+            os.close(dir_fd)
+
+    model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
+    _reject_serialized_external_data(model)
 
     if load_external_data:
         model_filepath = _get_file_path(f)
@@ -276,7 +354,34 @@ def load_model_from_string(
     Returns:
         Loaded in-memory ModelProto.
     """
+    model = _deserialize_model_without_external_data_check(s, format)
+    _reject_serialized_external_data(model)
+    return model
+
+
+def _deserialize_model_without_external_data_check(
+    s: bytes | str,
+    format: _SupportedFormat = _DEFAULT_FORMAT,  # noqa: A002
+) -> ModelProto:
+    """Deserialize bytes produced by an ONNX operation on an in-memory model."""
     return _get_serializer(format).deserialize_proto(s, ModelProto())
+
+
+def _has_external_data(model: ModelProto) -> bool:
+    return any(
+        uses_external_data(tensor)
+        for tensor in _get_all_tensors(model, include_sparse_values=True)
+    )
+
+
+def _reject_serialized_external_data(model: ModelProto) -> None:
+    if any(
+        uses_external_data(tensor) and tensor.HasField("raw_data")
+        for tensor in _get_all_tensors(model, include_sparse_values=True)
+    ):
+        raise checker.ValidationError(
+            "Serialized model contains a tensor with external location and inline raw_data."
+        )
 
 
 def load_tensor_from_string(
@@ -320,6 +425,7 @@ def save_model(
             ``f`` is not a path, 'protobuf' is used. The encoding is assumed to
             be "utf-8" when the format is a text format.
         save_as_external_data: If true, save tensors to external file(s).
+            This does not authorize locations embedded in serialized model bytes.
         all_tensors_to_one_file: Effective only if save_as_external_data is True.
             If true, save all tensors to one external file specified by location.
             If false, save each tensor to a file named with the tensor name.
@@ -336,6 +442,7 @@ def save_model(
     """
     if isinstance(proto, bytes):
         proto = _get_serializer(_DEFAULT_FORMAT).deserialize_proto(proto, ModelProto())
+        _reject_serialized_external_data(proto)
 
     if save_as_external_data:
         convert_model_to_external_data(
@@ -344,7 +451,8 @@ def save_model(
 
     model_filepath = _get_file_path(f)
     if model_filepath is not None:
-        basepath = os.path.dirname(model_filepath)
+        # Use the directory that load_model reads the external data from.
+        basepath, _ = _split_model_path(f)
         proto = write_external_data_tensors(proto, basepath)
 
     serialized = _get_serializer(format, model_filepath).serialize_proto(proto)

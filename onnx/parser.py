@@ -21,7 +21,7 @@ def parse_model(model_text: str) -> onnx.ModelProto:
     """
     (success, msg, model_proto_str) = C.parse_model(model_text)
     if success:
-        return onnx.load_from_string(model_proto_str)
+        return onnx._deserialize_model_without_external_data_check(model_proto_str)
     raise ParseError(msg)
 
 

@@ -269,6 +269,10 @@ int64_t open_external_data(
     const std::string& location,
     const std::string& tensor_name,
     bool read_only);
+#ifndef _WIN32
+// Open relative to a directory already pinned by the model loader.
+int64_t open_external_data_at(int base_dir_fd, const std::string& location, const std::string& tensor_name);
+#endif
 ONNX_API bool check_is_experimental_op(const NodeProto& node);
 
 } // namespace ONNX_NAMESPACE::checker
