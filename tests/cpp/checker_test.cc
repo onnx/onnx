@@ -292,6 +292,16 @@ TEST(CHECKER, OpenExternalDataTest) {
       ONNX_NAMESPACE::checker::ValidationError);
   EXPECT_FALSE(fs::exists(outside / "created.data"));
   fs::remove_all(outside);
+  // A link that stays inside the directory is rejected as well.
+  fs::create_directory_symlink(dir / "nested", dir / "inside_dir");
+  for (const bool read_only : {true, false}) {
+    EXPECT_THROW(
+        ONNX_NAMESPACE::checker::open_external_data(dir_utf8, "inside_dir/child/existing.bin", "t", read_only),
+        ONNX_NAMESPACE::checker::ValidationError);
+  }
+  EXPECT_THROW(
+      ONNX_NAMESPACE::checker::resolve_external_data_location(dir_utf8, "inside_dir/child/existing.bin", "t"),
+      ONNX_NAMESPACE::checker::ValidationError);
 #endif
 
   fs::remove_all(dir);

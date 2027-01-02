@@ -2320,6 +2320,53 @@ class TestSymlinkedModelDirectory(TestLoadExternalDataBase):
         load_external_data_for_model(model, link)
         assert model.graph.initializer[0].raw_data
 
+    @pytest.mark.parametrize(
+        ("links", "directory"),
+        [
+            ({"link": "v1"}, "link"),
+            ({"link": "./sub/../v1/"}, "link"),
+            ({"sub/link": "../v1"}, "sub/link"),
+            ({"first": "sub/second", "sub/second": "../v1"}, "first"),
+            ({"parent": "sub/deep"}, "parent/../../v1"),
+        ],
+        ids=["relative", "dotdot", "parent", "chain", "dotdot_after_link"],
+    )
+    def test_directory_link_resolution(
+        self, links: dict[str, str], directory: str
+    ) -> None:
+        # Names that exist at several levels would hide a wrong base directory.
+        root = pathlib.Path(self.temp_dir).resolve()
+        model_path = self._save_model(str(root / "v1"))
+        (root / "sub" / "deep").mkdir(parents=True)
+        for link, target in links.items():
+            (root / link).symlink_to(target)
+        base_dir = os.path.join(root, directory)
+        assert os.path.samefile(base_dir, root / "v1")
+        model = onnx.load(model_path, load_external_data=False)
+        load_external_data_for_model(model, base_dir)
+        assert model.graph.initializer[0].raw_data
+        onnx.save_model(
+            model,
+            os.path.join(base_dir, "copy.onnx"),
+            save_as_external_data=True,
+            location="copy.bin",
+            size_threshold=0,
+        )
+        assert (root / "v1" / "copy.bin").is_file()
+
+    @pytest.mark.parametrize("length", [1, 2])
+    def test_directory_link_cycle_is_rejected(self, length: int) -> None:
+        root = pathlib.Path(self.temp_dir).resolve()
+        model = onnx.load(self._save_model(str(root / "v1")), load_external_data=False)
+        for i in range(length):
+            (root / f"link{i}").symlink_to(f"link{(i + 1) % length}")
+        with pytest.raises(checker.ValidationError):
+            load_external_data_for_model(model, str(root / "link0"))
+        with pytest.raises(checker.ValidationError):
+            cpp_checker._open_external_data(
+                str(root / "link0"), "new.bin", "tensor", False
+            )
+
     def test_load_rejects_symlink_in_directory_others_can_modify(self) -> None:
         # Another user who can write the directory holding the link could
         # repoint it, so it is not followed.
@@ -2924,8 +2971,158 @@ def test_load_named_stream_without_descriptor(tmp_path: Path) -> None:
     assert _weight(onnx.load(stream)) == 1.0
 
 
+def test_load_from_standard_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_model(tmp_path, 1.0)
+    monkeypatch.chdir(tmp_path)
+    # sys.stdin.buffer has this name, which does not exist as a file.
+    with io.FileIO(path) as raw:
+        raw.name = "<stdin>"
+        assert _weight(onnx.load(io.BufferedReader(raw))) == 1.0
+
+
+class _PathLikeStream(io.FileIO):
+    """A file object that also has a path, like fsspec's LocalFileOpener."""
+
+    def __fspath__(self) -> str:
+        return str(self.name)
+
+
+@pytest.mark.parametrize("load_external_data", [False, True])
+def test_load_reads_stream_that_is_also_path_like(
+    tmp_path: Path, load_external_data: bool
+) -> None:
+    path = _write_model(tmp_path, 1.0)
+    model = _model_with_external_weight("w.bin")
+    model.producer_name = "stream"
+    path.write_bytes(b"header" + model.SerializeToString())
+    with _PathLikeStream(path) as stream:
+        stream.seek(len(b"header"))
+        loaded = onnx.load(stream, load_external_data=load_external_data)
+    assert loaded.producer_name == "stream"
+    if load_external_data:
+        assert _weight(loaded) == 1.0
+
+
+def _link_directory(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        # Unlike a symbolic link, a junction needs no special privilege.
+        importlib.import_module("_winapi").CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
+
+
+def test_linked_subdirectory_is_rejected(tmp_path: Path) -> None:
+    # The link stays inside the model directory, but is not followed either.
+    path = _write_model(tmp_path, 1.0, "weights/w.bin")
+    (tmp_path / "weights-v1").mkdir()
+    (tmp_path / "w.bin").rename(tmp_path / "weights-v1" / "w.bin")
+    _link_directory(tmp_path / "weights", tmp_path / "weights-v1")
+    message = "passes through a symbolic link"
+    with pytest.raises(checker.ValidationError, match=message):
+        checker.check_model(path)
+    with pytest.raises(checker.ValidationError, match=message):
+        onnx.load(path)
+    model = onnx.load(path, load_external_data=False)
+    with pytest.raises(checker.ValidationError, match=message):
+        load_external_data_for_model(model, str(tmp_path))
+    model.graph.initializer[0].raw_data = np.array([2.0], np.float32).tobytes()
+    with pytest.raises(checker.ValidationError, match=message):
+        onnx.save(model, tmp_path / "other.onnx")
+    data = (tmp_path / "weights-v1" / "w.bin").read_bytes()
+    assert data == np.array([1.0], np.float32).tobytes()
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("layer.weight", True),
+        ("auxiliary.weight", True),
+        ("com10", True),
+        ("layer.weight.", False),
+        ("layer.weight ", False),
+        ("NUL", False),
+        ("nul .bin", False),
+        ("aux.weight", False),
+        ("COM1", False),
+    ],
+)
+def test_save_one_file_per_tensor_uses_portable_names(
+    tmp_path: Path, name: str, kept: bool
+) -> None:
+    tensor = from_array(np.array([1.0], np.float32), name)
+    model = helper.make_model(helper.make_graph([], "g", [], [], [tensor]))
+    path = tmp_path / "model.onnx"
+    onnx.save(
+        model,
+        path,
+        save_as_external_data=True,
+        all_tensors_to_one_file=False,
+        size_threshold=0,
+    )
+    saved = onnx.load(path, load_external_data=False).graph.initializer[0]
+    location = ExternalDataInfo(saved).location
+    assert (location == name) == kept
+    assert (tmp_path / location).is_file()
+    assert _weight(onnx.load(path)) == 1.0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows device names")
+@pytest.mark.parametrize("location", ["NUL", "nul", "sub/NUL"])
+def test_windows_device_name_is_rejected(tmp_path: Path, location: str) -> None:
+    (tmp_path / "sub").mkdir()
+    path = _write_model(tmp_path, 1.0, location)
+    with pytest.raises(checker.ValidationError, match="names a Windows device"):
+        checker.check_model(path)
+    with pytest.raises(checker.ValidationError, match="names a Windows device"):
+        onnx.load(path)
+    model = _model_with_external_weight(location)
+    model.graph.initializer[0].raw_data = np.array([1.0], np.float32).tobytes()
+    with pytest.raises(checker.ValidationError, match="names a Windows device"):
+        onnx.save(model, tmp_path / "other.onnx")
+    assert sorted(os.listdir(tmp_path)) == ["model.onnx", "sub", "w.bin"]
+    assert not os.listdir(tmp_path / "sub")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX path and permission semantics")
 class TestPosixModelPath:
+    @pytest.mark.parametrize("use_file", [False, True])
+    def test_save_with_parent_component_after_symlink(
+        self, tmp_path: Path, use_file: bool
+    ) -> None:
+        # Saving must use the directory that loading reads from.
+        _write_model(tmp_path, 2.0)
+        (tmp_path / "real" / "child").mkdir(parents=True)
+        (tmp_path / "alias").symlink_to(tmp_path / "real" / "child")
+        path = os.path.join(tmp_path, "alias", "..", "model.onnx")
+        model = _model_with_external_weight("w.bin")
+        model.graph.initializer[0].raw_data = np.array([1.0], np.float32).tobytes()
+        if use_file:
+            with open(path, "wb") as file:
+                onnx.save(model, file)
+        else:
+            onnx.save(model, path)
+        assert (tmp_path / "real" / "w.bin").is_file()
+        assert _weight(onnx.load(path)) == 1.0
+        assert _weight(onnx.load(tmp_path / "model.onnx")) == 2.0
+
+    def test_replaced_path_like_stream_is_rejected(self, tmp_path: Path) -> None:
+        path = _write_model(tmp_path, 1.0)
+        with _PathLikeStream(path) as stream:
+            path.rename(tmp_path / "old.onnx")
+            _write_model(tmp_path, 2.0)
+            with pytest.raises(ValueError, match="does not belong"):
+                onnx.load(stream)
+
+    def test_load_of_directory_closes_descriptors(self, tmp_path: Path) -> None:
+        attempts = 20
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(attempts):
+            with pytest.raises(IsADirectoryError):
+                onnx.load(tmp_path)
+        assert len(os.listdir("/dev/fd")) < before + attempts
+
     def test_parent_component_after_symlink(self, tmp_path: Path) -> None:
         # "alias/.." is the parent of the link target, not of the link.
         _write_model(tmp_path, 2.0)

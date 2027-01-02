@@ -506,11 +506,31 @@ def _get_attribute_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto
         yield from _get_attribute_tensors_from_graph(function)
 
 
+# Names that Windows opens as a device, depending on its version also with an
+# extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {
+        f"{port}{number}"
+        for port in ("COM", "LPT")
+        for number in "123456789\u00b9\u00b2\u00b3"
+    }
+)
+
+
 def _is_valid_filename(filename: str) -> bool:
-    """Utility to check whether the provided filename is valid."""
-    exp = re.compile('^[^<>:;,?"*|/]+$')
-    match = exp.match(filename)
-    return bool(match)
+    """Utility to check whether the provided filename is valid.
+
+    The result is the same on every platform, so that a saved model can also be
+    loaded on Windows.
+    """
+    if not re.match('^[^<>:;,?"*|/]+$', filename):
+        return False
+    # Windows removes a dot or space at the end of a name.
+    if filename.endswith((".", " ")):
+        return False
+    stem = filename.split(".", maxsplit=1)[0].rstrip(" ")
+    return stem.upper() not in _WINDOWS_DEVICE_NAMES
 
 
 def uses_external_data(tensor: TensorProto) -> bool:

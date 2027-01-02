@@ -165,8 +165,12 @@ _SupportedFormat = Literal["protobuf", "textproto", "onnxtxt", "json"] | str  # 
 _DEFAULT_FORMAT = "protobuf"
 
 
+def _is_readable(f: IO[bytes] | str | os.PathLike) -> bool:
+    return callable(getattr(f, "read", None))
+
+
 def _load_bytes(f: IO[bytes] | str | os.PathLike) -> bytes:
-    if hasattr(f, "read") and callable(typing.cast("IO[bytes]", f).read):
+    if _is_readable(f):
         content = typing.cast("IO[bytes]", f).read()
     else:
         f = typing.cast("str | os.PathLike", f)
@@ -191,6 +195,19 @@ def _get_file_path(f: IO[bytes] | str | os.PathLike | None) -> str | None:
         assert f is not None
         return os.path.abspath(f.name)
     return None
+
+
+def _split_model_path(f: IO[bytes] | str | os.PathLike) -> tuple[str, str]:
+    """Split the path of a model into the directory of its external data and the file name.
+
+    Keep ".." components on POSIX: removing them changes the directory if the
+    component before them is a symbolic link. Windows itself removes them first.
+    """
+    path = os.fsdecode(f if isinstance(f, (str, os.PathLike)) else f.name)
+    if os.name == "nt":
+        path = os.path.abspath(path)
+    base_dir, filename = os.path.split(path)
+    return base_dir or os.curdir, filename
 
 
 def _get_serializer(
@@ -235,21 +252,20 @@ def load_model(
     """
     serializer = _get_serializer(format, f)
     model_filepath = _get_file_path(f) if load_external_data else None
-    if model_filepath and os.name != "nt" and not isinstance(f, (str, os.PathLike)):
+    if model_filepath and os.name != "nt" and _is_readable(f):
         # A caller already holds this file. Only external tensors require its
         # directory to remain associated with the opened file.
         model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
         _reject_serialized_external_data(model)
         if not _has_external_data(model):
             return model
-        # Keep ".." components: removing them changes the directory if the
-        # component before them is a symbolic link.
-        base_dir, filename = os.path.split(os.fsdecode(f.name))
-        base_dir = base_dir or os.curdir
+        base_dir, filename = _split_model_path(f)
         try:
-            file_stat = os.fstat(f.fileno())
+            file_stat = os.fstat(typing.cast("IO[bytes]", f).fileno())
         except (AttributeError, OSError):
-            # A named stream that is not backed by a file, such as BytesIO.
+            file_stat = None
+        if file_stat is None or getattr(f, "name", None) == "<stdin>":
+            # The name does not identify a file: a named BytesIO, or standard input.
             load_external_data_for_model(model, base_dir)
             return model
         dir_fd = _open_directory_for_lookup(base_dir)
@@ -266,13 +282,10 @@ def load_model(
         finally:
             if dir_fd is not None:
                 os.close(dir_fd)
-    if model_filepath and os.name != "nt" and isinstance(f, (str, os.PathLike)):
+    if model_filepath and os.name != "nt":
         # Pin the directory before opening the model. A path lookup after the
         # model read can resolve to a different directory if it is renamed.
-        # Keep ".." components: removing them changes the directory if the
-        # component before them is a symbolic link.
-        base_dir, filename = os.path.split(os.fsdecode(f))
-        base_dir = base_dir or os.curdir
+        base_dir, filename = _split_model_path(f)
         dir_fd = _open_directory_for_lookup(base_dir)
         if dir_fd is None:
             model = serializer.deserialize_proto(_load_bytes(f), ModelProto())
@@ -280,8 +293,11 @@ def load_model(
             load_external_data_for_model(model, base_dir)
             return model
         try:
-            model_fd = os.open(filename, os.O_RDONLY, dir_fd=dir_fd)
-            with os.fdopen(model_fd, "rb") as readable:
+            with open(
+                filename,
+                "rb",
+                opener=lambda name, flags: os.open(name, flags, dir_fd=dir_fd),
+            ) as readable:
                 # Do not keep the serialized model while loading external data.
                 model = serializer.deserialize_proto(readable.read(), ModelProto())
             _reject_serialized_external_data(model)
@@ -435,7 +451,8 @@ def save_model(
 
     model_filepath = _get_file_path(f)
     if model_filepath is not None:
-        basepath = os.path.dirname(model_filepath)
+        # Use the directory that load_model reads the external data from.
+        basepath, _ = _split_model_path(f)
         proto = write_external_data_tensors(proto, basepath)
 
     serialized = _get_serializer(format, model_filepath).serialize_proto(proto)

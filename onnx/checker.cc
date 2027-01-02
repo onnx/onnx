@@ -361,6 +361,26 @@ static void check_windows_component_names(
     }
   }
 }
+
+// Win32 calls open a device instead of a file for names such as "NUL", while
+// NtCreateFile would create a file that those calls cannot open again. Which
+// names are affected depends on the Windows version, so ask Windows.
+static void check_not_windows_device(
+    const std::filesystem::path& data_path,
+    const std::string& location,
+    const std::string& tensor_name) {
+  std::error_code ec;
+  const auto full_path = std::filesystem::absolute(data_path, ec).native();
+  // A device is "\\.\NUL". A longer "\\.\C:\..." path can name a file.
+  if (ec || (full_path.starts_with(L"\\\\.\\") && full_path.find_first_of(L"\\/", 4) == std::wstring::npos)) {
+    fail_check_with_code(
+        error_code::kExternalDataLocationInvalid,
+        "Tensor ",
+        tensor_name,
+        " external data path names a Windows device: ",
+        location);
+  }
+}
 #endif
 
 // Checks what can be known about an external data location without the file
@@ -432,6 +452,7 @@ static std::filesystem::path check_external_data_location_syntax(
   // name is never opened, so file name rules do not apply.
   if (!base_dir.empty() || relative_path.native().front() != L'#') {
     check_windows_component_names(relative_path, location, tensor_name);
+    check_not_windows_device(utf8_to_path(base_dir) / relative_path, location, tensor_name);
   }
 #endif
   return relative_path;
@@ -2425,7 +2446,8 @@ void check_model(
   ONNX_NAMESPACE::ScopedFd dir_guard(
       check_external_data_files ? open(absolute_model_path.parent_path().c_str(), dir_flags) : -1);
   const bool model_dir_pinned = dir_guard.get() >= 0;
-  if (check_external_data_files && dir_guard.get() < 0 && errno != EACCES) {
+  // Both codes mean that access was denied, like PermissionError in Python.
+  if (check_external_data_files && dir_guard.get() < 0 && errno != EACCES && errno != EPERM) {
     fail_check("Unable to open model directory for ", model_path);
   }
   if (dir_guard.get() < 0) {
@@ -2547,6 +2569,34 @@ static std::filesystem::path verify_path_containment(
   return canonical_data;
 }
 
+// The openers do not follow links below the model directory. Reject them here
+// as well, so that checking, loading and saving agree on every platform and
+// name the reason. This works on path strings, so it does not replace the
+// checks of the openers.
+static void check_no_linked_subdirectory(
+    const std::string& base_dir,
+    const std::filesystem::path& relative_path,
+    const std::string& tensor_name) {
+  auto directory = utf8_to_path(base_dir);
+  for (const auto& component : relative_path.parent_path()) {
+    directory /= component;
+    std::error_code ec;
+    const auto type = std::filesystem::symlink_status(directory, ec).type();
+    bool is_link = type == std::filesystem::file_type::symlink;
+#ifdef _MSC_VER
+    is_link = is_link || type == std::filesystem::file_type::junction;
+#endif
+    if (is_link) {
+      fail_check_with_code(
+          error_code::kExternalDataLocationInvalid,
+          "Tensor ",
+          tensor_name,
+          " external data path passes through a symbolic link: ",
+          path_to_utf8(directory));
+    }
+  }
+}
+
 std::filesystem::path resolve_external_data_location(
     const std::string& base_dir,
     const std::string& location,
@@ -2555,8 +2605,10 @@ std::filesystem::path resolve_external_data_location(
   auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
   auto data_path = base_dir_path / relative_path;
   auto data_path_str = path_to_utf8(data_path);
-  // Do not allow symlinks or directories.
-  if (data_path.empty() || std::filesystem::is_symlink(data_path)) {
+  // Do not allow symlinks or directories. An error, such as a cycle of links in
+  // the path, is reported by the containment check below.
+  std::error_code symlink_ec;
+  if (data_path.empty() || std::filesystem::is_symlink(data_path, symlink_ec)) {
     fail_check_with_code(
         error_code::kExternalDataLocationInvalid,
         "Data of TensorProto ( tensor name: ",
@@ -2568,6 +2620,7 @@ std::filesystem::path resolve_external_data_location(
   // Verify canonical containment (catches parent-dir symlinks).
   if (data_path_str[0] != '#') {
     verify_path_containment(data_path, base_dir, tensor_name);
+    check_no_linked_subdirectory(base_dir, relative_path, tensor_name);
     // One status call tells a missing file apart from a directory or other file type.
     std::error_code ec;
     const auto data_status = std::filesystem::status(data_path, ec);
@@ -2672,6 +2725,7 @@ int64_t open_external_data(
   }
 
   auto relative_path = check_external_data_location_syntax(base_dir, location, tensor_name);
+  check_no_linked_subdirectory(base_dir, relative_path, tensor_name);
   // This function opens the name even if it starts with '#'.
   check_windows_component_names(relative_path, location, tensor_name);
   const auto normalized_base_dir = base_dir.empty() ? std::string(".") : base_dir;
@@ -2958,7 +3012,11 @@ static int open_external_data_from_dirfd(
       }
       if (errno == ELOOP || errno == ENOTDIR) {
         fail_check_with_code(
-            error_code::kExternalDataLocationInvalid, "Invalid external data directory for tensor ", tensor_name);
+            error_code::kExternalDataLocationInvalid,
+            "External data path of tensor ",
+            tensor_name,
+            " passes through a symbolic link or a file: ",
+            path_to_utf8(relative_path));
       }
       fail_check("Cannot open external data directory for tensor ", tensor_name);
     }
@@ -3017,6 +3075,8 @@ int64_t open_external_data(
     const auto data_path = validate_write_location(base_dir, location, tensor_name);
     // Pre-open parent-dir check (final-component-only flags don't protect parents).
     verify_path_containment(data_path.parent_path(), base_dir, tensor_name);
+    check_no_linked_subdirectory(
+        base_dir, check_external_data_location_syntax(base_dir, location, tensor_name), tensor_name);
   }
 
   // Pin the model directory once and open the file relative to it, so that
