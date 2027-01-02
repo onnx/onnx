@@ -246,6 +246,8 @@ struct InferenceContextImpl : public InferenceContext {
   }
 
   bool hasInput(size_t index) const override {
+    // Keep public header C++17-compatible (std::cmp_greater_equal requires C++20).
+    // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
     if (node_ == nullptr || index >= static_cast<size_t>(node_->input_size())) {
       return false;
     }
@@ -297,6 +299,8 @@ struct InferenceContextImpl : public InferenceContext {
   }
 
   bool hasOutput(size_t index) override {
+    // Keep public header C++17-compatible (std::cmp_greater_equal requires C++20).
+    // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
     if (node_ == nullptr || index >= static_cast<size_t>(node_->output_size())) {
       return false;
     }
