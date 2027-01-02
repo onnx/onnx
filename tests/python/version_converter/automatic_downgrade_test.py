@@ -458,6 +458,34 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             input_types=[onnx.TensorProto.FLOAT, onnx.TensorProto.INT64],
         )
 
+    def test_resize_13_to_12_scales(self) -> None:
+        self._test_model_conversion(
+            to_opset=12,
+            strict_check=True,
+            model="""
+                <ir_version: 7, opset_import: [ "" : 13]>
+                resize_scales (float[1, 1, 2, 2] x, float[8] roi, float[4] scales)
+                    => (float[1, 1, 4, 4] y)
+                {
+                    y = Resize <mode = "nearest"> (x, roi, scales)
+                }
+            """,
+        )
+
+    def test_resize_13_to_12_sizes(self) -> None:
+        self._test_model_conversion(
+            to_opset=12,
+            strict_check=True,
+            model="""
+                <ir_version: 7, opset_import: [ "" : 13]>
+                resize_sizes (float[1, 1, 2, 2] x, float[8] roi, int64[4] sizes)
+                    => (float[1, 1, 4, 4] y)
+                {
+                    y = Resize <mode = "nearest"> (x, roi, "", sizes)
+                }
+            """,
+        )
+
     def test_dft20_no_axis(self) -> None:
         self._test_model_conversion(
             to_opset=19,
