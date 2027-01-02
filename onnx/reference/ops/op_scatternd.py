@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops._scatter import scatter_mean
+from onnx.reference.ops._scatter import scatter_accumulator, scatter_mean
 
 
 def _scatter_nd_impl(data, indices, updates, reduction=None):
@@ -17,7 +17,7 @@ def _scatter_nd_impl(data, indices, updates, reduction=None):
                 yield tuple(indices[i]), updates[i]
 
         return scatter_mean(data, update_pairs)
-    output = np.copy(data)
+    output = scatter_accumulator(data, reduction)
     for i in np.ndindex(indices.shape[:-1]):
         if reduction == "add":
             output[tuple(indices[i])] += updates[i]
@@ -33,7 +33,7 @@ def _scatter_nd_impl(data, indices, updates, reduction=None):
             )
         else:
             output[tuple(indices[i])] = updates[i]
-    return output
+    return output.astype(data.dtype, copy=False)
 
 
 class ScatterND(OpRun):
