@@ -56,13 +56,43 @@ def check_overlapping_names(
                     edges.append(o)  # noqa: PERF401
         return edges
 
+    def _input_and_initializer_names(graph: GraphProto) -> set[str]:
+        names = {entry.name for entry in graph.input}
+        names.update(entry.name for entry in graph.initializer)
+        names.update(entry.values.name for entry in graph.sparse_initializer)
+        return names
+
+    def _names_defined_in_subgraphs(graph: GraphProto) -> set[str]:
+        names: set[str] = set()
+        for node in graph.node:
+            for attr in node.attribute:
+                subgraphs = [attr.g] if attr.HasField("g") else []
+                for subgraph in (*subgraphs, *attr.graphs):
+                    names |= _input_and_initializer_names(subgraph)
+                    for inner_node in subgraph.node:
+                        names.update(inner_node.output)
+                    names |= _names_defined_in_subgraphs(subgraph)
+        names.discard("")
+        return names
+
     result = []
 
     if not io_map:
         io_map = []
     io_map_inputs = {elem[1] for elem in io_map}
 
-    overlap = _overlapping(_edge_names(g1), _edge_names(g2, exclude=io_map_inputs))
+    g1_edges = _edge_names(g1)
+    overlap = _overlapping(g1_edges, _edge_names(g2, exclude=io_map_inputs))
+    # A name defined in a subgraph (If, Loop or Scan body) must differ from the
+    # outer names visible there. The nodes of g2 follow those of g1, so subgraphs
+    # of g2 see every main-scope name of g1, while subgraphs of g1 only see the
+    # inputs and initializers of g2. Inputs of g2 in io_map are not kept.
+    visible_in_g2 = _input_and_initializer_names(g1).union(g1_edges)
+    visible_in_g1 = _input_and_initializer_names(g2) - io_map_inputs
+    subgraph_overlap = (visible_in_g2 & _names_defined_in_subgraphs(g2)) | (
+        visible_in_g1 & _names_defined_in_subgraphs(g1)
+    )
+    overlap += sorted(subgraph_overlap.difference(overlap))
     if overlap:
         result.append(("edge", overlap))
 
