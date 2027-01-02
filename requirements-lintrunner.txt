@@ -2,11 +2,11 @@
 lintrunner>=0.10.7
 lintrunner-adapters>=0.14.1
 # RUFF
-ruff==0.17.6
+ruff==0.17.8
 # MYPY
 mypy==2.4.1
 types-protobuf==6.32.1.20260221
 # CLANG-FORMAT
-clang-format==23.1.5
+clang-format==23.1.8
 # EDITORCONFIG-CHECKER
 editorconfig-checker==3.11.1
