@@ -296,7 +296,7 @@ class _CommonGridSample(OpRun):
 
         mode = mode or self.mode
         padding_mode = padding_mode or self.padding_mode
-        align_corners = align_corners or self.align_corners
+        align_corners = self.align_corners if align_corners is None else align_corners
 
         if mode not in self.mode_mapping:
             raise ValueError(
