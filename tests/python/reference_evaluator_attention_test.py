@@ -6,6 +6,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from onnx import helper
+from onnx.reference import ReferenceEvaluator
 from onnx.reference.ops._op_list import load_op
 from onnx.reference.ops.op_attention import _compute_attention
 
@@ -158,3 +160,49 @@ def test_attention_causal_broadcast_mask(mask_shape, mask_type, cache) -> None:
         np.array(expected, dtype=np.float32)[:, None, :, None], q.shape
     )
     np.testing.assert_allclose(output, expected)
+
+
+@pytest.mark.parametrize("mask_type", [np.bool_, np.float32])
+def test_attention_causal_external_cache_per_head_mask(mask_type) -> None:
+    # Adapted with permission from @shpetimhaxhiu's ReferenceEvaluator case:
+    # https://github.com/onnx/onnx/pull/9161#issuecomment-8167828327
+    # Distinct batch, query-head and key/value-head axes; each head has its
+    # own mask, and the causal frontier varies with the valid cache length.
+    q = np.zeros((2, 4, 2, 1), dtype=np.float32)
+    k = np.zeros((2, 2, 4, 1), dtype=np.float32)
+    v = np.broadcast_to(
+        np.arange(4, dtype=np.float32)[None, None, :, None], k.shape
+    ).copy()
+    mask = np.eye(4, dtype=np.bool_)[:, None, :]
+    if mask_type == np.float32:
+        mask = np.where(mask, np.float32(0), np.float32(-np.inf))
+
+    node = helper.make_node(
+        "Attention",
+        ["q", "k", "v", "mask", "", "", "lens"],
+        ["y", "", "", "p"],
+        is_causal=1,
+        qk_matmul_output_mode=3,
+    )
+    y, p = ReferenceEvaluator(node, opsets={"": 25}).run(
+        ["y", "p"],
+        {"q": q, "k": k, "v": v, "mask": mask, "lens": np.array([3, 4], np.int64)},
+    )
+
+    np.testing.assert_array_equal(y[:, 2, :, 0], [[0, 2], [2, 2]])
+    np.testing.assert_array_equal(p[:, 2, :, 2], [[0, 1], [1, 1]])
+
+    # Check all other heads too, including fully masked probability rows.
+    expected_y = np.array(
+        [[[0, 0], [1, 1], [0, 2], [0, 0]], [[0, 0], [1, 1], [2, 2], [0, 3]]],
+        dtype=np.float32,
+    )[..., None]
+    expected_p = np.zeros((2, 4, 2, 4), dtype=np.float32)
+    expected_p[:, 0, :, 0] = 1
+    expected_p[:, 1, :, 1] = 1
+    expected_p[0, 2, 1, 2] = 1
+    expected_p[1, 2, :, 2] = 1
+    expected_p[1, 3, 1, 3] = 1
+    np.testing.assert_array_equal(y, expected_y)
+    np.testing.assert_array_equal(p, expected_p)
+    assert y.dtype == p.dtype == np.float32
