@@ -21993,6 +21993,8 @@ This version of the operator has been available since version 18 of the default 
   the resulting tensor has the reduced dimension pruned. Input tensors of rank zero are
   valid. Reduction over an empty set of values yields 0.
 
+  For integer inputs, the fractional part of the norm is discarded. For example, the L2 norm of `[1, 2]` is `2`.
+
 
   The above behavior is similar to numpy, with the exception that numpy defaults `keepdims`
   to `False` instead of `True`.
@@ -22180,6 +22182,8 @@ This version of the operator has been available since version 18 of the default 
   tensor has the same rank as the input if `keepdims` equals 1. If `keepdims` equals 0, then
   the resulting tensor has the reduced dimension pruned. Input tensors of rank zero are
   valid. Reduction over an empty set of values yields undefined.
+
+  For integer inputs, the fractional part of the mean is discarded (truncation toward zero, as in Div). For example, the mean of `[-1, -2]` is `-1`.
 
 
   The above behavior is similar to numpy, with the exception that numpy defaults `keepdims`

@@ -34,7 +34,10 @@ ONNX_OPERATOR_SET_SCHEMA(
     18,
     OpSchema().FillUsing(ReduceFunctionOp("sum square", EMPTY_ZERO, reduce_sum_square_func_body)));
 
-ONNX_OPERATOR_SET_SCHEMA(ReduceMean, 18, OpSchema().FillUsing(ReduceOpDynamicAxes("mean", EMPTY_UNDEFINED)));
+ONNX_OPERATOR_SET_SCHEMA(
+    ReduceMean,
+    18,
+    OpSchema().FillUsing(ReduceOpDynamicAxes("mean", EMPTY_UNDEFINED, INTEGER_MEAN)));
 
 ONNX_OPERATOR_SET_SCHEMA(ReduceProd, 18, OpSchema().FillUsing(ReduceOpDynamicAxes("product", EMPTY_ONE)));
 
@@ -107,7 +110,7 @@ static constexpr const char* reduce_l2_func_body = R"ONNX(
 ONNX_OPERATOR_SET_SCHEMA(
     ReduceL2,
     18,
-    OpSchema().FillUsing(ReduceFunctionOp("L2 norm", EMPTY_ZERO, reduce_l2_func_body)));
+    OpSchema().FillUsing(ReduceFunctionOp("L2 norm", EMPTY_ZERO, reduce_l2_func_body, INTEGER_L2_NORM)));
 
 static std::function<void(OpSchema&)> ArgReduceDocGenerator(const char* name) {
   return [=](OpSchema& schema) {

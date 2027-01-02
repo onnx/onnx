@@ -21,6 +21,13 @@ constexpr const char* EMPTY_MAX =
     "plus infinity (if supported by the datatype) or the maximum value of the data type otherwise";
 constexpr const char* EMPTY_MINUS_INF = "minus infinity (if supported by the datatype) or undefined otherwise";
 
+// Documents the result for integer inputs of the reductions whose exact result may not be an integer.
+constexpr const char* INTEGER_MEAN =
+    "For integer inputs, the fractional part of the mean is discarded (truncation toward zero, as in Div). "
+    "For example, the mean of `[-1, -2]` is `-1`.";
+constexpr const char* INTEGER_L2_NORM =
+    "For integer inputs, the fractional part of the norm is discarded. For example, the L2 norm of `[1, 2]` is `2`.";
+
 // Function bodies shared between the current schemas in defs.cc and the older ones in old.cc.
 static constexpr const char* reduce_log_sum_func_body = R"ONNX(
   {
@@ -47,15 +54,17 @@ std::function<void(OpSchema&)> ReduceOpGenerator(
     const char* func_body = nullptr,
     const ContextDependentFunctionBodyBuilder& function_builder = nullptr,
     bool supports_boolean_datatype = false,
-    bool float_types_only = false);
+    bool float_types_only = false,
+    const char* integer_doc = "");
 
-inline std::function<void(OpSchema&)> ReduceOpDynamicAxes(const char* name, const char* empty_value) {
-  return ReduceOpGenerator(name, empty_value, false, true, nullptr, nullptr, false);
+inline std::function<void(OpSchema&)>
+ReduceOpDynamicAxes(const char* name, const char* empty_value, const char* integer_doc = "") {
+  return ReduceOpGenerator(name, empty_value, false, true, nullptr, nullptr, false, false, integer_doc);
 }
 
 inline std::function<void(OpSchema&)>
-ReduceFunctionOp(const char* name, const char* empty_value, const char* func_body) {
-  return ReduceOpGenerator(name, empty_value, false, true, func_body);
+ReduceFunctionOp(const char* name, const char* empty_value, const char* func_body, const char* integer_doc = "") {
+  return ReduceOpGenerator(name, empty_value, false, true, func_body, nullptr, false, false, integer_doc);
 }
 
 // Same as ReduceFunctionOp, but restricts T to float types. Log and Exp are only defined for

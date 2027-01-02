@@ -31,7 +31,8 @@ std::function<void(OpSchema&)> ReduceOpGenerator(
     const char* func_body,
     const ContextDependentFunctionBodyBuilder& function_builder,
     bool supports_boolean_datatype /* = false */,
-    bool float_types_only /* = false */) {
+    bool float_types_only /* = false */,
+    const char* integer_doc /* = "" */) {
   return [=](OpSchema& schema) {
     std::string doc = R"DOC(
 Computes the {name} of the input tensor's elements along the provided axes. The resulting
@@ -43,6 +44,11 @@ valid. Reduction over an empty set of values yields {empty_value}.
       doc += R"DOC(
 
 If the input data type is Boolean, the comparison should consider `False < True`.)DOC";
+    }
+    if (*integer_doc) {
+      doc += "\n";
+      doc += integer_doc;
+      doc += "\n";
     }
     doc += R"DOC(
 
