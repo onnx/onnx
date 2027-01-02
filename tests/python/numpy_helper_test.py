@@ -80,6 +80,51 @@ class TestNumpyHelper:
                 numpy_helper.to_array(tensor), expected.astype(object), strict=True
             )
 
+    def test_from_dict_string_roundtrip_append_unicode(self) -> None:
+        cat = np.array(["cat"])
+        dog = np.array(["dog"])
+        expected = numpy_helper.from_dict({1: cat, 2: dog})
+
+        labels = numpy_helper.to_dict(numpy_helper.from_dict({1: cat}))
+        labels[2] = dog
+        assert numpy_helper.from_dict(labels) == expected
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            (np.array(["cat"], dtype=object), np.array(["bird"])),
+            (np.array(["cat"]), np.array(["bird"], dtype=object)),
+            (np.array([], dtype=object), np.array(["dog"])),
+        ],
+        ids=["object_then_unicode", "unicode_then_object", "empty_object_then_unicode"],
+    )
+    def test_from_dict_mixed_object_and_unicode_string_values(self, values) -> None:
+        map_proto = numpy_helper.from_dict(dict(enumerate(values)))
+        for tensor, expected in zip(
+            map_proto.values.tensor_values, values, strict=True
+        ):
+            assert tensor.data_type == onnx.TensorProto.STRING
+            np.testing.assert_array_equal(
+                numpy_helper.to_array(tensor), expected.astype(object), strict=True
+            )
+
+    @pytest.mark.parametrize(
+        "mapping",
+        [
+            {1: np.array(["cat"], dtype=object), 2: np.array([1])},
+            {1: np.array([1]), 2: np.array(["cat"], dtype=object)},
+            {1: np.array(["cat"]), 2: np.array([b"dog"])},
+        ],
+        ids=[
+            "object_string_and_int",
+            "int_and_object_string",
+            "unicode_and_bytes_dtype",
+        ],
+    )
+    def test_from_dict_rejects_string_mixed_with_non_string(self, mapping) -> None:
+        with pytest.raises(TypeError):
+            numpy_helper.from_dict(mapping)
+
     def test_from_dict_string_keys(self):
         map_proto = numpy_helper.from_dict(
             {"a": np.array([0.1]), "bb": np.array([0.9])}
