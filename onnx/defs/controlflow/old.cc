@@ -1260,7 +1260,22 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset8(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
+
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
 
   std::vector<const TypeProto*> subgraph_input_types;
 
@@ -1419,7 +1434,22 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset11(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
+
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
 
   std::vector<const TypeProto*> subgraph_input_types;
 
@@ -1947,8 +1977,22 @@ ONNX_OPERATOR_SET_SCHEMA(
 
 static void LoopInferenceFunction_opset13(InferenceContext& ctx) {
   auto num_inputs = ctx.getNumInputs();
-  assert(num_inputs >= 2);
+  if (num_inputs < 2) {
+    fail_shape_inference("Loop requires at least 2 input slots for M and cond, got ", num_inputs, ".");
+  }
   auto num_loop_state_vars = num_inputs - 2; // skip 'M' and 'cond'
+
+  const auto num_outputs_total = ctx.getNumOutputs();
+  if (num_outputs_total < num_loop_state_vars) {
+    fail_shape_inference(
+        "Loop has ",
+        num_loop_state_vars,
+        " loop-carried dependencies but only ",
+        num_outputs_total,
+        " outputs; expected at least ",
+        num_loop_state_vars,
+        ".");
+  }
 
   std::vector<const TypeProto*> subgraph_input_types;
   subgraph_input_types.reserve(num_inputs);
