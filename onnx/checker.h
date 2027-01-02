@@ -244,8 +244,9 @@ ONNX_API void check_model(
     bool check_custom_domain = false);
 // With check_external_data_files = false, external data references are checked
 // without accessing the files: their entries are validated, but not whether the
-// files exist or hold enough data. Separate overloads keep the ones above, and
-// their exported symbols, unchanged.
+// files exist or hold enough data. With full_check, shape inference then treats
+// the values of externally stored tensors as unknown. Separate overloads keep the
+// ones above, and their exported symbols, unchanged.
 ONNX_API void check_model(
     const ModelProto& model,
     bool full_check,

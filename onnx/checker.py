@@ -156,10 +156,12 @@ def check_model(
             data, so for sparse indices stored externally only the type, rank
             and dimensions are checked, and that there are no more of them than
             the dense tensor has elements; with the default True, such indices
-            are rejected. full_check is not affected: shape inference cannot
-            read external data either, so in both modes it fails for an
-            operator that needs the value of a constant input stored
-            externally, such as the repeats of Tile.
+            are rejected. Shape inference, run by full_check, cannot read
+            external data either. With False, it treats a constant input stored
+            externally, such as the repeats of Tile, like an input that is not
+            constant: its type and shape are known, and checks that need its
+            value are skipped. With the default True, it fails for an operator
+            that needs the value.
 
     Raises:
         ValidationError: If the model is invalid. Its ``code`` attribute names the
