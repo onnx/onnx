@@ -560,6 +560,57 @@ TEST(InferenceContextImplTest, GetInputTypeOrFail) {
 #endif
 }
 
+TEST(InferenceContextImplTest, OutputElemTypeIsCheckedAgainstSchema) {
+  NodeProto node;
+  node.set_op_type("Cast");
+  node.add_input("x");
+  node.add_output("y");
+  auto* to = node.add_attribute();
+  to->set_name("to");
+  to->set_type(AttributeProto::INT);
+
+  const auto* schema = OpSchemaRegistry::Schema("Cast");
+  ASSERT_NE(schema, nullptr);
+  ShapeInferenceOptions options;
+  shape_inference::InferenceContextImpl ctx(node, {}, {}, {}, options, nullptr, nullptr, nullptr, schema);
+
+  EXPECT_TRUE(ctx.isOutputElemTypeAllowed(0, TensorProto::UINT8, TypeProto::kTensorType));
+  EXPECT_FALSE(ctx.isOutputElemTypeAllowed(0, TensorProto::UINT8, TypeProto::kSparseTensorType));
+  EXPECT_FALSE(ctx.isOutputElemTypeAllowed(0, TensorProto::COMPLEX128, TypeProto::kTensorType));
+  EXPECT_FALSE(ctx.isOutputElemTypeAllowed(0, TensorProto::UNDEFINED, TypeProto::kTensorType));
+
+  to->set_i(TensorProto::UINT8);
+  propagateElemTypeFromAttributeToOutput(ctx, "to", 0);
+  EXPECT_EQ(ctx.getOutputType(0)->tensor_type().elem_type(), TensorProto::UINT8);
+
+#ifndef ONNX_NO_EXCEPTIONS
+  to->set_i(TensorProto::COMPLEX128);
+  EXPECT_THROW(propagateElemTypeFromAttributeToOutput(ctx, "to", 0), ONNX_NAMESPACE::InferenceError);
+  // The rejected type must not reach the output.
+  EXPECT_EQ(ctx.getOutputType(0)->tensor_type().elem_type(), TensorProto::UINT8);
+#endif
+
+  // Without a schema there is nothing to check against.
+  shape_inference::InferenceContextImpl ctx_without_schema(node, {}, {}, {}, options);
+  EXPECT_TRUE(ctx_without_schema.isOutputElemTypeAllowed(0, TensorProto::COMPLEX128, TypeProto::kTensorType));
+}
+
+TEST(InferenceContextImplTest, VariadicOutputElemTypeIsCheckedAgainstSchema) {
+  NodeProto node;
+  node.set_op_type("Split");
+  node.add_output("a");
+  node.add_output("b");
+
+  const auto* schema = OpSchemaRegistry::Schema("Split");
+  ASSERT_NE(schema, nullptr);
+  ASSERT_EQ(schema->outputs().size(), 1);
+  ShapeInferenceOptions options;
+  shape_inference::InferenceContextImpl ctx(node, {}, {}, {}, options, nullptr, nullptr, nullptr, schema);
+
+  EXPECT_TRUE(ctx.isOutputElemTypeAllowed(1, TensorProto::FLOAT, TypeProto::kTensorType));
+  EXPECT_FALSE(ctx.isOutputElemTypeAllowed(1, TensorProto::FLOAT, TypeProto::kSparseTensorType));
+}
+
 TEST(GraphInferencerImplTest, OuterScopeMapLifetimeTest) {
   TypeProto outer_type;
   outer_type.mutable_tensor_type()->set_elem_type(TensorProto_DataType_FLOAT);

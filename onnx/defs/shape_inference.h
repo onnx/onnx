@@ -126,6 +126,15 @@ struct InferenceContext {
   virtual std::string getDisplayName() const {
     return "";
   }
+  // Returns whether the operator's schema allows an output to have the given element type,
+  // where value_case is kTensorType or kSparseTensorType. The default implementation is for
+  // contexts that have no schema to check against, and allows every type.
+  virtual bool isOutputElemTypeAllowed(
+      size_t index [[maybe_unused]],
+      int32_t elem_type [[maybe_unused]],
+      TypeProto::ValueCase value_case [[maybe_unused]]) const {
+    return true;
+  }
 
   // Non-virtual convenience methods for shape inference.
 
@@ -596,7 +605,8 @@ inline void updateOutputElemType(
 }
 
 // Infer type of an output from the value of a specified attribute, which is
-// expected to have a valid value representing a TensorProto_DataType.
+// expected to have a valid value representing a TensorProto_DataType that the
+// operator's schema allows for the output.
 inline void propagateElemTypeFromAttributeToOutput(
     InferenceContext& ctx,
     const std::string& attributeName,
@@ -624,6 +634,18 @@ inline void propagateElemTypeFromAttributeToOutput(
     fail_type_inference("Attribute ", attributeName, " does not specify a valid type in ", ctx.getDisplayName(), ".");
   }
   auto elem_type = static_cast<TensorProto_DataType>(attr_value);
+  if (!ctx.isOutputElemTypeAllowed(outputIndex, elem_type, expected_type)) {
+    fail_type_inference(
+        "Output ",
+        outputIndex,
+        " has unsupported type ",
+        TensorProto_DataType_Name(elem_type),
+        " specified by attribute ",
+        attributeName,
+        " in ",
+        ctx.getDisplayName(),
+        ".");
+  }
   updateOutputElemType(ctx, outputIndex, elem_type, expected_type);
 }
 

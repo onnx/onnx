@@ -501,6 +501,10 @@ class ShapeInferenceImplBase {
     }
     auto domain_version = dit->second;
     const auto* const schema = schema_registry->GetSchema(n.op_type(), domain_version, n.domain());
+    // With check_type, CheckInputOutputType() below validates the output types, and its failures
+    // are raised even when error_mode is 0. An InferenceError from the inference function would
+    // preempt that check and be suppressed, so leave the validation to CheckInputOutputType().
+    const auto* const schema_for_output_types = options.check_type ? nullptr : schema;
     InferenceContextImpl ctx(
         n,
         value_types_by_name,
@@ -509,7 +513,8 @@ class ShapeInferenceImplBase {
         options,
         generated_shape_data_by_name,
         &graph_inference_context,
-        &unbound_value_names);
+        &unbound_value_names,
+        schema_for_output_types);
 
     ONNX_TRY {
       if (schema) {
