@@ -3,8 +3,8 @@
   "@id": "https://github.com/onnx/onnx/blob/main/.vex/onnx.openvex.json",
   "author": "ONNX Project Contributors",
   "timestamp": "2026-10-11T00:00:00Z",
-  "last_updated": "2026-12-21T16:16:40Z",
-  "version": 2,
+  "last_updated": "2026-12-30T08:47:19Z",
+  "version": 3,
   "statements": [
     {
       "vulnerability": {
@@ -27,6 +27,27 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "The missing recursion depth accounting is in the google.protobuf.Any handling of google.protobuf.json_format. No ONNX protobuf message type contains a google.protobuf.Any field, so parsing ONNX JSON (onnx.load(..., format=\"json\")) never reaches that code; an \"@type\" key is rejected as an unknown field and nested ONNX messages remain subject to max_recursion_depth."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-137940",
+        "aliases": [
+          "GHSA-rr9w-vmjp-9cg9"
+        ]
+      },
+      "products": [
+        {
+          "@id": "pkg:pypi/onnx",
+          "subcomponents": [
+            {
+              "@id": "pkg:pypi/pillow"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The overflow occurs in Pillow's ImageMath integer division and modulo operations. ONNX's reference ImageDecoder (onnx/reference/ops/op_image_decoder.py) opens encoded images, converts them to RGB or grayscale, and returns NumPy arrays. Neither this path nor ONNX's image test-data generation invokes ImageMath division or modulo. This statement covers Pillow as used by ONNX; applications that use Pillow's ImageMath directly must assess that usage separately."
     }
   ]
 }
