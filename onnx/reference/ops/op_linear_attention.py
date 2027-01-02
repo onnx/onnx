@@ -171,7 +171,7 @@ class LinearAttention(OpRun):
         else:
             scale_val = float(scale)
 
-        # --- Step 7+8: recurrence with GQA expansion at read time ---
+        # --- Step 7+8: recurrence and grouped query read ---
         outputs = np.zeros((b, q_num_heads, t, d_v), dtype=np.float32)
         node = getattr(self, "onnx_node", None)
         has_states = node is not None and len(node.output) > 2 and bool(node.output[2])
@@ -201,16 +201,15 @@ class LinearAttention(OpRun):
             if states is not None:
                 states[:, i] = state
 
-            # Read with GQA: replicate KV-head state across query heads.
             if group_size == 1:
-                state_for_read = state
+                outputs[:, :, i, :] = scale_val * np.einsum("bhd,bhdm->bhm", q_t, state)
             else:
-                # (B, H_kv, d_k, d_v) -> (B, H_q, d_k, d_v) by interleave-repeat
-                state_for_read = np.repeat(state, group_size, axis=1)
-            # o_t[b, h, m] = scale * sum_d q_t[b, h, d] * state_for_read[b, h, d, m]
-            outputs[:, :, i, :] = scale_val * np.einsum(
-                "bhd,bhdm->bhm", q_t, state_for_read
-            )
+                # (B, H_q, d_k) -> (B, H_kv, G, d_k): query head h*G+g reads KV head h.
+                grouped_q = q_t.reshape(b, kv_num_heads, group_size, d_k)
+                # o_t[b, h*G+g, m] = scale * sum_d q_t[b, h*G+g, d] * state[b, h, d, m]
+                outputs[:, :, i, :] = scale_val * np.einsum(
+                    "bhgd,bhdm->bhgm", grouped_q, state
+                ).reshape(b, q_num_heads, d_v)
 
         # --- Step 9: repack output (B, H_q, T, d_v) -> (B, T, H_q*d_v) ---
         output = outputs.transpose(0, 2, 1, 3).reshape(b, t, q_num_heads * d_v)
