@@ -1050,7 +1050,305 @@ class TestHelperOptionalAndSequenceFunctions:
         assert sequence_val_info == sequence_val_info_prim
 
 
+class TestHelperContainerFunctions:
+    @staticmethod
+    def _values() -> dict[str, Any]:
+        tensor = helper.make_tensor("t", TensorProto.INT64, [1], [1])
+        sparse = helper.make_sparse_tensor(tensor, tensor, [3])
+        sequence = helper.make_sequence("s", SequenceProto.TENSOR, [tensor])
+        return {
+            "TENSOR": tensor,
+            "SPARSE_TENSOR": sparse,
+            "SEQUENCE": sequence,
+            "MAP": helper.make_map("m", TensorProto.INT64, [7], sequence),
+            "OPTIONAL": helper.make_optional("o", OptionalProto.TENSOR, tensor),
+        }
+
+    @pytest.mark.parametrize(
+        ("kind", "field"),
+        [
+            ("TENSOR", "tensor_value"),
+            ("SPARSE_TENSOR", "sparse_tensor_value"),
+            ("SEQUENCE", "sequence_value"),
+            ("MAP", "map_value"),
+            ("OPTIONAL", "optional_value"),
+        ],
+    )
+    def test_make_sequence_and_optional(self, kind: str, field: str) -> None:
+        value = self._values()[kind]
+
+        sequence = helper.make_sequence(
+            "seq", getattr(SequenceProto, kind), [value, value]
+        )
+        assert sequence.elem_type == getattr(SequenceProto, kind)
+        assert list(getattr(sequence, f"{field}s")) == [value, value]
+
+        optional = helper.make_optional("opt", getattr(OptionalProto, kind), value)
+        assert optional.elem_type == getattr(OptionalProto, kind)
+        assert getattr(optional, field) == value
+
+    def test_make_sequence_without_type(self) -> None:
+        sequence = helper.make_sequence("seq", SequenceProto.UNDEFINED, [])
+        assert sequence.name == "seq"
+        assert sequence.elem_type == SequenceProto.UNDEFINED
+
+    def test_unsupported_element_type(self) -> None:
+        with pytest.raises(TypeError, match="input sequence is not supported"):
+            helper.make_sequence("seq", 99, [])  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="input optional is not supported"):
+            helper.make_optional("opt", 99, None)  # type: ignore[arg-type]
+
+    def test_make_map_integer_keys(self) -> None:
+        map_proto = self._values()["MAP"]
+        assert map_proto.key_type == TensorProto.INT64
+        assert list(map_proto.keys) == [7]
+        assert not map_proto.string_keys
+
+
+class TestHelperValueInfoFunctions:
+    @pytest.mark.parametrize(
+        ("make", "field"),
+        [
+            (helper.make_tensor_value_info, "tensor_type"),
+            (helper.make_sparse_tensor_value_info, "sparse_tensor_type"),
+        ],
+    )
+    def test_shape_and_denotation(self, make, field) -> None:
+        info = make(
+            "x",
+            TensorProto.FLOAT,
+            [2, "N", None],
+            doc_string="doc",
+            shape_denotation=["DATA_BATCH", "DATA_CHANNEL", ""],
+        )
+        assert info.doc_string == "doc"
+        dims = getattr(info.type, field).shape.dim
+        assert [d.WhichOneof("value") for d in dims] == ["dim_value", "dim_param", None]
+        assert (dims[0].dim_value, dims[1].dim_param) == (2, "N")
+        assert [d.denotation for d in dims] == ["DATA_BATCH", "DATA_CHANNEL", ""]
+
+    @pytest.mark.parametrize(
+        "make", [helper.make_tensor_type_proto, helper.make_sparse_tensor_type_proto]
+    )
+    def test_invalid_shape(self, make) -> None:
+        with pytest.raises(ValueError, match="Invalid shape_denotation"):
+            make(TensorProto.FLOAT, [1, 2], ["DATA_BATCH"])
+        with pytest.raises(ValueError, match="Invalid item in shape"):
+            make(TensorProto.FLOAT, [1.5])
+
+    def test_doc_strings(self) -> None:
+        type_proto = helper.make_map_type_proto(
+            TensorProto.INT64, helper.make_tensor_type_proto(TensorProto.FLOAT, [])
+        )
+        info = helper.make_value_info("m", type_proto, doc_string="map")
+        assert info.doc_string == "map"
+        assert info.type.map_type.key_type == TensorProto.INT64
+        info = helper.make_tensor_sequence_value_info(
+            "s", TensorProto.FLOAT, None, doc_string="sequence"
+        )
+        assert info.doc_string == "sequence"
+
+
+class TestGetAttributeValue:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            1.5,
+            2,
+            b"s",
+            [1.5, 2.5],
+            [1, 2],
+            [b"a", b"b"],
+            helper.make_tensor("t", TensorProto.FLOAT, [1], [1.0]),
+            [helper.make_tensor("t", TensorProto.FLOAT, [1], [1.0])],
+            helper.make_graph([], "g", [], []),
+            [helper.make_graph([], "g", [], [])],
+            helper.make_tensor_type_proto(TensorProto.FLOAT, [1]),
+            [helper.make_tensor_type_proto(TensorProto.FLOAT, [1])],
+            SparseTensorProto(dims=[3]),
+            [SparseTensorProto(dims=[3])],
+        ],
+        ids=lambda v: (
+            f"list-{type(v[0]).__name__}" if isinstance(v, list) else type(v).__name__
+        ),
+    )
+    def test_round_trip(self, value: Any) -> None:
+        node = helper.make_node("Op", [], [], a=value)
+        assert helper.get_node_attr_value(node, "a") == value
+
+    def test_undefined_attribute(self) -> None:
+        assert helper.get_attribute_value(AttributeProto(name="a")) is None
+
+    def test_reference_attribute(self) -> None:
+        attr = helper.make_attribute_ref("a", AttributeProto.INT)
+        with pytest.raises(ValueError, match="reference attribute"):
+            helper.get_attribute_value(attr)
+
+    def test_node_attribute_lookup_errors(self) -> None:
+        node = helper.make_node("Op", [], [], a=1)
+        with pytest.raises(ValueError, match="no attribute with name b"):
+            helper.get_node_attr_value(node, "b")
+        node.attribute.append(helper.make_attribute("a", 2))
+        with pytest.raises(ValueError, match="multiple attributes with name a"):
+            helper.get_node_attr_value(node, "a")
+
+    def test_make_attribute_rejects_unsupported_values(self) -> None:
+        with pytest.raises(ValueError, match="Could not infer the attribute type"):
+            helper.make_attribute("a", [1, "b"])
+        with pytest.raises(TypeError, match="not an accepted attribute value"):
+            helper.make_attribute("a", object())
+
+
+class TestPrintableFunctions:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (1.5, "1.5"),
+            (3, "3"),
+            ("text", "'text'"),
+            ("x" * 70, repr("x" * 64 + "...<+len=6>")),
+            ([1.5, 2.0], "[1.5, 2]"),
+            ([1, 2], "[1, 2]"),
+            (["a", "b"], "['a', 'b']"),
+            (helper.make_tensor("t", TensorProto.FLOAT, [1], [2.5]), "<Tensor>"),
+            (
+                helper.make_tensor("t", TensorProto.FLOAT, [], [2.5]),
+                "<Scalar Tensor [2.5]>",
+            ),
+            (
+                [helper.make_tensor("t", TensorProto.FLOAT, [], [2.5])],
+                "[<Tensor>, ...]",
+            ),
+        ],
+    )
+    def test_attribute(self, value: Any, expected: str) -> None:
+        attr = helper.make_attribute("a", value)
+        assert helper.printable_attribute(attr) == f"a = {expected}"
+        assert helper.printable_attribute(attr, subgraphs=True) == (
+            f"a = {expected}",
+            [],
+        )
+
+    def test_attribute_without_value(self) -> None:
+        assert helper.printable_attribute(AttributeProto(name="a")) == "a = <Unknown>"
+
+    def test_graph_attributes(self) -> None:
+        graphs = [helper.make_graph([], name, [], []) for name in ("g1", "g2")]
+        attr = helper.make_attribute("a", graphs[0])
+        assert helper.printable_attribute(attr, subgraphs=True) == (
+            "a = <graph g1>",
+            [graphs[0]],
+        )
+        attr = helper.make_attribute("a", graphs)
+        assert helper.printable_attribute(attr, subgraphs=True) == (
+            "a = [ <graph g1>, <graph g2> ]",
+            graphs,
+        )
+
+    def test_type_attributes(self) -> None:
+        types = [helper.make_tensor_type_proto(t, None) for t in (1, 7)]
+        attr = helper.make_attribute("a", types[0])
+        assert helper.printable_attribute(attr) == f"a = <Type Proto {types[0]}>"
+        attr = helper.make_attribute("a", types)
+        assert helper.printable_attribute(attr) == (
+            f"a = [ <Type Proto {types[0]}>, <Type Proto {types[1]}> ]"
+        )
+
+    @pytest.mark.parametrize(
+        ("type_proto", "expected"),
+        [
+            (helper.make_tensor_type_proto(1, [2, "N", None]), "FLOAT, 2xNx?"),
+            (helper.make_tensor_type_proto(1, None), "FLOAT"),
+            (TypeProto(), ""),
+            (
+                helper.make_sequence_type_proto(helper.make_tensor_type_proto(1, None)),
+                "Unknown type sequence_type",
+            ),
+        ],
+    )
+    def test_type(self, type_proto: TypeProto, expected: str) -> None:
+        assert helper.printable_type(type_proto) == expected
+
+    def test_node(self) -> None:
+        node = helper.make_node("Op", ["x", "y"], ["z"], b=1, a=2.5)
+        expected = "%z = Op[a = 2.5, b = 1](%x, %y)"
+        assert helper.printable_node(node) == expected
+        assert helper.printable_node(node, "  ", subgraphs=True) == (
+            f"  {expected}",
+            [],
+        )
+        assert helper.printable_node(helper.make_node("Op", ["x"], [])) == "Op(%x)"
+
+
+class TestHelperModelFunctions:
+    def test_find_min_ir_version_for_unknown_opset(self) -> None:
+        opsets = [helper.make_opsetid("custom", 1)]
+        with pytest.raises(ValueError, match="Unsupported opset-version"):
+            helper.find_min_ir_version_for(opsets)
+        assert helper.find_min_ir_version_for(opsets, ignore_unknown=True) == 3
+        assert helper.find_min_ir_version_for([]) == 3
+
+    def test_make_function_optional_fields(self) -> None:
+        opsets = [helper.make_opsetid("", 18)]
+        function = helper.make_function(
+            "test", "f", [], [], [], opsets, doc_string="doc", overload="v2"
+        )
+        assert function.doc_string == "doc"
+        assert function.overload == "v2"
+        model = helper.make_model(
+            helper.make_graph([], "g", [], []), functions=[function]
+        )
+        assert list(model.functions) == [function]
+
+    def test_make_training_info(self) -> None:
+        algorithm = helper.make_graph([], "algorithm", [], [])
+        info = helper.make_training_info(algorithm, [("w", "w_new")], None, None)
+        assert info.algorithm == algorithm
+        assert [(b.key, b.value) for b in info.update_binding] == [("w", "w_new")]
+        assert not info.HasField("initialization")
+        assert not info.initialization_binding
+
+        initialization = helper.make_graph([], "initialization", [], [])
+        info = helper.make_training_info(
+            algorithm, [], initialization, [("w", "w_init")]
+        )
+        assert info.initialization == initialization
+        assert [(b.key, b.value) for b in info.initialization_binding] == [
+            ("w", "w_init")
+        ]
+
+    def test_make_tensor_rejects_invalid_raw_data(self) -> None:
+        with pytest.raises(TypeError, match="raw_data to store string"):
+            helper.make_tensor("t", TensorProto.STRING, [1], b"a", raw=True)
+        with pytest.raises(TypeError, match=r"must be bytes or numpy\.ndarray"):
+            helper.make_tensor("t", TensorProto.FLOAT, [1], [1.0], raw=True)
+        with pytest.raises(ValueError, match="Expected 8 bytes, but got 4 bytes"):
+            helper.make_tensor("t", TensorProto.FLOAT, [2], bytes(4), raw=True)
+
+
 class TestPrintableGraph:
+    @pytest.mark.filterwarnings("ignore:Deprecated since 1.19:DeprecationWarning")
+    def test_subgraphs_are_printed_after_the_graph(self) -> None:
+        body = helper.make_graph(
+            [helper.make_node("Constant", [], ["c"], value_float=1.0)],
+            "body",
+            [],
+            [helper.make_tensor_value_info("c", TensorProto.FLOAT, [])],
+        )
+        node = helper.make_node("If", ["cond"], [], then_branch=body)
+        graph = helper.make_graph([node], "main", [], [])
+        assert helper.printable_graph(graph).splitlines() == [
+            "graph main {",
+            "  If[then_branch = <graph body>](%cond)",
+            "  return",
+            "}",
+            "",
+            "graph body {",
+            "  %c = Constant[value_float = 1]()",
+            "  return %c",
+            "}",
+        ]
+
     def test_deprecation_warning_and_metadata(self) -> None:
         graph = helper.make_graph([], "empty", [], [])
         original = helper.printable_graph.__wrapped__
@@ -1258,6 +1556,11 @@ class TestHelperMappingFunctions:
             == TensorProto.INT32
         )
 
+    def test_np_dtype_to_tensor_dtype_strings_and_unsupported(self) -> None:
+        assert helper.np_dtype_to_tensor_dtype(np.dtype("U3")) == TensorProto.STRING
+        with pytest.raises(ValueError, match="Unable to convert type"):
+            helper.np_dtype_to_tensor_dtype(np.dtype("datetime64[s]"))
+
     def test_tensor_dtype_to_field_bfloat16(self) -> None:
         assert helper.tensor_dtype_to_field(TensorProto.BFLOAT16) == "int32_data"
 
@@ -1458,6 +1761,13 @@ class TestLineage:
             helper.get_model_lineage(model)
         with pytest.raises(ValueError):
             helper.append_model_lineage(model, "t", "1", "export")
+
+    def test_append_rejects_duplicate_key(self) -> None:
+        model = ModelProto()
+        for _ in range(2):
+            model.metadata_props.add(key=helper._lineage.LINEAGE_KEY, value="[]")
+        with pytest.raises(ValueError, match="occurs more than once"):
+            helper.append_model_lineage(model, "tool", "1.0", "convert")
 
     def test_get_model_lineage_rejects_duplicate_key(self) -> None:
         model = _lineage_model()
