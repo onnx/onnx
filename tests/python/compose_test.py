@@ -715,6 +715,130 @@ class TestComposeFunctions:
                 n.name == _prefixed(prefix, name) for g in pfx_graphs for n in g.node
             )
 
+    def test_add_prefix_subgraph_enclosing_initializers(self) -> None:
+        """Tests that subgraphs preserve references to enclosing initializers when prefixed."""
+        model = _load_model(
+            """
+            <ir_version: 9, opset_import: ["" : 18]>
+            main (bool cond, int64 x, int64 y) => (int64 out)
+                <int64 p_x = {7}, int64 p_y = {2}> {
+                out = If (cond) <
+                    then_branch = yes () => (int64 t) { t = Sub (p_x, p_y) },
+                    else_branch = no () => (int64 e) { e = Sub (x, y) }
+                >
+            }
+            """
+        )
+
+        prefixed = compose.add_prefix(model, "p_")
+        checker.check_model(prefixed, full_check=True)
+
+        assert [t.name for t in prefixed.graph.initializer] == ["p_p_x", "p_p_y"]
+        then_branch = helper.get_node_attr_value(prefixed.graph.node[0], "then_branch")
+        else_branch = helper.get_node_attr_value(prefixed.graph.node[0], "else_branch")
+        assert list(then_branch.node[0].input) == ["p_p_x", "p_p_y"]
+        assert list(else_branch.node[0].input) == ["p_x", "p_y"]
+
+        evaluator = ReferenceEvaluator(prefixed)
+        results = [
+            evaluator.run(
+                None,
+                {
+                    "p_cond": np.array(cond),
+                    "p_x": np.array(2, np.int64),
+                    "p_y": np.array(7, np.int64),
+                },
+            )[0].item()
+            for cond in (True, False)
+        ]
+        assert results == [5, -5]
+
+    def test_add_prefix_subgraph_mixed_input_and_initializer(self) -> None:
+        """Tests prefixing a subgraph that reads both an enclosing input and initializer."""
+        model = _load_model(
+            """
+            <ir_version: 9, opset_import: ["" : 18]>
+            main (bool cond, int64 x) => (int64 out)
+                <int64 p_x = {2}> {
+                out = If (cond) <
+                    then_branch = yes () => (int64 t) { t = Sub (x, p_x) },
+                    else_branch = no () => (int64 e) { e = Identity (x) }
+                >
+            }
+            """
+        )
+
+        prefixed = compose.add_prefix(model, "p_")
+        checker.check_model(prefixed, full_check=True)
+
+        then_branch = helper.get_node_attr_value(prefixed.graph.node[0], "then_branch")
+        assert list(then_branch.node[0].input) == ["p_x", "p_p_x"]
+
+        evaluator = ReferenceEvaluator(prefixed)
+        (result,) = evaluator.run(
+            None,
+            {
+                "p_cond": np.array(True),
+                "p_x": np.array(7, np.int64),
+            },
+        )
+        assert result.item() == 5
+
+    def test_add_prefix_subgraph_rename_nodes_false(self) -> None:
+        """Tests that subgraph references are still prefixed when rename_nodes is False."""
+        model = _load_model(
+            """
+            <ir_version: 9, opset_import: ["" : 18]>
+            main (bool cond, int64 x, int64 y) => (int64 out)
+                <int64 p_x = {7}, int64 p_y = {2}> {
+                out = If (cond) <
+                    then_branch = yes () => (int64 t) { t = Sub (p_x, p_y) },
+                    else_branch = no () => (int64 e) { e = Sub (x, y) }
+                >
+            }
+            """
+        )
+        model.graph.node[0].name = "if_node"
+        orig_then = helper.get_node_attr_value(model.graph.node[0], "then_branch")
+        orig_then.node[0].name = "sub_node"
+
+        prefixed = compose.add_prefix(model, "p_", rename_nodes=False)
+        checker.check_model(prefixed, full_check=True)
+
+        assert prefixed.graph.node[0].name == "if_node"
+        then_branch = helper.get_node_attr_value(prefixed.graph.node[0], "then_branch")
+        else_branch = helper.get_node_attr_value(prefixed.graph.node[0], "else_branch")
+        assert then_branch.node[0].name == "sub_node"
+        assert list(then_branch.node[0].input) == ["p_p_x", "p_p_y"]
+        assert list(else_branch.node[0].input) == ["p_x", "p_y"]
+
+    def test_add_prefix_subgraph_does_not_leak_name_map(self) -> None:
+        """Tests that subgraph-local renames do not leak into the enclosing graph."""
+        model = _load_model(
+            """
+            <ir_version: 9, opset_import: ["" : 18]>
+            main (bool cond, int64 x) => (int64 out)
+                <int64 w = {7}> {
+                out = If (cond) <
+                    then_branch = yes () => (int64 t) {
+                        out = Add (x, w)
+                        t = Identity (out)
+                    },
+                    else_branch = no () => (int64 e) { e = Sub (x, w) }
+                >
+            }
+            """
+        )
+
+        prefixed = compose.add_prefix(model, "p_", rename_outputs=False)
+        checker.check_model(prefixed, full_check=True)
+
+        assert [o.name for o in prefixed.graph.output] == ["out"]
+        assert list(prefixed.graph.node[0].output) == ["out"]
+        then_branch = helper.get_node_attr_value(prefixed.graph.node[0], "then_branch")
+        assert [o.name for o in then_branch.output] == ["t"]
+        assert list(then_branch.node[0].output) == ["p_out"]
+
     def test_add_prefix_all(self) -> None:
         """Tests prefixing all names in the graph"""
         self._test_add_prefix(True, True, True, True, True, True)

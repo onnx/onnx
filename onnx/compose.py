@@ -517,17 +517,6 @@ def add_prefix_graph(
         for entry in g.output:
             name_map[entry.name] = _prefixed(prefix, entry.name)
 
-    if rename_nodes:
-        for n in g.node:
-            n.name = _prefixed(prefix, n.name)
-            for attribute in n.attribute:
-                if attribute.HasField("g"):
-                    add_prefix_graph(
-                        attribute.g, prefix, inplace=True, name_map=name_map
-                    )
-                for sub_g in attribute.graphs:
-                    add_prefix_graph(sub_g, prefix, inplace=True, name_map=name_map)
-
     if rename_initializers:
         for init in g.initializer:
             name_map[init.name] = _prefixed(prefix, init.name)
@@ -542,6 +531,39 @@ def add_prefix_graph(
     if rename_value_infos:
         for entry in g.value_info:
             name_map[entry.name] = _prefixed(prefix, entry.name)
+
+    if rename_nodes:
+        for n in g.node:
+            n.name = _prefixed(prefix, n.name)
+
+    for n in g.node:
+        for attribute in n.attribute:
+            if attribute.HasField("g"):
+                add_prefix_graph(
+                    attribute.g,
+                    prefix,
+                    rename_nodes=rename_nodes,
+                    rename_edges=rename_edges,
+                    rename_inputs=rename_inputs,
+                    rename_outputs=rename_outputs,
+                    rename_initializers=rename_initializers,
+                    rename_value_infos=rename_value_infos,
+                    inplace=True,
+                    name_map=name_map.copy(),
+                )
+            for sub_g in attribute.graphs:
+                add_prefix_graph(
+                    sub_g,
+                    prefix,
+                    rename_nodes=rename_nodes,
+                    rename_edges=rename_edges,
+                    rename_inputs=rename_inputs,
+                    rename_outputs=rename_outputs,
+                    rename_initializers=rename_initializers,
+                    rename_value_infos=rename_value_infos,
+                    inplace=True,
+                    name_map=name_map.copy(),
+                )
 
     for n in g.node:
         for i, output in enumerate(n.output):
