@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from onnx import (
+    IR_VERSION_2017_11_3,
     AttributeProto,
     GraphProto,
     ModelProto,
@@ -17,6 +18,10 @@ from onnx import (
 
 if TYPE_CHECKING:
     from collections.abc import MutableMapping
+
+
+_UNSQUEEZE_AXES_INPUT_OPSET = 13
+_UNSQUEEZE_NEGATIVE_AXES_OPSET = 11
 
 
 def check_overlapping_names(
@@ -657,6 +662,8 @@ def expand_out_dim_graph(
 
     Inserts an Unsqueeze node for each output. It can be used as a utility before merging graphs,
     for example when the second one expects a batch dimension.
+    This graph-only utility assumes ONNX opset 13 or later. Use expand_out_dim
+    for a model with an earlier opset.
 
     Arguments:
         graph (GraphProto): Graph
@@ -668,6 +675,18 @@ def expand_out_dim_graph(
     Returns:
         GraphProto
     """
+    return _expand_out_dim_graph(
+        graph, dim_idx, inplace, opset_version=_UNSQUEEZE_AXES_INPUT_OPSET
+    )
+
+
+def _expand_out_dim_graph(
+    graph: GraphProto,
+    dim_idx: int,
+    inplace: bool | None,
+    *,
+    opset_version: int,
+) -> GraphProto:
     if not isinstance(graph, GraphProto):
         raise TypeError("graph argument is not an ONNX graph")
 
@@ -688,39 +707,52 @@ def expand_out_dim_graph(
                 n.input[i] = inp + f"_collapsed_dim_{dim_idx}"
 
     expand_dim_k = g.name + "_expand_out_dim_idx"
-    g.node.append(
-        helper.make_node(
-            "Constant",
-            inputs=[],
-            outputs=[expand_dim_k],
-            name=f"{expand_dim_k}-constant",
-            value=helper.make_tensor(
-                name=f"{expand_dim_k}-value",
-                data_type=TensorProto.INT64,
-                dims=[
-                    1,
-                ],
-                vals=[
-                    dim_idx,
-                ],
-            ),
+    if opset_version >= _UNSQUEEZE_AXES_INPUT_OPSET:
+        g.node.append(
+            helper.make_node(
+                "Constant",
+                inputs=[],
+                outputs=[expand_dim_k],
+                name=f"{expand_dim_k}-constant",
+                value=helper.make_tensor(
+                    name=f"{expand_dim_k}-value",
+                    data_type=TensorProto.INT64,
+                    dims=[
+                        1,
+                    ],
+                    vals=[
+                        dim_idx,
+                    ],
+                ),
+            )
         )
-    )
 
     for _ in range(len(g.output)):
         o = g.output.pop(0)
         prev_output = o.name + f"_collapsed_dim_{dim_idx}"
-        g.node.append(
-            helper.make_node(
+        new_shape = [d.dim_value for d in o.type.tensor_type.shape.dim]
+        # Unsqueeze resolves a negative axis against the output rank (input rank + 1)
+        axis = dim_idx if dim_idx >= 0 else len(new_shape) + dim_idx + 1
+        if opset_version >= _UNSQUEEZE_AXES_INPUT_OPSET:
+            node = helper.make_node(
                 "Unsqueeze",
                 inputs=[prev_output, expand_dim_k],
                 outputs=[o.name],
                 name=f"unsqueeze-{o.name}",
             )
-        )
-        new_shape = [d.dim_value for d in o.type.tensor_type.shape.dim]
-        # Unsqueeze resolves a negative axis against the output rank (input rank + 1)
-        new_shape.insert(dim_idx if dim_idx >= 0 else len(new_shape) + dim_idx + 1, 1)
+        else:
+            # Before opset 13, axes is an attribute. Negative axes were added in opset 11.
+            node = helper.make_node(
+                "Unsqueeze",
+                inputs=[prev_output],
+                outputs=[o.name],
+                name=f"unsqueeze-{o.name}",
+                axes=[
+                    axis if opset_version < _UNSQUEEZE_NEGATIVE_AXES_OPSET else dim_idx
+                ],
+            )
+        g.node.append(node)
+        new_shape.insert(axis, 1)
         g.output.append(
             helper.make_tensor_value_info(
                 o.name, o.type.tensor_type.elem_type, new_shape
@@ -757,9 +789,16 @@ def expand_out_dim(
         m.CopyFrom(model)
         model = m
 
-    expand_out_dim_graph(
+    # IR versions before 3 implicitly use ONNX opset 1.
+    default_opset = (
+        1 if model.ir_version < IR_VERSION_2017_11_3 else _UNSQUEEZE_AXES_INPUT_OPSET
+    )
+    opset_imports = {opset.domain: opset.version for opset in model.opset_import}
+    opset_version = opset_imports.get("", opset_imports.get("ai.onnx", default_opset))
+    _expand_out_dim_graph(
         model.graph,
         dim_idx,
         inplace=True,  # No need to create a copy, since it's a new model
+        opset_version=opset_version,
     )
     return model
