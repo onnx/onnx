@@ -1140,6 +1140,61 @@ class TestReferenceEvaluatorAiOnnxMl:
         assert "op_type=TreeEnsembleRegressor" in str(sess.rt_nodes_[0])
 
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize(
+        "op_type", ["TreeEnsembleRegressor", "TreeEnsembleClassifier"]
+    )
+    def test_tree_ensemble_missing_value_tracks_true_omitted(self, op_type):
+        # nodes_missing_value_tracks_true is optional and defaults to false,
+        # so a missing value follows the false branch.
+        tree = {
+            "nodes_treeids": [0, 0, 0],
+            "nodes_nodeids": [0, 1, 2],
+            "nodes_featureids": [0, 0, 0],
+            "nodes_values": [0.5, 0.0, 0.0],
+            "nodes_modes": ["BRANCH_LEQ", "LEAF", "LEAF"],
+            "nodes_truenodeids": [1, 0, 0],
+            "nodes_falsenodeids": [2, 0, 0],
+        }
+        X = make_tensor_value_info("X", TensorProto.FLOAT, [None, 1])
+        if op_type == "TreeEnsembleRegressor":
+            tree.update(
+                n_targets=1,
+                target_treeids=[0, 0],
+                target_nodeids=[1, 2],
+                target_ids=[0, 0],
+                target_weights=[10.0, 20.0],
+            )
+            outputs = [make_tensor_value_info("Y", TensorProto.FLOAT, [None, 1])]
+            expected = np.array([[10.0], [20.0], [20.0]], dtype=np.float32)
+        else:
+            tree.update(
+                classlabels_int64s=[0, 1, 2],
+                class_treeids=[0, 0],
+                class_nodeids=[1, 2],
+                class_ids=[1, 2],
+                class_weights=[1.0, 1.0],
+            )
+            outputs = [
+                make_tensor_value_info("Y", TensorProto.INT64, [None]),
+                make_tensor_value_info("Z", TensorProto.FLOAT, [None, 3]),
+            ]
+            expected = np.array([1, 2, 2], dtype=np.int64)
+        node = make_node(
+            op_type, ["X"], [o.name for o in outputs], domain="ai.onnx.ml", **tree
+        )
+        model = make_model_gen_version(
+            make_graph([node], "ml", [X], outputs),
+            opset_imports=[
+                make_opsetid("", TARGET_OPSET),
+                make_opsetid("ai.onnx.ml", 3),
+            ],
+        )
+        onnx.checker.check_model(model)
+        x = np.array([[0.0], [1.0], [np.nan]], dtype=np.float32)
+        got = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_allclose(got[0], expected)
+
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     @pytest.mark.parametrize("input_type", [TensorProto.FLOAT, TensorProto.DOUBLE])
     def test_tree_ensemble_missing_opset5(self, input_type):
         model = self._get_test_tree_ensemble_opset_latest(
