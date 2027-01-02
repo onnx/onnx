@@ -11292,6 +11292,33 @@ expect(
 
 
 <details>
+<summary>conv_same_lower_odd_padding</summary>
+
+```python
+x = np.arange(25, dtype=np.float32).reshape(1, 1, 5, 5)
+w = np.ones((1, 1, 2, 2), dtype=np.float32)
+# One padding element per spatial axis belongs at the beginning.
+# SAME_UPPER puts it at the end and produces different values.
+node = onnx.helper.make_node(
+    "Conv",
+    inputs=["x", "w"],
+    outputs=["y"],
+    auto_pad="SAME_LOWER",
+    strides=[2, 2],
+)
+y = np.array(
+    [[[[0.0, 3.0, 7.0], [15.0, 36.0, 44.0], [35.0, 76.0, 84.0]]]],
+    dtype=np.float32,
+)
+expect(
+    node, inputs=[x, w], outputs=[y], name="test_conv_same_lower_odd_padding"
+)
+```
+
+</details>
+
+
+<details>
 <summary>conv_with_autopad_same</summary>
 
 ```python
