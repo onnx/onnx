@@ -3,9 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
+
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
 
 
 def _make_ind(dim, shape):
@@ -97,6 +100,14 @@ def _conv_implementation(
     output_size = X.shape[0] * int(np.prod(out_shape))
     c2 = c2.reshape((group, flattened_kernel_size, output_size))
     w_reshaped = W.reshape((group, W.shape[0] // group, flattened_kernel_size))
+    low_precision = X.dtype in _LOW_PRECISION_FLOATS
+    if low_precision:
+        # Accumulate float16/bfloat16 contractions and bias addition in float32
+        # to avoid intermediate overflow and premature rounding.
+        c2 = c2.astype(np.float32)
+        w_reshaped = w_reshaped.astype(np.float32)
+        if B is not None:
+            B = B.astype(np.float32)
     mul = w_reshaped @ c2
     mul = mul.reshape((group, W.shape[0] // group, X.shape[0], *out_shape))
     perm = (2, 0, 1, *range(3, mul.ndim))
@@ -104,11 +115,12 @@ def _conv_implementation(
 
     if B is not None:
         if B.size == 1:
-            return mul + B
-        new_shape = [1] * len(mul.shape)
-        new_shape[1] = -1
-        mul += B.reshape(tuple(new_shape))
-    return mul
+            mul = mul + B
+        else:
+            new_shape = [1] * len(mul.shape)
+            new_shape[1] = -1
+            mul += B.reshape(tuple(new_shape))
+    return mul.astype(X.dtype) if low_precision else mul
 
 
 class Conv(OpRun):
