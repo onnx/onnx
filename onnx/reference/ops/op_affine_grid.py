@@ -14,10 +14,7 @@ def construct_original_grid(data_size, align_corners):
     original_grid = [np.ones(data_size)]
     for dim, dim_size in enumerate(data_size):
         if align_corners == 1:
-            step = 2.0 / (dim_size - 1)
-            start = -1
-            stop = 1 + 0.0001
-            a = np.arange(start, stop, step)
+            a = np.linspace(-1, 1, num=dim_size)
         else:
             step = 2.0 / dim_size
             start = -1 + step / 2
