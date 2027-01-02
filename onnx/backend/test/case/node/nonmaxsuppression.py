@@ -100,6 +100,48 @@ class NonMaxSuppression(Base):
         )
 
     @staticmethod
+    def export_nonmaxsuppression_score_threshold_boundary() -> None:
+        node = onnx.helper.make_node(
+            "NonMaxSuppression",
+            inputs=[
+                "boxes",
+                "scores",
+                "max_output_boxes_per_class",
+                "iou_threshold",
+                "score_threshold",
+            ],
+            outputs=["selected_indices"],
+        )
+        boxes = np.array(
+            [
+                [
+                    [0.0, 0.0, 1.0, 1.0],
+                    [0.0, 10.0, 1.0, 11.0],
+                    [0.0, 100.0, 1.0, 101.0],
+                ]
+            ]
+        ).astype(np.float32)
+        scores = np.array([[[0.25, 0.5, 0.75]]]).astype(np.float32)
+        max_output_boxes_per_class = np.array([3]).astype(np.int64)
+        iou_threshold = np.array([0.5]).astype(np.float32)
+        score_threshold = np.array([0.5]).astype(np.float32)
+        # the box scoring exactly 0.5 is removed
+        selected_indices = np.array([[0, 0, 2]]).astype(np.int64)
+
+        expect(
+            node,
+            inputs=[
+                boxes,
+                scores,
+                max_output_boxes_per_class,
+                iou_threshold,
+                score_threshold,
+            ],
+            outputs=[selected_indices],
+            name="test_nonmaxsuppression_score_threshold_boundary",
+        )
+
+    @staticmethod
     def export_nonmaxsuppression_flipped_coordinates() -> None:
         node = onnx.helper.make_node(
             "NonMaxSuppression",

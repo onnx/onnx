@@ -9770,7 +9770,7 @@ This version of the operator has been available since version 10 of the default 
 ### <a name="NonMaxSuppression-10"></a>**NonMaxSuppression-10**</a>
 
   Filter out boxes that have high intersection-over-union (IOU) overlap with previously selected boxes.
-  Bounding boxes with score less than score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
+  Bounding boxes with score less than or equal to score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
   Boxes are suppressed if their IOU with a previously selected box is strictly greater than iou_threshold (i.e., boxes with IOU exactly equal to the threshold are kept).
   Note that this algorithm is agnostic to where the origin is in the coordinate system and more generally is invariant to
   orthogonal transformations and translations of the coordinate system; thus translating or reflections of the coordinate system
@@ -12040,7 +12040,7 @@ This version of the operator has been available since version 11 of the default 
 ### <a name="NonMaxSuppression-11"></a>**NonMaxSuppression-11**</a>
 
   Filter out boxes that have high intersection-over-union (IOU) overlap with previously selected boxes.
-  Bounding boxes with score less than score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
+  Bounding boxes with score less than or equal to score_threshold are removed. Bounding box format is indicated by attribute center_point_box.
   Boxes are suppressed if their IOU with a previously selected box is strictly greater than iou_threshold (i.e., boxes with IOU exactly equal to the threshold are kept).
   Note that this algorithm is agnostic to where the origin is in the coordinate system and more generally is invariant to
   orthogonal transformations and translations of the coordinate system; thus translating or reflections of the coordinate system
@@ -12071,7 +12071,7 @@ This version of the operator has been available since version 11 of the default 
 <dt><tt>iou_threshold</tt> (optional) : tensor(float)</dt>
 <dd>Float representing the threshold for deciding whether boxes overlap too much with respect to IOU. Boxes with IoU strictly greater than this threshold are suppressed. It is scalar. Value range [0, 1]. Default to 0.</dd>
 <dt><tt>score_threshold</tt> (optional) : tensor(float)</dt>
-<dd>Float representing the threshold for deciding when to remove boxes based on score. It is a scalar.</dd>
+<dd>Float representing the threshold for deciding when to remove boxes based on score. Boxes with a score less than or equal to this threshold are removed. It is a scalar.</dd>
 </dl>
 
 #### Outputs

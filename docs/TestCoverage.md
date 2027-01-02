@@ -20724,7 +20724,7 @@ expect(
 
 
 ### NonMaxSuppression
-There are 11 test cases, listed as following:
+There are 12 test cases, listed as following:
 <details>
 <summary>nonmaxsuppression_center_point_box_format</summary>
 
@@ -21029,6 +21029,52 @@ expect(
     ],
     outputs=[selected_indices],
     name="test_nonmaxsuppression_scalar_inputs",
+)
+```
+
+</details>
+<details>
+<summary>nonmaxsuppression_score_threshold_boundary</summary>
+
+```python
+node = onnx.helper.make_node(
+    "NonMaxSuppression",
+    inputs=[
+        "boxes",
+        "scores",
+        "max_output_boxes_per_class",
+        "iou_threshold",
+        "score_threshold",
+    ],
+    outputs=["selected_indices"],
+)
+boxes = np.array(
+    [
+        [
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 10.0, 1.0, 11.0],
+            [0.0, 100.0, 1.0, 101.0],
+        ]
+    ]
+).astype(np.float32)
+scores = np.array([[[0.25, 0.5, 0.75]]]).astype(np.float32)
+max_output_boxes_per_class = np.array([3]).astype(np.int64)
+iou_threshold = np.array([0.5]).astype(np.float32)
+score_threshold = np.array([0.5]).astype(np.float32)
+# the box scoring exactly 0.5 is removed
+selected_indices = np.array([[0, 0, 2]]).astype(np.int64)
+
+expect(
+    node,
+    inputs=[
+        boxes,
+        scores,
+        max_output_boxes_per_class,
+        iou_threshold,
+        score_threshold,
+    ],
+    outputs=[selected_indices],
+    name="test_nonmaxsuppression_score_threshold_boundary",
 )
 ```
 

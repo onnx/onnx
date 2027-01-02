@@ -126,7 +126,7 @@ ONNX_OPERATOR_SET_SCHEMA(
         .Input(
             4,
             "score_threshold",
-            "Float representing the threshold for deciding when to remove boxes based on score. It is a scalar.",
+            "Float representing the threshold for deciding when to remove boxes based on score. Boxes with a score less than or equal to this threshold are removed. It is a scalar.",
             "tensor(float)",
             OpSchema::Optional)
         .Output(
