@@ -8,8 +8,10 @@ import numpy as np
 
 from onnx.reference.op_run import OpRun
 
-# np.einsum cannot accumulate with bfloat16 output.
-_ACCUMULATE_IN_FLOAT32 = (np.dtype(ml_dtypes.bfloat16),)
+# Accumulate float16/bfloat16 in float32: np.einsum cannot accumulate with
+# bfloat16 output and accumulates float16 in float16, causing premature
+# overflow and precision saturation.
+_ACCUMULATE_IN_FLOAT32 = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
 
 
 class Einsum(OpRun):
