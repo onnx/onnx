@@ -27,7 +27,7 @@
   "prBodyNotes": [
     "This PR was automatically created by [Renovate Bot](https://docs.renovatebot.com/) to keep build dependencies up to date.",
     "Renovate manages dependencies **not** handled by Dependabot: manylinux Docker images, nanobind (via sbom.cdx.json), googletest (release tarball + SHA256), and the Pixi lockfile.",
-    "Please review the linked changelog/release notes before merging. A one-week stabilization period (`minimumReleaseAge`) has already elapsed since the new version was published."
+    "Please review the linked changelog/release notes and check the live `renovate/stability-days` status before merging. A one-week stabilization period (`minimumReleaseAge`) is configured."
   ],
   // Custom managers for dependencies not auto-detected by Renovate
   "customManagers": [
