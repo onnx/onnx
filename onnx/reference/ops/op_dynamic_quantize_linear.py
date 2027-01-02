@@ -12,11 +12,13 @@ class DynamicQuantizeLinear(OpRun):
     def _run(self, x):
         # args: x, y_scale, zero_point
         dtype, qmin, qmax = np.uint8, 0, 255
-        maxx = np.float32(np.maximum(0, np.max(x)))
-        minx = np.float32(np.minimum(0, np.min(x)))
-        # The adjusted range always contains 0, so maxx == minx only when every
-        # element of x is 0. The range is then empty and the scale is defined
-        # to be 1 (which gives y_zero_point = 0 and y = 0) instead of 0.
+        # initial=0 adjusts the range to include 0 and also handles empty inputs.
+        maxx = np.float32(np.max(x, initial=0))
+        minx = np.float32(np.min(x, initial=0))
+        # The adjusted range always contains 0, so maxx == minx only when x is
+        # empty or every element of x is 0. The range is then empty and the
+        # scale is defined to be 1 (which gives y_zero_point = 0 and y = 0)
+        # instead of 0.
         if maxx == minx:
             y_scale = np.float32(1.0)
         else:
