@@ -9232,6 +9232,140 @@ class TestReferenceEvaluator:
         assert_array_equal(mean, np.zeros((1, 1), dtype=np.float32))
         assert_array_equal(inv_std_dev, np.array([[1.0 / 256.0]], dtype=np.float32))
 
+    @pytest.mark.parametrize(
+        "input_type",
+        [
+            TensorProto.FLOAT,
+            TensorProto.FLOAT16,
+            TensorProto.BFLOAT16,
+            TensorProto.DOUBLE,
+        ],
+    )
+    def test_layer_normalization_bfloat16_stash_type(self, input_type):
+        np_dtype = onnx.helper.tensor_dtype_to_np_dtype(input_type)
+        model = make_model(
+            make_graph(
+                [
+                    make_node(
+                        "LayerNormalization",
+                        ["X", "Scale", "B"],
+                        ["Y", "Mean", "InvStdDev"],
+                        axis=-1,
+                        epsilon=1e-5,
+                        stash_type=TensorProto.BFLOAT16,
+                    )
+                ],
+                "layer_normalization_bfloat16_stash",
+                [
+                    make_tensor_value_info("X", input_type, [2, 4]),
+                    make_tensor_value_info("Scale", input_type, [4]),
+                    make_tensor_value_info("B", input_type, [4]),
+                ],
+                [
+                    make_tensor_value_info("Y", input_type, [2, 4]),
+                    make_tensor_value_info("Mean", TensorProto.BFLOAT16, [2, 1]),
+                    make_tensor_value_info("InvStdDev", TensorProto.BFLOAT16, [2, 1]),
+                ],
+            ),
+            opset_imports=[make_opsetid("", 18)],
+        )
+        check_model(model, full_check=True)
+        x = np.array(
+            [[-3.0, -1.0, 1.0, 3.0], [-0.75, -0.25, 0.25, 0.75]], dtype=np_dtype
+        )
+        scale = np.array([1.5, 0.5, 2.0, 1.0], dtype=np_dtype)
+        bias = np.array([0.1, -0.2, 0.3, -0.4], dtype=np_dtype)
+        feeds = {"X": x, "Scale": scale, "B": bias}
+
+        actual, mean, inv_std_dev = ReferenceEvaluator(model).run(None, feeds)
+
+        class LayerNormalization(OpRunExpand):
+            op_domain = ""
+
+        expanded, exp_mean, exp_inv_std_dev = ReferenceEvaluator(
+            model, new_ops=[LayerNormalization]
+        ).run(None, feeds)
+
+        assert actual.dtype == np_dtype
+        assert mean.dtype == ml_dtypes.bfloat16
+        assert inv_std_dev.dtype == ml_dtypes.bfloat16
+        assert_array_equal(mean, exp_mean)
+        assert_allclose(
+            inv_std_dev.astype(np.float32),
+            exp_inv_std_dev.astype(np.float32),
+            rtol=1e-2,
+            atol=1e-2,
+        )
+        assert_allclose(
+            actual.astype(np.float32),
+            expanded.astype(np.float32),
+            rtol=2e-2,
+            atol=2e-2,
+        )
+
+    def test_layer_normalization_bfloat16_stash_precision_without_bias(self):
+        def _run_with_stash(stash_type: int):
+            model = make_model(
+                make_graph(
+                    [
+                        make_node(
+                            "LayerNormalization",
+                            ["X", "Scale"],
+                            ["Y", "Mean", "InvStdDev"],
+                            axis=1,
+                            epsilon=1e-5,
+                            stash_type=stash_type,
+                        )
+                    ],
+                    "layer_normalization_stash_precision",
+                    [
+                        make_tensor_value_info("X", TensorProto.DOUBLE, [2, 2, 2]),
+                        make_tensor_value_info("Scale", TensorProto.DOUBLE, [2, 2]),
+                    ],
+                    [
+                        make_tensor_value_info("Y", TensorProto.DOUBLE, [2, 2, 2]),
+                        make_tensor_value_info("Mean", stash_type, [2, 1, 1]),
+                        make_tensor_value_info("InvStdDev", stash_type, [2, 1, 1]),
+                    ],
+                ),
+                opset_imports=[make_opsetid("", 18)],
+            )
+            check_model(model, full_check=True)
+            x = np.array(
+                [[[1.0, 2.0], [3.0, 4.0]], [[10.0, 12.0], [14.0, 16.0]]],
+                dtype=np.float64,
+            )
+            scale = np.ones((2, 2), dtype=np.float64)
+            return ReferenceEvaluator(model).run(None, {"X": x, "Scale": scale})
+
+        y_f32, mean_f32, inv_f32 = _run_with_stash(TensorProto.FLOAT)
+        y_bf16, mean_bf16, inv_bf16 = _run_with_stash(TensorProto.BFLOAT16)
+
+        assert y_f32.dtype == np.float64
+        assert y_bf16.dtype == np.float64
+        assert mean_f32.dtype == np.float32
+        assert inv_f32.dtype == np.float32
+        assert mean_bf16.dtype == ml_dtypes.bfloat16
+        assert inv_bf16.dtype == ml_dtypes.bfloat16
+        assert mean_bf16.shape == (2, 1, 1)
+        assert inv_bf16.shape == (2, 1, 1)
+        # Double outputs expose bfloat16 rounding performed during stage one.
+        assert not np.array_equal(y_f32, y_bf16)
+        assert_allclose(y_bf16, y_f32, rtol=2e-2, atol=2e-2)
+
+    @pytest.mark.parametrize("stash_type", [TensorProto.FLOAT16, TensorProto.DOUBLE])
+    def test_layer_normalization_unsupported_stash_type_raises(self, stash_type):
+        node = make_node(
+            "LayerNormalization",
+            ["X", "Scale"],
+            ["Y"],
+            stash_type=stash_type,
+        )
+        x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+        scale = np.ones((4,), dtype=np.float32)
+        with pytest.raises(NotImplementedError, match="stash_type"):
+            ReferenceEvaluator(node).run(None, {"X": x, "Scale": scale})
+
     def test_logsoftmax_large_finite_gap_stays_finite(self):
         x_info = make_tensor_value_info("X", TensorProto.FLOAT, [1, 2])
         y_info = make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2])
