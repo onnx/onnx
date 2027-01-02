@@ -6,10 +6,22 @@ from __future__ import annotations
 import functools
 from typing import TYPE_CHECKING
 
+import ml_dtypes
 import numpy as np
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+
+
+def promote_low_precision_arrays(
+    dtype: np.dtype, *arrays: np.ndarray
+) -> tuple[np.ndarray, ...]:
+    """Promote float16 and bfloat16 recurrent inputs to float32 for accumulation."""
+    if dtype not in _LOW_PRECISION_FLOATS:
+        return arrays
+    return tuple(arr.astype(np.float32) for arr in arrays)
 
 
 def _relu(x, alpha, beta):  # noqa: ARG001

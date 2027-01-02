@@ -6,7 +6,10 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops._op_common_rnn import get_rnn_activations
+from onnx.reference.ops._op_common_rnn import (
+    get_rnn_activations,
+    promote_low_precision_arrays,
+)
 
 
 class CommonRNN(OpRun):
@@ -106,6 +109,9 @@ class CommonRNN(OpRun):
             self.num_directions,
         )
 
+        out_dtype = X.dtype
+        X, W, R, B, H_0 = promote_low_precision_arrays(out_dtype, X, W, R, B, H_0)
+
         if self.direction == "forward":
             Y, Y_h = self._run_forward(
                 X,
@@ -155,8 +161,8 @@ class CommonRNN(OpRun):
             Y = np.transpose(Y, [2, 0, 1, 3])
             Y_h = np.transpose(Y_h, [1, 0, 2])
 
-        Y = Y.astype(X.dtype)
-        return (Y,) if self.n_outputs == 1 else (Y, Y_h)
+        Y = Y.astype(out_dtype)
+        return (Y,) if self.n_outputs == 1 else (Y, Y_h.astype(out_dtype))
 
 
 class RNN_7(CommonRNN):

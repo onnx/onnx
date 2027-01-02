@@ -6,7 +6,10 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops._op_common_rnn import get_rnn_activations
+from onnx.reference.ops._op_common_rnn import (
+    get_rnn_activations,
+    promote_low_precision_arrays,
+)
 
 
 class CommonGRU(OpRun):
@@ -187,11 +190,14 @@ class CommonGRU(OpRun):
             ("Sigmoid", "Tanh"),
             num_directions,
         )
+        out_dtype = X.dtype
+        X, W, R, B, H_0 = promote_low_precision_arrays(out_dtype, X, W, R, B, H_0)
+
         Y, Y_h = self._step(
             X, R, B, W, H_0, num_directions=num_directions, activations=functions
         )
-        Y = Y.astype(X.dtype)
-        return (Y,) if self.n_outputs == 1 else (Y, Y_h.astype(X.dtype))
+        Y = Y.astype(out_dtype)
+        return (Y,) if self.n_outputs == 1 else (Y, Y_h.astype(out_dtype))
 
 
 class GRU(CommonGRU):
