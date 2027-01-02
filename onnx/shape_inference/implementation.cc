@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <fstream>
 #include <limits>
 #include <list>
@@ -23,6 +24,12 @@
 #include "onnx/common/scoped_resource.h"
 #include "onnx/defs/data_type_utils.h"
 #include "onnx/shape_inference/attribute_binder.h"
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace ONNX_NAMESPACE::shape_inference {
 namespace {
@@ -66,6 +73,39 @@ std::string GetElemTypeString(const TypeProto_SparseTensor& type) {
 #endif
   return ONNX_NAMESPACE::to_string(type.elem_type());
 }
+
+#ifndef _WIN32
+// Opens the target like std::ios::trunc, but refuses a symlink to a regular
+// file: a symlink planted at a predictable output name would otherwise make the
+// save truncate the file it points to. A symlink to a character device or pipe,
+// such as /dev/stdout, is written through because that cannot truncate a file.
+// onnx._open_output_file applies the same rule to Python saves.
+int open_inferred_model_output(const std::string& save_path) {
+  int fd = open(save_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
+  if (fd >= 0) {
+    return fd;
+  }
+  // O_NOFOLLOW reports a symlink as ELOOP (Linux, macOS) or EMLINK (FreeBSD).
+  if (errno != ELOOP && errno != EMLINK) {
+    fail_check("Unable to open the target path for the inferred model: ", save_path);
+  }
+  // Open the symlink's target without O_CREAT or O_TRUNC, which cannot create
+  // or modify a regular file, and decide by the type of what was opened.
+  fd = open(save_path.c_str(), O_WRONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    struct stat target{};
+    if (fstat(fd, &target) == 0 && (S_ISCHR(target.st_mode) || S_ISFIFO(target.st_mode))) {
+      return fd;
+    }
+    close(fd);
+  }
+  fail_check(
+      "Refusing to write the inferred model through a symlink at the target path: ",
+      save_path,
+      ". Pass the resolved path to write to its target.");
+  return -1;
+}
+#endif
 
 } // namespace
 
@@ -911,18 +951,34 @@ void InferShapes(
   InferShapes(model, schema_registry, options, generated_shape_data_by_name);
   // Save the inferred model to the original model path
   // Use SerializeToString instead of SerializeToOstream due to LITE_PROTO
-  std::fstream output(save_path, std::ios::out | std::ios::trunc | std::ios::binary);
   std::string model_string;
   // Protobuf marks SerializeToString nodiscard, so check it explicitly.
+  // Serialize before opening the target, so a failure leaves it untouched.
   if (!model.SerializeToString(&model_string)) {
     fail_check("Unable to serialize the inferred model for the target path: ", save_path);
   }
+#ifdef _WIN32
+  std::fstream output(save_path, std::ios::out | std::ios::trunc | std::ios::binary);
   ONNX_TRY {
     output << model_string;
   }
   ONNX_CATCH(...) {
     fail_check("Unable to save inferred model to the target path:", save_path);
   }
+#else
+  ScopedFd output(open_inferred_model_output(save_path));
+  size_t written = 0;
+  while (written < model_string.size()) {
+    const ssize_t n = write(output.get(), model_string.data() + written, model_string.size() - written);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      fail_check("Unable to save inferred model to the target path: ", save_path);
+    }
+    written += static_cast<size_t>(n);
+  }
+#endif
 }
 
 static void InferShapeForFunctionNodeInternal(
