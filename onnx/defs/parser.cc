@@ -21,6 +21,8 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "onnx/common/common.h"
 
@@ -544,7 +546,7 @@ Common::Status OnnxParser::ParseFunctionInputOutput(IdList& idlist, ValueInfoLis
       if (NextIsType()) {
         SavePos();
         (void)ParseOptionalIdentifier();
-        const char after = NextChar();
+        const int after = NextChar();
         RestorePos();
         // A bare type keyword followed immediately by ',' or ')' is an untyped
         // input/output name (e.g. `Fn (x) => (seq)`), not a `Type Name` pair.
@@ -633,6 +635,66 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto) {
   return Parse(tensorProto, typeProto);
 }
 
+// Literals of 4-bit and 2-bit types are written one value per element, but
+// TensorProto.int32_data stores these types packed: each entry holds one byte of
+// two 4-bit or four 2-bit elements, the first element in the least significant bits.
+Common::Status OnnxParser::PackSubByteInt32Data(TensorProto& tensorProto) {
+  int bit_width = 0;
+  int32_t min_value = 0;
+  int32_t max_value = 0;
+  switch (tensorProto.data_type()) {
+    case TensorProto::DataType::TensorProto_DataType_INT4:
+      bit_width = 4;
+      min_value = -8;
+      max_value = 7;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT4:
+    case TensorProto::DataType::TensorProto_DataType_FLOAT4E2M1:
+      bit_width = 4;
+      max_value = 15;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_INT2:
+      bit_width = 2;
+      min_value = -2;
+      max_value = 1;
+      break;
+    case TensorProto::DataType::TensorProto_DataType_UINT2:
+      bit_width = 2;
+      max_value = 3;
+      break;
+    default:
+      return Common::Status::OK();
+  }
+  const int elements_per_entry = 8 / bit_width;
+  const uint32_t bit_width_unsigned = static_cast<uint32_t>(bit_width);
+  const uint32_t mask = (uint32_t{1} << bit_width_unsigned) - uint32_t{1};
+  std::vector<int32_t> packed;
+  packed.reserve((tensorProto.int32_data_size() + elements_per_entry - 1) / elements_per_entry);
+  for (int i = 0; i < tensorProto.int32_data_size(); ++i) {
+    const int32_t value = tensorProto.int32_data(i);
+    if (value < min_value || value > max_value) {
+      return ParseError(
+          "Value ",
+          value,
+          " is out of range [",
+          min_value,
+          ", ",
+          max_value,
+          "] for data type ",
+          tensorProto.data_type());
+    }
+    if (i % elements_per_entry == 0) {
+      packed.push_back(0);
+    }
+    const uint32_t shift = static_cast<uint32_t>((i % elements_per_entry) * bit_width);
+    const uint32_t value_bits = static_cast<uint32_t>(value) & mask;
+    const uint32_t packed_bits = static_cast<uint32_t>(packed.back()) | (value_bits << shift);
+    packed.back() = static_cast<int32_t>(packed_bits);
+  }
+  tensorProto.mutable_int32_data()->Assign(packed.begin(), packed.end());
+  return Common::Status::OK();
+}
+
 // Parse TensorProto data given its type:
 Common::Status OnnxParser::Parse(TensorProto& tensorProto, const TypeProto& tensorTypeProto) {
   if (!tensorTypeProto.has_tensor_type())
@@ -714,6 +776,7 @@ Common::Status OnnxParser::Parse(TensorProto& tensorProto, const TypeProto& tens
         }
       } while (Matches(','));
       MATCH('}');
+      CHECK_PARSER_STATUS(PackSubByteInt32Data(tensorProto));
     }
   } else if (Matches('[')) {
     tensorProto.set_data_location(TensorProto::DataLocation::TensorProto_DataLocation_EXTERNAL);
@@ -747,70 +810,75 @@ bool OnnxParser::NextIsType() {
 
 Common::Status OnnxParser::ParseSingleAttributeValue(AttributeProto& attr, AttributeProto_AttributeType expected) {
   // Parse a single-value
-  auto next = NextChar();
-  if (IsAlpha(next) || next == '_') {
-    if (NextIsType()) {
-      TypeProto typeProto;
-      CHECK_PARSER_STATUS(Parse(typeProto));
-      next = NextChar();
-      if ((next == '{') || (next == '=') || NextIsIdentifier()) {
-        attr.set_type(AttributeProto_AttributeType_TENSOR);
-        auto& tensorProto = *attr.mutable_t();
-        CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(*tensorProto.mutable_name()));
-        (void)Matches('='); // Optional, to unify handling of initializers
-        CHECK_PARSER_STATUS(Parse(tensorProto, typeProto));
-      } else {
-        attr.set_type(AttributeProto_AttributeType_TYPE_PROTO);
-        attr.mutable_tp()->CopyFrom(typeProto);
-      }
-    } else {
-      if (NextIsValidFloatString()) {
-        float value = 0.0f;
-        PARSE_TOKEN(value);
-        attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(value);
-      } else {
-        attr.set_type(AttributeProto_AttributeType_GRAPH);
-        PARSE(*attr.mutable_g());
-      }
-    }
-  } else if (Matches('@')) {
+  if (Matches('@')) {
     std::string name;
     CHECK_PARSER_STATUS(ParseQuotableIdentifier(name));
     attr.set_ref_attr_name(name);
+  } else if (expected == AttributeProto_AttributeType_GRAPH) {
+    attr.set_type(AttributeProto_AttributeType_GRAPH);
+    PARSE(*attr.mutable_g());
   } else {
-    Literal literal;
-    PARSE_TOKEN(literal);
-    switch (literal.type) {
-      case LiteralType::UNDEFINED:
-        return ParseError("Internal error");
-      case LiteralType::INT_LITERAL:
-        if (expected != AttributeProto_AttributeType_FLOAT) {
-          int64_t value = 0;
-          const char* end = literal.value.data() + literal.value.size();
-          // from_chars uses an explicit end pointer, not a NUL terminator.
-          // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-          const auto result = std::from_chars(literal.value.data(), end, value);
-          if (result.ec != std::errc{} || result.ptr != end)
-            return ParseError("Integer literal is invalid or out of range: ", literal.value);
-          attr.set_type(AttributeProto_AttributeType_INT);
-          attr.set_i(value);
+    auto next = NextChar();
+    if (IsAlpha(next) || next == '_') {
+      if (NextIsType()) {
+        TypeProto typeProto;
+        CHECK_PARSER_STATUS(Parse(typeProto));
+        next = NextChar();
+        if ((next == '{') || (next == '=') || (next == '"') || NextIsIdentifier()) {
+          attr.set_type(AttributeProto_AttributeType_TENSOR);
+          auto& tensorProto = *attr.mutable_t();
+          CHECK_PARSER_STATUS(ParseOptionalQuotableIdentifier(*tensorProto.mutable_name()));
+          (void)Matches('='); // Optional, to unify handling of initializers
+          CHECK_PARSER_STATUS(Parse(tensorProto, typeProto));
+        } else {
+          attr.set_type(AttributeProto_AttributeType_TYPE_PROTO);
+          attr.mutable_tp()->CopyFrom(typeProto);
+        }
+      } else {
+        if (NextIsValidFloatString()) {
+          float value = 0.0f;
+          PARSE_TOKEN(value);
+          attr.set_type(AttributeProto_AttributeType_FLOAT);
+          attr.set_f(value);
+        } else {
+          attr.set_type(AttributeProto_AttributeType_GRAPH);
+          PARSE(*attr.mutable_g());
+        }
+      }
+    } else {
+      Literal literal;
+      PARSE_TOKEN(literal);
+      switch (literal.type) {
+        case LiteralType::UNDEFINED:
+          return ParseError("Internal error");
+        case LiteralType::INT_LITERAL:
+          if (expected != AttributeProto_AttributeType_FLOAT) {
+            int64_t value = 0;
+            const char* end = literal.value.data() + literal.value.size();
+            // from_chars uses an explicit end pointer, not a NUL terminator.
+            // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+            const auto result = std::from_chars(literal.value.data(), end, value);
+            if (result.ec != std::errc{} || result.ptr != end)
+              return ParseError("Integer literal is invalid or out of range: ", literal.value);
+            attr.set_type(AttributeProto_AttributeType_INT);
+            attr.set_i(value);
+            break;
+          }
+          // Parse explicit float attributes as float to preserve "-0".
+          [[fallthrough]];
+        case LiteralType::FLOAT_LITERAL: {
+          float value = 0.0f;
+          if (!TryParseFloat(literal.value, value))
+            return ParseError("Invalid floating-point literal: ", literal.value);
+          attr.set_type(AttributeProto_AttributeType_FLOAT);
+          attr.set_f(value);
           break;
         }
-        // Parse explicit float attributes as float to preserve "-0".
-        [[fallthrough]];
-      case LiteralType::FLOAT_LITERAL: {
-        float value = 0.0f;
-        if (!TryParseFloat(literal.value, value))
-          return ParseError("Invalid floating-point literal: ", literal.value);
-        attr.set_type(AttributeProto_AttributeType_FLOAT);
-        attr.set_f(value);
-        break;
+        case LiteralType::STRING_LITERAL:
+          attr.set_type(AttributeProto_AttributeType_STRING);
+          literal.DecodeString(*attr.mutable_s());
+          break;
       }
-      case LiteralType::STRING_LITERAL:
-        attr.set_type(AttributeProto_AttributeType_STRING);
-        literal.DecodeString(*attr.mutable_s());
-        break;
     }
   }
   if ((expected != AttributeProto_AttributeType_UNDEFINED) && (expected != attr.type())) {
@@ -900,8 +968,20 @@ Common::Status OnnxParser::Parse(AttributeProto& attr, std::string& name) {
             attr.add_strings(nextval.s());
             attr.set_type(AttributeProto_AttributeType_STRINGS);
             break;
-          default:
+          case AttributeProto_AttributeType_TENSOR:
+            attr.set_type(AttributeProto_AttributeType_TENSORS);
+            *attr.add_tensors() = std::move(*nextval.mutable_t());
             break;
+          case AttributeProto_AttributeType_GRAPH:
+            attr.set_type(AttributeProto_AttributeType_GRAPHS);
+            *attr.add_graphs() = std::move(*nextval.mutable_g());
+            break;
+          case AttributeProto_AttributeType_TYPE_PROTO:
+            attr.set_type(AttributeProto_AttributeType_TYPE_PROTOS);
+            *attr.add_type_protos() = std::move(*nextval.mutable_tp());
+            break;
+          default:
+            return ParseError("Unsupported value in list attribute.");
         }
       } while (Matches(','));
     } else {

@@ -12,6 +12,7 @@ from typing import IO, TYPE_CHECKING
 
 import onnx.checker as onnx_checker
 import onnx.onnx_cpp2py_export.checker as c_checker
+from onnx import _mapping, helper
 from onnx.onnx_pb import (
     AttributeProto,
     FunctionProto,
@@ -169,13 +170,23 @@ def load_external_data_for_tensor(tensor: TensorProto, base_dir: str) -> None:
 
     After this call, tensor.raw_data holds the loaded bytes and tensor no longer
     describes external data: data_location is reset to DEFAULT and external_data is
-    cleared.
+    cleared. If the data is too short for a fixed-width tensor, a ValueError
+    is raised before the tensor is modified.
 
     Arguments:
         tensor: a TensorProto object.
         base_dir: directory that contains the external data.
     """
-    tensor.raw_data = _read_external_data_bytes(tensor, base_dir)
+    data = _read_external_data_bytes(tensor, base_dir)
+    dtype = _mapping.TENSOR_TYPE_MAP.get(tensor.data_type)
+    if dtype is not None and tensor.data_type != TensorProto.STRING:
+        required = helper._raw_data_size(tensor, dtype.np_dtype)
+        if len(data) < required:
+            raise ValueError(
+                f"External data for tensor {tensor.name!r} is too small: "
+                f"expected at least {required} bytes, got {len(data)}"
+            )
+    tensor.raw_data = data
     tensor.data_location = TensorProto.DEFAULT
     del tensor.external_data[:]
 
@@ -187,7 +198,7 @@ def load_external_data_for_model(model: ModelProto, base_dir: str) -> None:
         model: ModelProto to load external data to
         base_dir: directory that contains external data
     """
-    for tensor in _get_all_tensors(model):
+    for tensor in _get_all_tensors(model, include_sparse_values=True):
         if uses_external_data(tensor):
             load_external_data_for_tensor(tensor, base_dir)
 
@@ -380,10 +391,14 @@ def _write_external_data_to_file(
     _set_external_data(tensor, info.location, offset, data_file.tell() - offset)
 
 
-def _get_all_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
+def _get_all_tensors(
+    onnx_model_proto: ModelProto, *, include_sparse_values: bool = False
+) -> Iterable[TensorProto]:
     """Scan an ONNX model for all tensors and return as an iterator."""
     return chain(
-        _get_initializer_tensors(onnx_model_proto),
+        _get_initializer_tensors(
+            onnx_model_proto, include_sparse_values=include_sparse_values
+        ),
         _get_attribute_tensors(onnx_model_proto),
     )
 
@@ -399,19 +414,40 @@ def _recursive_attribute_processor(
             yield from func(graph)
 
 
-def _get_initializer_tensors_from_graph(graph: GraphProto, /) -> Iterable[TensorProto]:
-    """Create an iterator of initializer tensors from ONNX model graph."""
-    yield from graph.initializer
-    for node in graph.node:
+def _get_initializer_tensors_from_graph(
+    graph_or_function: GraphProto | FunctionProto,
+    /,
+    *,
+    include_sparse_values: bool = False,
+) -> Iterable[TensorProto]:
+    """Create an iterator of initializer tensors from an ONNX model graph/function."""
+    # A function has no initializers of its own, but its subgraphs may have some.
+    if isinstance(graph_or_function, GraphProto):
+        yield from graph_or_function.initializer
+        if include_sparse_values:
+            for sparse in graph_or_function.sparse_initializer:
+                yield sparse.values
+    for node in graph_or_function.node:
         for attribute in node.attribute:
             yield from _recursive_attribute_processor(
-                attribute, _get_initializer_tensors_from_graph
+                attribute,
+                lambda graph: _get_initializer_tensors_from_graph(
+                    graph, include_sparse_values=include_sparse_values
+                ),
             )
 
 
-def _get_initializer_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
+def _get_initializer_tensors(
+    onnx_model_proto: ModelProto, *, include_sparse_values: bool = False
+) -> Iterable[TensorProto]:
     """Create an iterator of initializer tensors from ONNX model."""
-    yield from _get_initializer_tensors_from_graph(onnx_model_proto.graph)
+    yield from _get_initializer_tensors_from_graph(
+        onnx_model_proto.graph, include_sparse_values=include_sparse_values
+    )
+    for function in onnx_model_proto.functions:
+        yield from _get_initializer_tensors_from_graph(
+            function, include_sparse_values=include_sparse_values
+        )
 
 
 def _get_attribute_tensors_from_graph(

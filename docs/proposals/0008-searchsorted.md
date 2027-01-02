@@ -163,7 +163,7 @@ As such, prior art is not difficult to find:
   - [pytorch](https://docs.pytorch.org/docs/stable/generated/torch.searchsorted.html#torch-searchsorted)
   - [tensorflow](https://www.tensorflow.org/api_docs/python/tf/searchsorted)
   - [jax](https://docs.jax.dev/en/latest/_autosummary/jax.numpy.searchsorted.html)
-  - [ndonnx](https://ndonnx.readthedocs.io/en/latest/api/ndonnx.html#ndonnx.searchsorted)
+  - [ndonnx](https://ndonnx.readthedocs.io/en/stable/api/ndonnx.html#ndonnx.searchsorted)
 
 The APIs of all the surveyed functions follow the array-api standard or are a subset thereof (tensorflow).
 The pytorch operator offers an additional right argument, but its semantics can be replicated by the (preferred and array-api-compliant) side argument.
