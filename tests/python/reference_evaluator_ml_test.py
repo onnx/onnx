@@ -407,6 +407,79 @@ class TestReferenceEvaluatorAiOnnxMl:
         got = sess.run(None, {"X": x})[0]
         assert expected.tolist() == got.tolist()
 
+    @pytest.mark.parametrize(
+        "value_type, data, attrs, expected",
+        [
+            (
+                TensorProto.FLOAT,
+                {9: np.array(3.5, dtype=np.float32), -2: np.array(1, dtype=np.float32)},
+                {},
+                np.array([1, 3.5], dtype=np.float32),
+            ),
+            (TensorProto.FLOAT, {}, {}, np.array([], dtype=np.float32)),
+            (
+                TensorProto.STRING,
+                {2: "1.5"},
+                {"map_form": "SPARSE", "max_map": 4},
+                np.array([0, 0, 1.5, 0], dtype=np.float32),
+            ),
+            (
+                TensorProto.FLOAT,
+                {2: -1.5, 0: 2.75},
+                {"map_form": "SPARSE", "max_map": 3, "cast_to": "TO_INT64"},
+                np.array([2, 0, -1], dtype=np.int64),
+            ),
+            (
+                TensorProto.STRING,
+                {7: "9007199254740993"},
+                {"cast_to": "TO_INT64"},
+                np.array([9007199254740993], dtype=np.int64),
+            ),
+            (
+                TensorProto.STRING,
+                {1: np.array("café".encode(), dtype=object)},
+                {"cast_to": "TO_STRING"},
+                np.array(["café"], dtype=object),
+            ),
+            (
+                TensorProto.FLOAT,
+                {1: 1.25},
+                {"map_form": "SPARSE", "max_map": 2, "cast_to": "TO_STRING"},
+                np.array(["0.f", "1.250000"], dtype=object),
+            ),
+        ],
+    )
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_cast_map(self, value_type, data, attrs, expected):
+        scalar = onnx.helper.make_tensor_type_proto(value_type, [])
+        X = onnx.helper.make_value_info(
+            "X", onnx.helper.make_map_type_proto(TensorProto.INT64, scalar)
+        )
+        Y = make_tensor_value_info(
+            "Y", onnx.helper.np_dtype_to_tensor_dtype(expected.dtype), [None]
+        )
+        node = make_node("CastMap", ["X"], ["Y"], domain="ai.onnx.ml", **attrs)
+        graph = make_graph([node], "ml", [X], [Y])
+        model = make_model_gen_version(graph, opset_imports=OPSETS)
+        onnx.checker.check_model(model)
+        (got,) = ReferenceEvaluator(model).run(None, {"X": data})
+        np.testing.assert_array_equal(got, expected, strict=True)
+
+    @pytest.mark.parametrize(
+        "attrs, key, error",
+        [
+            ({"map_form": "SPARSE", "max_map": 3}, -1, "sparse key"),
+            ({"map_form": "SPARSE", "max_map": 3}, 3, "sparse key"),
+            ({"map_form": "UNKNOWN"}, 0, "map_form"),
+            ({"cast_to": "UNKNOWN"}, 0, "cast_to"),
+        ],
+    )
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    def test_cast_map_invalid_input(self, attrs, key, error):
+        node = make_node("CastMap", ["X"], ["Y"], domain="ai.onnx.ml", **attrs)
+        with pytest.raises(ValueError, match=error):
+            ReferenceEvaluator(node).run(None, {"X": {key: 1.0}})
+
     @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
     def test_dict_vectorizer(self):
         value_type = TypeProto()
