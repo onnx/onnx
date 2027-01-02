@@ -3,10 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import ml_dtypes
 import numpy as np
 
 from onnx.reference.op_run import OpRun
 from onnx.reference.ops._op_common_indices import _get_indices
+
+_LOW_PRECISION_FLOATS = (np.dtype(np.float16), np.dtype(ml_dtypes.bfloat16))
+
+
+def _col2im_work_dtype(dtype: np.dtype) -> type[np.float32] | np.dtype:
+    return np.float32 if dtype in _LOW_PRECISION_FLOATS else dtype
 
 
 def _col2im_shape_check_2d(X, output_shape, kernel_shape, dilations, pads, strides):
@@ -71,8 +78,10 @@ def _col2im_naive_implementation_2d(
     new_pads = np.array([(pads[i], pads[i + n_dims]) for i in range(n_dims)])
     _col2im_shape_check_2d(res, image_shape, kernel_shape, dilations, new_pads, strides)
 
-    data_col = res.ravel()
-    data_im = np.zeros(image_shape, dtype=res.dtype).flatten()
+    orig_dtype = res.dtype
+    work_dtype = _col2im_work_dtype(orig_dtype)
+    data_col = res.astype(work_dtype, copy=False).ravel()
+    data_im = np.zeros(image_shape, dtype=work_dtype).flatten()
 
     kernel_h, kernel_w = kernel_shape
     channels_col = kernel_h * kernel_w
@@ -104,7 +113,7 @@ def _col2im_naive_implementation_2d(
                     if 0 <= i_col < data_col.shape[0]:
                         data_im[i_im] += data_col[i_col]
 
-    return data_im.reshape(image_shape)
+    return data_im.reshape(image_shape).astype(orig_dtype, copy=False)
 
 
 def _col2im_shape_check(X, output_shape, kernel_shape, dilations, pads, strides):
@@ -152,8 +161,10 @@ def col2im_naive_implementation(
     new_pads = np.array([(pads[i], pads[i + n_dims]) for i in range(n_dims)])
     _col2im_shape_check(data, image_shape, kernel_shape, dilations, new_pads, strides)
 
-    data_col = data
-    data_im = np.zeros(image_shape, dtype=data.dtype)
+    orig_dtype = data.dtype
+    work_dtype = _col2im_work_dtype(orig_dtype)
+    data_col = data.astype(work_dtype, copy=False)
+    data_im = np.zeros(image_shape, dtype=work_dtype)
 
     dim_col = []
     for i in range(n_dims):
@@ -181,7 +192,7 @@ def col2im_naive_implementation(
 
         data_im[tuple(ind_im)] += data_col[c_col].reshape(dim_col)[tuple(ind_col)]
 
-    return data_im
+    return data_im.astype(orig_dtype, copy=False)
 
 
 class Col2Im(OpRun):

@@ -6,7 +6,10 @@ from __future__ import annotations
 import numpy as np
 
 from onnx.reference.op_run import OpRun
-from onnx.reference.ops.op_col2im import col2im_naive_implementation
+from onnx.reference.ops.op_col2im import (
+    _LOW_PRECISION_FLOATS,
+    col2im_naive_implementation,
+)
 
 
 class ConvTranspose(OpRun):
@@ -78,6 +81,14 @@ class ConvTranspose(OpRun):
         m = kernel_dim  # kernel_dim
         n = np.prod(X.shape[2:])  # input_image_size
         k = C // group
+        orig_dtype = X.dtype
+        if orig_dtype in _LOW_PRECISION_FLOATS:
+            # Accumulate float16/bfloat16 matmul, col2im, and bias in float32
+            # so intermediate sums do not overflow or drop low-order bits.
+            X = X.astype(np.float32)
+            W = W.astype(np.float32)
+            if B is not None:
+                B = B.astype(np.float32)
         w_reshaped = W.reshape((group, k, m))
         final = None
 
@@ -135,4 +146,4 @@ class ConvTranspose(OpRun):
                     end_ch = start_ch + channels_per_group
                     final[image_id, start_ch:end_ch, ...] = group_output[image_id, ...]
 
-        return (final.astype(X.dtype),)  # type: ignore[union-attr]
+        return (final.astype(orig_dtype),)  # type: ignore[union-attr]
