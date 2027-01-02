@@ -6,7 +6,7 @@
 * [Overall Test Coverage](#overall-test-coverage)
 # Node Test Coverage
 ## Summary
-Node tests have covered 4/19 (21.05%, 0 generators excluded) common operators.
+Node tests have covered 5/19 (26.32%, 0 generators excluded) common operators.
 
 Node tests have covered 0/0 (N/A) experimental operators.
 
@@ -166,6 +166,58 @@ expect(
 </details>
 
 
+### OneHotEncoder
+There are 2 test cases, listed as following:
+<details>
+<summary>integer_categories</summary>
+
+```python
+categories = [7, 2, 5]
+node = make_node(
+    "OneHotEncoder",
+    ["X"],
+    ["Y"],
+    domain="ai.onnx.ml",
+    cats_int64s=categories,
+    zeros=0,
+)
+x = np.array([[5, 7], [2, 5]], dtype=np.int64)
+y = (x[..., None] == np.array(categories, dtype=np.int64)).astype(np.float32)
+expect(
+    node,
+    inputs=[x],
+    outputs=[y],
+    name="test_ai_onnx_ml_one_hot_encoder_integer_categories",
+)
+```
+
+</details>
+<details>
+<summary>string_categories_with_unknown</summary>
+
+```python
+categories = ["red", "blue", "green"]
+node = make_node(
+    "OneHotEncoder",
+    ["X"],
+    ["Y"],
+    domain="ai.onnx.ml",
+    cats_strings=categories,
+    zeros=1,
+)
+x = np.array(["green", "unknown", "red", "blue"], dtype=object)
+y = (x[..., None] == np.array(categories, dtype=object)).astype(np.float32)
+expect(
+    node,
+    inputs=[x],
+    outputs=[y],
+    name="test_ai_onnx_ml_one_hot_encoder_string_categories_with_unknown",
+)
+```
+
+</details>
+
+
 ### TreeEnsemble
 There are 2 test cases, listed as following:
 <details>
@@ -313,9 +365,6 @@ expect(
 
 
 ### Normalizer (call for test cases)
-
-
-### OneHotEncoder (call for test cases)
 
 
 ### SVMClassifier (call for test cases)
