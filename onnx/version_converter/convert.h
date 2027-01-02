@@ -25,6 +25,8 @@
 #include "onnx/version_converter/adapters/axis_attribute_to_input.h"
 #include "onnx/version_converter/adapters/axis_input_to_attribute.h"
 #include "onnx/version_converter/adapters/batch_normalization_13_14.h"
+#include "onnx/version_converter/adapters/batch_normalization_14_13.h"
+#include "onnx/version_converter/adapters/batch_normalization_15_14.h"
 #include "onnx/version_converter/adapters/broadcast_backward_compatibility.h"
 #include "onnx/version_converter/adapters/broadcast_forward_compatibility.h"
 #include "onnx/version_converter/adapters/cast_28_27.h"
@@ -765,11 +767,15 @@ class DefaultVersionConverter : public BaseVersionConverter {
     registerAdapter("LSTM", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("RNN", 14, 13, RemoveAttribute(klayout, 0));
     registerAdapter("Reshape", 14, 13, RemoveAttribute(Symbol("allowzero"), 0));
+    registerAdapter(std::make_unique<BatchNormalization_14_13>());
 
     /******** 14 -> 15 ********/
     registerAdapter(std::make_unique<CompatibleAdapter>("BatchNormalization", OpSetID(14), OpSetID(15)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Pow", OpSetID(14), OpSetID(15)));
     registerAdapter(std::make_unique<CompatibleAdapter>("Shape", OpSetID(14), OpSetID(15)));
+
+    /******** 15 -> 14 ********/
+    registerAdapter(std::make_unique<BatchNormalization_15_14>());
 
     /******** 15 -> 16 ********/
     registerAdapter("RoiAlign", 15, 16, SetAttribute(kcoordinate_transformation_mode, "output_half_pixel"));
