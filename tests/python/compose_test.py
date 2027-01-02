@@ -20,6 +20,7 @@ from onnx import (
     compose,
     helper,
     parser,
+    shape_inference,
     version_converter,
 )
 from onnx.reference import ReferenceEvaluator
@@ -714,6 +715,944 @@ class TestComposeFunctions:
             assert any(
                 n.name == _prefixed(prefix, name) for g in pfx_graphs for n in g.node
             )
+
+    def test_add_prefix_subgraph_rename_nodes_false(self) -> None:
+        """rename_nodes=False keeps node names while still prefixing If/Loop/Scan bodies."""
+        if_model = _load_model(
+            """
+            <ir_version: 9, opset_import: ["" : 18]>
+            main (bool C, float[2] X) => (float[2] Y) {
+                Y = If (C) <
+                    then_branch = t () => (float[2] T) { T = Neg (X) },
+                    else_branch = e () => (float[2] E) { E = Identity (X) }
+                >
+            }
+            """
+        )
+        if_model.graph.node[0].name = "if_node"
+        if_model.graph.node[0].attribute[0].g.node[0].name = "then_neg"
+        if_model.graph.node[0].attribute[1].g.node[0].name = "else_id"
+        checker.check_model(if_model, full_check=True)
+
+        prefixed_if = compose.add_prefix(if_model, "p_", rename_nodes=False)
+        checker.check_model(prefixed_if, full_check=True)
+        assert prefixed_if.graph.node[0].name == "if_node"
+        assert [i.name for i in prefixed_if.graph.input] == ["p_C", "p_X"]
+        then_b = helper.get_node_attr_value(prefixed_if.graph.node[0], "then_branch")
+        else_b = helper.get_node_attr_value(prefixed_if.graph.node[0], "else_branch")
+        assert then_b.node[0].name == "then_neg"
+        assert list(then_b.node[0].input) == ["p_X"]
+        assert else_b.node[0].name == "else_id"
+        assert list(else_b.node[0].input) == ["p_X"]
+        x = np.array([1.0, -2.0], dtype=np.float32)
+        for cond in (True, False):
+            c = np.bool_(cond)
+            (orig_y,) = ReferenceEvaluator(if_model).run(None, {"C": c, "X": x})
+            (pfx_y,) = ReferenceEvaluator(prefixed_if).run(None, {"p_C": c, "p_X": x})
+            np.testing.assert_array_equal(pfx_y, orig_y)
+
+        # Loop body reading an outer input and an outer intermediate edge
+        loop_body = helper.make_graph(
+            [
+                helper.make_node("Add", ["v_in", "H"], ["v_out"], name="body_add"),
+                helper.make_node("Identity", ["cond_in"], ["cond_out"], name="body_c"),
+            ],
+            "loop_body",
+            [
+                helper.make_tensor_value_info("iter", TensorProto.INT64, []),
+                helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_in", TensorProto.FLOAT, [2]),
+            ],
+            [
+                helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_out", TensorProto.FLOAT, [2]),
+            ],
+        )
+        loop_model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Identity", ["X"], ["H"], name="outer_id"),
+                    helper.make_node(
+                        "Loop",
+                        ["M", "cond", "X"],
+                        ["Y"],
+                        name="loop_node",
+                        body=loop_body,
+                    ),
+                ],
+                "loop_main",
+                [
+                    helper.make_tensor_value_info("M", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(loop_model, full_check=True)
+
+        prefixed_loop = compose.add_prefix(loop_model, "p_", rename_nodes=False)
+        checker.check_model(prefixed_loop, full_check=True)
+        assert [n.name for n in prefixed_loop.graph.node] == ["outer_id", "loop_node"]
+        prefixed_loop_body = helper.get_node_attr_value(
+            prefixed_loop.graph.node[1], "body"
+        )
+        assert [n.name for n in prefixed_loop_body.node] == ["body_add", "body_c"]
+        assert list(prefixed_loop_body.node[0].input) == ["p_v_in", "p_H"]
+        (orig_ly,) = ReferenceEvaluator(loop_model).run(
+            None, {"M": np.int64(2), "cond": np.bool_(True), "X": x}
+        )
+        (pfx_ly,) = ReferenceEvaluator(prefixed_loop).run(
+            None, {"p_M": np.int64(2), "p_cond": np.bool_(True), "p_X": x}
+        )
+        np.testing.assert_array_equal(pfx_ly, orig_ly)
+
+        # Scan body reading an outer input
+        scan_body = helper.make_graph(
+            [helper.make_node("Add", ["elem", "B"], ["out"], name="scan_add")],
+            "scan_body",
+            [helper.make_tensor_value_info("elem", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("out", TensorProto.FLOAT, [2])],
+        )
+        scan_model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Scan",
+                        ["X"],
+                        ["Y"],
+                        name="scan_node",
+                        body=scan_body,
+                        num_scan_inputs=1,
+                    )
+                ],
+                "scan_main",
+                [
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [3, 2]),
+                    helper.make_tensor_value_info("B", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [3, 2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(scan_model, full_check=True)
+
+        prefixed_scan = compose.add_prefix(scan_model, "p_", rename_nodes=False)
+        checker.check_model(prefixed_scan, full_check=True)
+        assert prefixed_scan.graph.node[0].name == "scan_node"
+        prefixed_scan_body = helper.get_node_attr_value(
+            prefixed_scan.graph.node[0], "body"
+        )
+        assert prefixed_scan_body.node[0].name == "scan_add"
+        assert list(prefixed_scan_body.node[0].input) == ["p_elem", "p_B"]
+        xs = np.arange(6, dtype=np.float32).reshape(3, 2)
+        b = np.array([10.0, -5.0], dtype=np.float32)
+        (orig_sy,) = ReferenceEvaluator(scan_model).run(None, {"X": xs, "B": b})
+        (pfx_sy,) = ReferenceEvaluator(prefixed_scan).run(None, {"p_X": xs, "p_B": b})
+        np.testing.assert_array_equal(pfx_sy, orig_sy)
+
+    def test_add_prefix_multiple_subgraphs_rename_nodes_false(self) -> None:
+        """rename_nodes=False keeps node names in repeated graphs attributes."""
+        X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [1])
+        Out = helper.make_tensor_value_info("Out", TensorProto.FLOAT, [1])
+        g1 = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["Out"], name="id1")],
+            "g1",
+            [X],
+            [Out],
+        )
+        g2 = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["Out"], name="id2")],
+            "g2",
+            [X],
+            [Out],
+        )
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "CustomOp", ["X"], ["Out"], name="custom", bodies=[g1, g2]
+                )
+            ],
+            "graph",
+            [X],
+            [Out],
+        )
+
+        prefixed = compose.add_prefix_graph(graph, "pfx.", rename_nodes=False)
+        assert prefixed.node[0].name == "custom"
+        pfx_graphs = prefixed.node[0].attribute[0].graphs
+        assert [g.node[0].name for g in pfx_graphs] == ["id1", "id2"]
+        for g in pfx_graphs:
+            assert [i.name for i in g.input] == ["pfx.X"]
+            assert [o.name for o in g.output] == ["pfx.Out"]
+            assert list(g.node[0].input) == ["pfx.X"]
+            assert list(g.node[0].output) == ["pfx.Out"]
+
+    def test_add_prefix_nested_subgraphs_rename_nodes_false(self) -> None:
+        """rename_nodes=False recurses cleanly into nested subgraphs."""
+        inner_then = helper.make_graph(
+            [helper.make_node("Neg", ["X"], ["IT"], name="leaf_neg")],
+            "inner_then",
+            [],
+            [helper.make_tensor_value_info("IT", TensorProto.FLOAT, [2])],
+        )
+        inner_else = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["IE"], name="leaf_id")],
+            "inner_else",
+            [],
+            [helper.make_tensor_value_info("IE", TensorProto.FLOAT, [2])],
+        )
+        outer_then = helper.make_graph(
+            [
+                helper.make_node(
+                    "If",
+                    ["C2"],
+                    ["OT"],
+                    name="inner_if",
+                    then_branch=inner_then,
+                    else_branch=inner_else,
+                )
+            ],
+            "outer_then",
+            [],
+            [helper.make_tensor_value_info("OT", TensorProto.FLOAT, [2])],
+        )
+        outer_else = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["OE"], name="outer_else_id")],
+            "outer_else",
+            [],
+            [helper.make_tensor_value_info("OE", TensorProto.FLOAT, [2])],
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "If",
+                        ["C1"],
+                        ["Y"],
+                        name="outer_if",
+                        then_branch=outer_then,
+                        else_branch=outer_else,
+                    )
+                ],
+                "main",
+                [
+                    helper.make_tensor_value_info("C1", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("C2", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(model, full_check=True)
+
+        prefixed = compose.add_prefix(model, "p_", rename_nodes=False)
+        checker.check_model(prefixed, full_check=True)
+        outer_if = prefixed.graph.node[0]
+        assert outer_if.name == "outer_if"
+        p_outer_then = helper.get_node_attr_value(outer_if, "then_branch")
+        p_outer_else = helper.get_node_attr_value(outer_if, "else_branch")
+        assert p_outer_else.node[0].name == "outer_else_id"
+        inner_if = p_outer_then.node[0]
+        assert inner_if.name == "inner_if"
+        assert list(inner_if.input) == ["p_C2"]
+        p_inner_then = helper.get_node_attr_value(inner_if, "then_branch")
+        p_inner_else = helper.get_node_attr_value(inner_if, "else_branch")
+        assert p_inner_then.node[0].name == "leaf_neg"
+        assert list(p_inner_then.node[0].input) == ["p_X"]
+        assert p_inner_else.node[0].name == "leaf_id"
+        assert list(p_inner_else.node[0].input) == ["p_X"]
+
+        x = np.array([3.0, -4.0], dtype=np.float32)
+        for c1, c2 in ((True, True), (True, False), (False, True)):
+            (orig_y,) = ReferenceEvaluator(model).run(
+                None, {"C1": np.bool_(c1), "C2": np.bool_(c2), "X": x}
+            )
+            (pfx_y,) = ReferenceEvaluator(prefixed).run(
+                None, {"p_C1": np.bool_(c1), "p_C2": np.bool_(c2), "p_X": x}
+            )
+            np.testing.assert_array_equal(pfx_y, orig_y)
+
+    @staticmethod
+    def _make_if_model(
+        then_nodes: Sequence[NodeProto],
+        else_nodes: Sequence[NodeProto],
+        *,
+        then_inits: Sequence[TensorProto] = (),
+        then_sparse_inits: Sequence[SparseTensorProto] = (),
+        else_inits: Sequence[TensorProto] = (),
+        then_vi: Sequence[ValueInfoProto] = (),
+        extra_outer_nodes: Sequence[NodeProto] = (),
+        outer_output: str = "Y",
+        if_name: str = "",
+    ) -> ModelProto:
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "If",
+                        ["C"],
+                        ["Y"],
+                        name=if_name,
+                        then_branch=helper.make_graph(
+                            list(then_nodes),
+                            "t",
+                            [],
+                            [
+                                helper.make_tensor_value_info(
+                                    "T", TensorProto.FLOAT, [2]
+                                )
+                            ],
+                            initializer=list(then_inits),
+                            sparse_initializer=list(then_sparse_inits),
+                            value_info=list(then_vi),
+                        ),
+                        else_branch=helper.make_graph(
+                            list(else_nodes),
+                            "e",
+                            [],
+                            [
+                                helper.make_tensor_value_info(
+                                    "E", TensorProto.FLOAT, [2]
+                                )
+                            ],
+                            initializer=list(else_inits),
+                        ),
+                    ),
+                    *extra_outer_nodes,
+                ],
+                "main",
+                [
+                    helper.make_tensor_value_info("C", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info(outer_output, TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(model, full_check=True)
+        return model
+
+    def test_add_prefix_propagates_flags_to_subgraphs(self) -> None:
+        """Each rename_* flag applies to subgraphs the same way as to the outer graph."""
+        # rename_initializers=False (dense + sparse initializers in branch)
+        dense_w = helper.make_tensor("W", TensorProto.FLOAT, [2], [1.0, 2.0])
+        sparse_s = _make_sparse_tensor("S")
+        init_model = self._make_if_model(
+            [helper.make_node("Add", ["X", "W"], ["T"])],
+            [helper.make_node("Identity", ["X"], ["E"])],
+            then_inits=[dense_w],
+            then_sparse_inits=[sparse_s],
+        )
+        no_init = compose.add_prefix(init_model, "p_", rename_initializers=False)
+        checker.check_model(no_init, full_check=True)
+        no_init_then = helper.get_node_attr_value(no_init.graph.node[0], "then_branch")
+        assert [i.name for i in no_init_then.initializer] == ["W"]
+        assert no_init_then.sparse_initializer[0].values.name == "S_values"
+        assert no_init_then.sparse_initializer[0].indices.name == "S_idx"
+        assert list(no_init_then.node[0].input) == ["p_X", "W"]
+
+        # rename_inputs=False (Loop body keeps local input names, reads prefixed outer edge)
+        loop_body = helper.make_graph(
+            [
+                helper.make_node("Add", ["v_in", "H"], ["v_out"]),
+                helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+            ],
+            "loop_body",
+            [
+                helper.make_tensor_value_info("iter", TensorProto.INT64, []),
+                helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_in", TensorProto.FLOAT, [2]),
+            ],
+            [
+                helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_out", TensorProto.FLOAT, [2]),
+            ],
+        )
+        loop_model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Identity", ["X"], ["H"]),
+                    helper.make_node("Loop", ["M", "cond", "X"], ["Y"], body=loop_body),
+                ],
+                "main",
+                [
+                    helper.make_tensor_value_info("M", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        no_in = compose.add_prefix(loop_model, "p_", rename_inputs=False)
+        checker.check_model(no_in, full_check=True)
+        no_in_body = helper.get_node_attr_value(no_in.graph.node[1], "body")
+        assert [i.name for i in no_in_body.input] == ["iter", "cond_in", "v_in"]
+        assert list(no_in_body.node[0].input) == ["v_in", "p_H"]
+
+        # rename_outputs=False, rename_edges=False, rename_value_infos=False, and all False
+        mid_model = self._make_if_model(
+            [
+                helper.make_node("Neg", ["X"], ["mid"], name="neg"),
+                helper.make_node("Add", ["mid", "mid"], ["T"], name="add"),
+            ],
+            [helper.make_node("Identity", ["X"], ["E"], name="id")],
+            then_vi=[helper.make_tensor_value_info("mid", TensorProto.FLOAT, [2])],
+            if_name="if_node",
+        )
+
+        no_out = compose.add_prefix(mid_model, "p_", rename_outputs=False)
+        checker.check_model(no_out, full_check=True)
+        assert [o.name for o in no_out.graph.output] == ["Y"]
+        assert [
+            o.name
+            for o in helper.get_node_attr_value(
+                no_out.graph.node[0], "then_branch"
+            ).output
+        ] == ["T"]
+        assert [
+            o.name
+            for o in helper.get_node_attr_value(
+                no_out.graph.node[0], "else_branch"
+            ).output
+        ] == ["E"]
+
+        no_edge = compose.add_prefix(mid_model, "p_", rename_edges=False)
+        checker.check_model(no_edge, full_check=True)
+        no_edge_then = helper.get_node_attr_value(no_edge.graph.node[0], "then_branch")
+        assert list(no_edge_then.node[0].input) == ["p_X"]
+        assert list(no_edge_then.node[0].output) == ["mid"]
+        assert [vi.name for vi in no_edge_then.value_info] == ["mid"]
+        assert list(no_edge_then.node[1].output) == ["p_T"]
+
+        no_vi = compose.add_prefix(
+            mid_model, "p_", rename_edges=False, rename_value_infos=False
+        )
+        checker.check_model(no_vi, full_check=True)
+        no_vi_then = helper.get_node_attr_value(no_vi.graph.node[0], "then_branch")
+        assert list(no_vi_then.node[0].output) == ["mid"]
+        assert [vi.name for vi in no_vi_then.value_info] == ["mid"]
+
+        unchanged = compose.add_prefix(
+            mid_model,
+            "p_",
+            rename_nodes=False,
+            rename_edges=False,
+            rename_inputs=False,
+            rename_outputs=False,
+            rename_initializers=False,
+            rename_value_infos=False,
+            rename_functions=False,
+        )
+        assert unchanged == mid_model
+
+    def test_add_prefix_subgraph_name_map_isolation(self) -> None:
+        """Subgraph-local names must not leak to outer/sibling graphs or be renamed by unrelated outer entries."""
+        # Case 1: Subgraph intermediate edge named Y (same as outer output Y)
+        edge_out_model = self._make_if_model(
+            [
+                helper.make_node("Neg", ["X"], ["Y"]),
+                helper.make_node("Identity", ["Y"], ["T"]),
+            ],
+            [helper.make_node("Identity", ["X"], ["E"])],
+        )
+        prefixed_out = compose.add_prefix(
+            edge_out_model, "p_", rename_outputs=False, rename_edges=True
+        )
+        checker.check_model(prefixed_out, full_check=True)
+        assert [o.name for o in prefixed_out.graph.output] == ["Y"]
+        assert list(prefixed_out.graph.node[0].output) == ["Y"]
+        then_out = helper.get_node_attr_value(prefixed_out.graph.node[0], "then_branch")
+        assert list(then_out.node[0].output) == ["p_Y"]
+
+        # Case 2: Subgraph node.output Y vs outer output Y under rename_edges=False, rename_outputs=True
+        prefixed_edge_off = compose.add_prefix(
+            edge_out_model, "p_", rename_edges=False, rename_outputs=True
+        )
+        checker.check_model(prefixed_edge_off, full_check=True)
+        assert [o.name for o in prefixed_edge_off.graph.output] == ["p_Y"]
+        then_edge_off = helper.get_node_attr_value(
+            prefixed_edge_off.graph.node[0], "then_branch"
+        )
+        assert [o.name for o in then_edge_off.output] == ["p_T"]
+        assert list(then_edge_off.node[0].output) == ["Y"]
+
+        # Case 3: Sibling then_branch intermediate edge W vs else_branch local initializer W
+        w_init = helper.make_tensor("W", TensorProto.FLOAT, [2], [1.0, 2.0])
+        sibling_model = self._make_if_model(
+            [
+                helper.make_node("Neg", ["X"], ["W"]),
+                helper.make_node("Identity", ["W"], ["T"]),
+            ],
+            [helper.make_node("Add", ["X", "W"], ["E"])],
+            else_inits=[w_init],
+        )
+        prefixed_sib = compose.add_prefix(
+            sibling_model, "p_", rename_initializers=False, rename_edges=True
+        )
+        checker.check_model(prefixed_sib, full_check=True)
+        sib_then = helper.get_node_attr_value(prefixed_sib.graph.node[0], "then_branch")
+        sib_else = helper.get_node_attr_value(prefixed_sib.graph.node[0], "else_branch")
+        assert list(sib_then.node[0].output) == ["p_W"]
+        assert [i.name for i in sib_else.initializer] == ["W"]
+        assert list(sib_else.node[0].input) == ["p_X", "W"]
+
+        # Case 4: Outer post-If intermediate edge W vs then_branch local initializer W
+        post_model = self._make_if_model(
+            [helper.make_node("Add", ["X", "W"], ["T"])],
+            [helper.make_node("Identity", ["X"], ["E"])],
+            then_inits=[w_init],
+            extra_outer_nodes=[
+                helper.make_node("Identity", ["Y"], ["W"]),
+                helper.make_node("Neg", ["W"], ["Z"]),
+            ],
+            outer_output="Z",
+        )
+        prefixed_post = compose.add_prefix(
+            post_model, "p_", rename_initializers=False, rename_edges=True
+        )
+        checker.check_model(prefixed_post, full_check=True)
+        post_then = helper.get_node_attr_value(
+            prefixed_post.graph.node[0], "then_branch"
+        )
+        assert list(prefixed_post.graph.node[1].output) == ["p_W"]
+        assert [i.name for i in post_then.initializer] == ["W"]
+        assert list(post_then.node[0].input) == ["p_X", "W"]
+
+        # Case 5: Subgraph input v_in vs outer post-Loop edge v_in under rename_inputs=False
+        loop_body = helper.make_graph(
+            [
+                helper.make_node("Identity", ["v_in"], ["v_out"]),
+                helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+            ],
+            "loop_body",
+            [
+                helper.make_tensor_value_info("iter", TensorProto.INT64, []),
+                helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_in", TensorProto.FLOAT, [2]),
+            ],
+            [
+                helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("v_out", TensorProto.FLOAT, [2]),
+            ],
+        )
+        loop_post_model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Loop", ["M", "cond", "X"], ["Y"], body=loop_body),
+                    helper.make_node("Identity", ["Y"], ["v_in"]),
+                    helper.make_node("Neg", ["v_in"], ["Z"]),
+                ],
+                "main",
+                [
+                    helper.make_tensor_value_info("M", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, [2]),
+                ],
+                [helper.make_tensor_value_info("Z", TensorProto.FLOAT, [2])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(loop_post_model, full_check=True)
+        prefixed_loop = compose.add_prefix(
+            loop_post_model, "p_", rename_inputs=False, rename_edges=True
+        )
+        checker.check_model(prefixed_loop, full_check=True)
+        assert list(prefixed_loop.graph.node[1].output) == ["p_v_in"]
+        loop_iso_body = helper.get_node_attr_value(prefixed_loop.graph.node[0], "body")
+        assert [i.name for i in loop_iso_body.input] == ["iter", "cond_in", "v_in"]
+        assert list(loop_iso_body.node[0].input) == ["v_in"]
+
+        # Case 6: Subgraph sparse_initializer vs outer post-If edge S_values under rename_initializers=False
+        sparse_s = _make_sparse_tensor("S")
+        sparse_post_model = self._make_if_model(
+            [helper.make_node("Identity", ["X"], ["T"])],
+            [helper.make_node("Identity", ["X"], ["E"])],
+            then_sparse_inits=[sparse_s],
+            extra_outer_nodes=[
+                helper.make_node("Identity", ["Y"], ["S_values"]),
+                helper.make_node("Neg", ["S_values"], ["Z"]),
+            ],
+            outer_output="Z",
+        )
+        prefixed_sparse = compose.add_prefix(
+            sparse_post_model, "p_", rename_initializers=False, rename_edges=True
+        )
+        checker.check_model(prefixed_sparse, full_check=True)
+        assert list(prefixed_sparse.graph.node[1].output) == ["p_S_values"]
+        sparse_then = helper.get_node_attr_value(
+            prefixed_sparse.graph.node[0], "then_branch"
+        )
+        assert sparse_then.sparse_initializer[0].values.name == "S_values"
+        assert sparse_then.sparse_initializer[0].indices.name == "S_idx"
+
+    def test_add_prefix_sparse_indices_do_not_shadow_outer_value_in_nested_if(
+        self,
+    ) -> None:
+        """Unused sparse_initializer.indices.name must not hide outer value mappings."""
+        sparse_values = helper.make_tensor("unused_vals", TensorProto.FLOAT, [1], [1.0])
+        sparse_indices = helper.make_tensor("p_X", TensorProto.INT64, [1], [0])
+        unused_sparse = helper.make_sparse_tensor(sparse_values, sparse_indices, [2])
+
+        inner_if = helper.make_node(
+            "If",
+            ["C2"],
+            ["inner_out"],
+            then_branch=helper.make_graph(
+                [helper.make_node("Identity", ["p_X"], ["inner_t"])],
+                "inner_then",
+                [],
+                [helper.make_tensor_value_info("inner_t", TensorProto.FLOAT, [])],
+            ),
+            else_branch=helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["inner_e"],
+                        value=helper.make_tensor("c_e", TensorProto.FLOAT, [], [9.0]),
+                    )
+                ],
+                "inner_else",
+                [],
+                [helper.make_tensor_value_info("inner_e", TensorProto.FLOAT, [])],
+            ),
+        )
+        outer_if = helper.make_node(
+            "If",
+            ["C1"],
+            ["Y"],
+            then_branch=helper.make_graph(
+                [inner_if],
+                "outer_then",
+                [],
+                [helper.make_tensor_value_info("inner_out", TensorProto.FLOAT, [])],
+                sparse_initializer=[unused_sparse],
+            ),
+            else_branch=helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["outer_e"],
+                        value=helper.make_tensor("c_oe", TensorProto.FLOAT, [], [5.0]),
+                    )
+                ],
+                "outer_else",
+                [],
+                [helper.make_tensor_value_info("outer_e", TensorProto.FLOAT, [])],
+            ),
+        )
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["p_X"],
+                        value=helper.make_tensor("c_px", TensorProto.FLOAT, [], [7.0]),
+                    ),
+                    outer_if,
+                ],
+                "main",
+                [
+                    helper.make_tensor_value_info("C1", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("C2", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("X", TensorProto.FLOAT, []),
+                ],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [])],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        checker.check_model(model, full_check=True)
+
+        def _eval_without_unused_sparse(
+            m: ModelProto, feeds: dict[str, np.ndarray]
+        ) -> np.ndarray:
+            # Strip the unused sparse_initializer before invoking ReferenceEvaluator,
+            # which passes SparseTensorProto to uses_external_data().
+            copy = ModelProto()
+            copy.CopyFrom(m)
+            del helper.get_node_attr_value(
+                copy.graph.node[1], "then_branch"
+            ).sparse_initializer[:]
+            return ReferenceEvaluator(copy).run(None, feeds)[0]
+
+        orig_out = _eval_without_unused_sparse(
+            model,
+            {
+                "C1": np.array(True),
+                "C2": np.array(True),
+                "X": np.array(2.0, dtype=np.float32),
+            },
+        )
+        assert float(orig_out) == 7.0
+
+        prefixed = compose.add_prefix(model, "p_")
+        checker.check_model(prefixed, full_check=True)
+        outer_then = helper.get_node_attr_value(prefixed.graph.node[1], "then_branch")
+        inner_then = helper.get_node_attr_value(outer_then.node[0], "then_branch")
+        assert outer_then.sparse_initializer[0].values.name == "p_unused_vals"
+        assert outer_then.sparse_initializer[0].indices.name == "p_p_X"
+        assert list(inner_then.node[0].input) == ["p_p_X"]
+        prefixed_out = _eval_without_unused_sparse(
+            prefixed,
+            {
+                "p_C1": np.array(True),
+                "p_C2": np.array(True),
+                "p_X": np.array(2.0, dtype=np.float32),
+            },
+        )
+        assert float(prefixed_out) == 7.0
+
+        prefixed_keep_init = compose.add_prefix(model, "p_", rename_initializers=False)
+        checker.check_model(prefixed_keep_init, full_check=True)
+        keep_then = helper.get_node_attr_value(
+            prefixed_keep_init.graph.node[1], "then_branch"
+        )
+        keep_inner_then = helper.get_node_attr_value(keep_then.node[0], "then_branch")
+        assert keep_then.sparse_initializer[0].values.name == "unused_vals"
+        assert keep_then.sparse_initializer[0].indices.name == "p_X"
+        assert list(keep_inner_then.node[0].input) == ["p_p_X"]
+        keep_out = _eval_without_unused_sparse(
+            prefixed_keep_init,
+            {
+                "p_C1": np.array(True),
+                "p_C2": np.array(True),
+                "p_X": np.array(2.0, dtype=np.float32),
+            },
+        )
+        assert float(keep_out) == 7.0
+
+        # Absent optional indices submessage must stay unset after prefixing.
+        no_idx_model = ModelProto()
+        no_idx_model.CopyFrom(model)
+        no_idx_then = helper.get_node_attr_value(
+            no_idx_model.graph.node[1], "then_branch"
+        )
+        no_idx_then.sparse_initializer[0].ClearField("indices")
+        prefixed_no_idx = compose.add_prefix(no_idx_model, "p_")
+        prefixed_no_idx_then = helper.get_node_attr_value(
+            prefixed_no_idx.graph.node[1], "then_branch"
+        )
+        assert prefixed_no_idx_then.sparse_initializer[0].values.name == "p_unused_vals"
+        assert not prefixed_no_idx_then.sparse_initializer[0].HasField("indices")
+
+    def test_add_prefix_rename_edges_false_with_value_info_in_if_loop(self) -> None:
+        """value_info renaming must not rewrite node outputs when rename_edges=False."""
+
+        def _build_inferred_model(const_name: str) -> ModelProto:
+            loop_body = helper.make_graph(
+                [
+                    helper.make_node("Add", ["v_in", "v_in"], ["v_out"]),
+                    helper.make_node("Less", ["iter_num", const_name], ["cond_out"]),
+                ],
+                "loop_body",
+                [
+                    helper.make_tensor_value_info("iter_num", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("v_in", TensorProto.FLOAT, []),
+                ],
+                [
+                    helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("v_out", TensorProto.FLOAT, []),
+                ],
+            )
+            then_branch = helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        [const_name],
+                        value=helper.make_tensor("c_limit", TensorProto.INT64, [], [2]),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["max_trips"],
+                        value=helper.make_tensor("c_mt", TensorProto.INT64, [], [10]),
+                    ),
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["init_cond"],
+                        value=helper.make_tensor("c_ic", TensorProto.BOOL, [], [True]),
+                    ),
+                    helper.make_node(
+                        "Loop",
+                        ["max_trips", "init_cond", "X"],
+                        ["then_out"],
+                        body=loop_body,
+                    ),
+                ],
+                "then_branch",
+                [],
+                [helper.make_tensor_value_info("then_out", TensorProto.FLOAT, [])],
+            )
+            else_branch = helper.make_graph(
+                [helper.make_node("Identity", ["X"], ["else_out"])],
+                "else_branch",
+                [],
+                [helper.make_tensor_value_info("else_out", TensorProto.FLOAT, [])],
+            )
+            model = helper.make_model(
+                helper.make_graph(
+                    [
+                        helper.make_node(
+                            "If",
+                            ["C"],
+                            ["Y"],
+                            then_branch=then_branch,
+                            else_branch=else_branch,
+                        )
+                    ],
+                    "main",
+                    [
+                        helper.make_tensor_value_info("C", TensorProto.BOOL, []),
+                        helper.make_tensor_value_info("X", TensorProto.FLOAT, []),
+                        helper.make_tensor_value_info("N", TensorProto.INT64, []),
+                    ],
+                    [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [])],
+                ),
+                opset_imports=[helper.make_opsetid("", 18)],
+                ir_version=9,
+            )
+            inferred = shape_inference.infer_shapes(model)
+            checker.check_model(inferred, full_check=True)
+            return inferred
+
+        def _get_then_and_less(m: ModelProto) -> tuple[GraphProto, NodeProto]:
+            then_g = helper.get_node_attr_value(m.graph.node[0], "then_branch")
+            loop_body_g = helper.get_node_attr_value(then_g.node[3], "body")
+            return then_g, loop_body_g.node[1]
+
+        colliding = _build_inferred_model("p_N")
+        then_colliding_inferred, _ = _get_then_and_less(colliding)
+        assert "p_N" in [vi.name for vi in then_colliding_inferred.value_info]
+        for n_val in (2, 1, 0):
+            orig = ReferenceEvaluator(colliding).run(
+                None,
+                {
+                    "C": np.array(True),
+                    "X": np.array(2.0, dtype=np.float32),
+                    "N": np.array(n_val, dtype=np.int64),
+                },
+            )[0]
+            assert float(orig) == 16.0
+
+        # Colliding N / p_N with rename_edges=False must not split producer & consumer via value_info;
+        # it fails loudly with an SSA ValidationError just like non-shape-inferred graphs.
+        prefixed_colliding = compose.add_prefix(colliding, "p_", rename_edges=False)
+        then_g, less_node = _get_then_and_less(prefixed_colliding)
+        assert list(then_g.node[0].output) == ["p_N"]
+        assert list(less_node.input) == ["p_iter_num", "p_N"]
+        assert [vi.name for vi in then_g.value_info] == [
+            "p_N",
+            "max_trips",
+            "init_cond",
+        ]
+        with pytest.raises(checker.ValidationError, match="SSA"):
+            checker.check_model(prefixed_colliding, full_check=True)
+
+        # Colliding N / p_N with default rename_edges=True keeps producer & consumer in sync.
+        prefixed_default = compose.add_prefix(colliding, "p_")
+        checker.check_model(prefixed_default, full_check=True)
+        then_def, less_def = _get_then_and_less(prefixed_default)
+        assert list(then_def.node[0].output) == ["p_p_N"]
+        assert list(less_def.input) == ["p_iter_num", "p_p_N"]
+        assert [vi.name for vi in then_def.value_info] == [
+            "p_p_N",
+            "p_max_trips",
+            "p_init_cond",
+        ]
+        for n_val in (2, 1, 0):
+            got = ReferenceEvaluator(prefixed_default).run(
+                None,
+                {
+                    "p_C": np.array(True),
+                    "p_X": np.array(2.0, dtype=np.float32),
+                    "p_N": np.array(n_val, dtype=np.int64),
+                },
+            )[0]
+            assert float(got) == 16.0
+
+        # Non-colliding N / limit with rename_edges=False preserves unrenamed edges and semantics.
+        non_colliding = _build_inferred_model("limit")
+        then_nc_inferred, _ = _get_then_and_less(non_colliding)
+        assert "limit" in [vi.name for vi in then_nc_inferred.value_info]
+        prefixed_non_colliding = compose.add_prefix(
+            non_colliding, "p_", rename_edges=False
+        )
+        checker.check_model(prefixed_non_colliding, full_check=True)
+        then_nc, less_nc = _get_then_and_less(prefixed_non_colliding)
+        assert list(then_nc.node[0].output) == ["limit"]
+        assert list(less_nc.input) == ["p_iter_num", "limit"]
+        assert [vi.name for vi in then_nc.value_info] == [
+            "limit",
+            "max_trips",
+            "init_cond",
+        ]
+        for n_val in (2, 1, 0):
+            got = ReferenceEvaluator(prefixed_non_colliding).run(
+                None,
+                {
+                    "p_C": np.array(True),
+                    "p_X": np.array(2.0, dtype=np.float32),
+                    "p_N": np.array(n_val, dtype=np.int64),
+                },
+            )[0]
+            assert float(got) == 16.0
+
+    def test_add_prefix_value_info_does_not_hijack_unrenamed_input(self) -> None:
+        """Unrenamed local value_info must not be prefixed onto an unrelated input."""
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node(
+                        "Constant",
+                        [],
+                        ["foo"],
+                        value=helper.make_tensor("c_foo", TensorProto.INT64, [], [3]),
+                    ),
+                    helper.make_node("Identity", ["p_foo"], ["out_f"]),
+                    helper.make_node("Identity", ["foo"], ["out_i"]),
+                ],
+                "main",
+                [helper.make_tensor_value_info("p_foo", TensorProto.FLOAT, [4])],
+                [
+                    helper.make_tensor_value_info("out_f", TensorProto.FLOAT, [4]),
+                    helper.make_tensor_value_info("out_i", TensorProto.INT64, []),
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+            ir_version=9,
+        )
+        inferred = shape_inference.infer_shapes(model)
+        assert [vi.name for vi in inferred.graph.value_info] == ["foo"]
+        checker.check_model(inferred, full_check=True)
+
+        prefixed = compose.add_prefix(
+            inferred, "p_", rename_inputs=False, rename_edges=False
+        )
+        checker.check_model(prefixed, full_check=True)
+        assert [i.name for i in prefixed.graph.input] == ["p_foo"]
+        assert list(prefixed.graph.node[0].output) == ["foo"]
+        assert [vi.name for vi in prefixed.graph.value_info] == ["foo"]
+        evaluator = ReferenceEvaluator(prefixed)
+        assert evaluator.all_types_["p_foo"].tensor_type.elem_type == TensorProto.FLOAT
+        out_f, out_i = evaluator.run(None, {"p_foo": np.arange(4, dtype=np.float32)})
+        np.testing.assert_array_equal(out_f, np.arange(4, dtype=np.float32))
+        assert int(out_i) == 3
 
     def test_add_prefix_all(self) -> None:
         """Tests prefixing all names in the graph"""
