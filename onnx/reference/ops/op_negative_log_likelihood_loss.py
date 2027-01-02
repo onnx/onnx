@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import math
+
 import ml_dtypes
 import numpy as np
 
@@ -48,8 +50,9 @@ def _compute_negative_log_likelihood_loss(
 
     # if input is 4-d and above, make it 3-d
     if len(input_shape) != 3:
-        x = x.reshape((N, C, -1))
-        target = target.reshape((N, -1))
+        D = math.prod(input_shape[2:])
+        x = x.reshape((N, C, D))
+        target = target.reshape((N, D))
 
     # Get a dimension from the reshaped input.
     # If the original input shape is [N, C, H, W],
