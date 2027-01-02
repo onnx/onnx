@@ -115,8 +115,7 @@ backend_test.exclude(
     "|test_range_float_type_positive_delta_expanded"
     "|test_range_float16_type_positive_delta_expanded"
     "|test_range_bfloat16_type_positive_delta_expanded"
-    "|test_range_int32_type_negative_delta_expanded"
-    "|test_scan_sum)"
+    "|test_range_int32_type_negative_delta_expanded)"
 )
 
 # LogSoftmax's opset-13/18 function bodies use Exp -> ReduceSum -> Log. Their

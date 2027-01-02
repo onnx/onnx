@@ -8,7 +8,83 @@ import numpy as np
 from onnx.reference.op_run import OpRun
 
 
-class Scan(OpRun):
+class Scan_8(OpRun):
+    """Scan-8 iterates over a batch of sequences with optional lengths."""
+
+    def need_context(self) -> bool:
+        return True
+
+    def _run(  # type: ignore[override]
+        self,
+        sequence_lens,
+        *args,
+        body=None,
+        directions=None,
+        num_scan_inputs=None,
+        context=None,
+        attributes=None,
+        bindings=None,
+    ):
+        if num_scan_inputs is None or not 0 < num_scan_inputs <= len(args):
+            raise ValueError("Scan requires at least one scan input.")
+        initial = args[:-num_scan_inputs]
+        scans = args[-num_scan_inputs:]
+        batch, steps = scans[0].shape[:2]
+        if any(x.shape[:2] != (batch, steps) for x in scans):
+            raise ValueError("Scan inputs must have the same batch and sequence sizes.")
+        if any(x.shape[0] != batch for x in initial):
+            raise ValueError("Scan initial states must match the input batch size.")
+        if directions is None:
+            directions = [0] * num_scan_inputs
+        if len(directions) != num_scan_inputs or any(
+            d not in (0, 1) for d in directions
+        ):
+            raise ValueError("Scan expects one direction (0 or 1) per scan input.")
+        if sequence_lens is None:
+            sequence_lens = np.full(batch, steps, dtype=np.int64)
+        elif sequence_lens.shape != (batch,) or np.any(
+            (sequence_lens < 0) | (sequence_lens > steps)
+        ):
+            raise ValueError("Invalid sequence lengths for Scan.")
+
+        final = [state.copy() for state in initial]
+        results = []
+        for b, length in enumerate(sequence_lens):
+            states = [np.asarray(state[b]) for state in initial]
+            for t in range(length):
+                # Reverse only the valid prefix of each sequence, before padding.
+                slices = [
+                    np.asarray(x[b, length - 1 - t if reverse else t])
+                    for x, reverse in zip(scans, directions, strict=True)
+                ]
+                feeds = dict(context or {})
+                feeds.update(zip(body.input_names, [*states, *slices], strict=True))
+                outputs = self._run_body(
+                    feeds, attributes=attributes, bindings=bindings
+                )
+                states = outputs[: len(initial)]
+                values = outputs[len(initial) :]
+                if values and not results:
+                    results = [
+                        np.full(
+                            (batch, steps, *value.shape),
+                            "" if value.dtype.kind in "OUS" else 0,
+                            dtype=value.dtype,
+                        )
+                        for value in values
+                    ]
+                for result, value in zip(results, values, strict=True):
+                    result[b, t] = value
+            for target, state in zip(final, states, strict=True):
+                target[b] = state
+        if not results and len(body.output_names) > len(initial):
+            raise RuntimeError(
+                "Cannot infer Scan output shapes without any iterations."
+            )
+        return self._check_and_fix_outputs(tuple(final + results))
+
+
+class Scan_9(OpRun):
     def __init__(self, onnx_node, run_params):
         OpRun.__init__(self, onnx_node, run_params)
         if not hasattr(self.body, "run"):
@@ -180,3 +256,7 @@ class Scan(OpRun):
         for res in results:
             states.append(np.concatenate(res, axis=0))
         return self._check_and_fix_outputs(tuple(states))
+
+
+# Keep the existing direct import for users of the unversioned implementation.
+Scan = Scan_9
