@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -362,3 +364,78 @@ class TestInliner:
             "Constant",
             "Identity",
         ]
+
+    def test_incremental_schema_inlining_preserves_semantics_and_order(self):
+        model = parser.parse_model(
+            """
+            <ir_version: 9, opset_import: [ "" : 20, "local" : 1 ]>
+            agraph (float[B, 2, 4] X, float[8] S, float[8] Bias) => (float[B, 8] Y) {
+                shape_c = Constant <value_ints = [-1, 8]> ()
+                r0 = Reshape (X, shape_c)
+                t0 = local.keep_a (r0)
+                t1 = LayerNormalization (t0, S, Bias)
+                t2 = local.drop_a (t1)
+                t3 = Gelu (t2)
+                t4 = LayerNormalization (t3, S, Bias)
+                t5 = local.keep_b (t4)
+                t6 = LayerNormalization (t5, S, Bias)
+                Y = local.drop_b (t6)
+            }
+
+            <opset_import: [ "" : 20 ], domain: "local">
+            keep_a (x) => (y) { y = Add(x, x) }
+
+            <opset_import: [ "" : 20 ], domain: "local">
+            drop_a (x) => (y) { y = Identity(x) }
+
+            <opset_import: [ "" : 20 ], domain: "local">
+            keep_b (x) => (y) { y = Neg(x) }
+
+            <opset_import: [ "" : 20 ], domain: "local">
+            drop_b (x) => (y) { y = Identity(x) }
+            """
+        )
+        feeds = {
+            "X": np.arange(24, dtype=np.float32).reshape(3, 2, 4) * 0.1,
+            "S": np.linspace(0.5, 1.5, 8, dtype=np.float32),
+            "Bias": np.linspace(-0.2, 0.2, 8, dtype=np.float32),
+        }
+
+        inlined = inliner.inline_selected_functions(
+            model,
+            [("local", "keep_a"), ("local", "keep_b")],
+            exclude=True,
+            inline_schema_functions=True,
+        )
+
+        checker.check_model(inlined, full_check=True)
+        assert [f.name for f in inlined.functions] == ["keep_a", "keep_b"]
+        op_types = {node.op_type for node in inlined.graph.node}
+        assert "LayerNormalization" not in op_types
+        assert "Gelu" not in op_types
+        assert "drop_a" not in op_types
+        assert "drop_b" not in op_types
+        np.testing.assert_allclose(
+            ReferenceEvaluator(inlined).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+            rtol=1e-5,
+            atol=1e-5,
+        )
+        unk_indices = sorted(
+            {
+                int(dim.dim_param.split("__")[1])
+                for vi in inlined.graph.value_info
+                if vi.HasField("type")
+                and vi.type.HasField("tensor_type")
+                and vi.type.tensor_type.HasField("shape")
+                for dim in vi.type.tensor_type.shape.dim
+                if dim.HasField("dim_param")
+                and re.fullmatch(r"unk__\d+", dim.dim_param)
+            }
+        )
+        assert unk_indices, (
+            "Expected anonymous symbolic dims from dynamic Reshape/LayerNormalization"
+        )
+        assert unk_indices == list(range(len(unk_indices))), (
+            f"Expected contiguous symbolic dim numbering from incremental inference, got {unk_indices}"
+        )

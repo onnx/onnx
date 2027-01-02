@@ -4,7 +4,10 @@
 
 #include "onnx/inliner/inliner.h"
 
+#include <algorithm>
 #include <functional>
+#include <limits>
+#include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -418,38 +421,407 @@ std::vector<std::string> GetUsedVars(const NodeProto& node) {
   return ComputeInputs(node).result;
 }
 
-using ConstNodeMap = std::unordered_map<std::string, const NodeProto*>;
+std::string GetFunctionIdentifier(const FunctionProto& function) {
+  const std::string& overload = function.overload();
+  if (overload.empty()) {
+    return function.domain() + ":" + function.name();
+  }
+  return function.domain() + ":" + function.name() + ":" + overload;
+}
 
-ConstNodeMap FindConstantNodes(const GraphProto& graph) {
-  ConstNodeMap result;
-  for (const NodeProto& node : graph.node()) {
-    // Malformed Constant nodes can have no outputs; do not index an absent
-    // protobuf field while collecting constants for function conversion.
-    if (IsOnnxDomain(node.domain()) && (node.op_type() == "Constant") && !node.output().empty()) {
-      result[node.output(0)] = &node;
+std::string GetFunctionIdentifier(const NodeProto& node) {
+  const std::string& overload = node.overload();
+  if (overload.empty()) {
+    return node.domain() + ":" + node.op_type();
+  }
+  return node.domain() + ":" + node.op_type() + ":" + overload;
+}
+
+template <class T>
+std::unordered_map<std::string, int> GetOpsetImportsForInference(const T& proto) {
+  std::unordered_map<std::string, int> opset_imports;
+  for (const auto& opset_import : proto.opset_import()) {
+    const int64_t version = opset_import.version();
+    if (version < 0 || version > std::numeric_limits<int>::max()) {
+      fail_shape_inference(
+          "Opset import version ", version, " for domain '", opset_import.domain(), "' is out of supported range");
+    }
+    opset_imports[opset_import.domain()] = static_cast<int>(version);
+  }
+  return opset_imports;
+}
+
+bool HasDimParam(const TypeProto& type) {
+  switch (type.value_case()) {
+    case TypeProto::kTensorType:
+      if (type.tensor_type().has_shape()) {
+        for (const auto& dim : type.tensor_type().shape().dim()) {
+          if (dim.has_dim_param()) {
+            return true;
+          }
+        }
+      }
+      return false;
+    case TypeProto::kSparseTensorType:
+      if (type.sparse_tensor_type().has_shape()) {
+        for (const auto& dim : type.sparse_tensor_type().shape().dim()) {
+          if (dim.has_dim_param()) {
+            return true;
+          }
+        }
+      }
+      return false;
+    case TypeProto::kSequenceType:
+      return HasDimParam(type.sequence_type().elem_type());
+    case TypeProto::kOptionalType:
+      return HasDimParam(type.optional_type().elem_type());
+    case TypeProto::kMapType:
+      return HasDimParam(type.map_type().value_type());
+    default:
+      return false;
+  }
+}
+
+// Maintains incremental shape inference, O(1) value type lookup, and O(1)
+// Constant node lookup over model.graph() as inlining appends finalized nodes,
+// value_infos, and initializers in topological order.
+class IncrementalModelState {
+ public:
+  explicit IncrementalModelState(ModelProto& model)
+      : graph_(*model.mutable_graph()),
+        opset_imports_(GetOpsetImportsForInference(model)),
+        ir_version_(model.ir_version()),
+        schema_registry_(OpSchemaRegistry::Instance()),
+        model_local_functions_map_(BuildLocalFunctionsMap(model)),
+        graph_inference_context_(
+            value_types_by_name_,
+            opset_imports_,
+            &symbol_table_,
+            model_local_functions_map_,
+            schema_registry_,
+            &generated_shape_data_by_name_,
+            ir_version_) {
+    symbol_table_.addFromGraph(graph_);
+    for (auto& vi : *graph_.mutable_value_info()) {
+      UpdateValueInfo(vi);
+      value_info_types_.emplace(vi.name(), &vi.type());
+    }
+    synced_value_infos_ = graph_.value_info_size();
+
+    for (auto& vi : *graph_.mutable_input()) {
+      UpdateValueInfo(vi);
+      input_types_.emplace(vi.name(), &vi.type());
+    }
+    for (auto& vi : *graph_.mutable_output()) {
+      UpdateValueInfo(vi);
+      output_types_.emplace(vi.name(), &vi.type());
+    }
+    Sync();
+  }
+
+  void Sync() {
+    // Sync newly appended value_info entries (e.g. propagated from inlined callees).
+    const int total_vis = graph_.value_info_size();
+    if (synced_value_infos_ < total_vis) {
+      GraphProto scratch_symbols;
+      for (int i = synced_value_infos_; i < total_vis; ++i) {
+        auto& vi = *graph_.mutable_value_info(i);
+        if (vi.has_type() && HasDimParam(vi.type())) {
+          *scratch_symbols.add_value_info() = vi;
+        }
+        UpdateValueInfo(vi);
+        value_info_types_.emplace(vi.name(), &vi.type());
+      }
+      if (scratch_symbols.value_info_size() > 0) {
+        symbol_table_.addFromGraph(scratch_symbols);
+      }
+      synced_value_infos_ = total_vis;
+    }
+
+    // Sync newly appended dense initializers (e.g. added by version conversion).
+    const int total_inits = graph_.initializer_size();
+    for (int i = synced_initializers_; i < total_inits; ++i) {
+      const auto& tp = graph_.initializer(i);
+      TypeProto initializer_type;
+      auto* tensor_type = initializer_type.mutable_tensor_type();
+      tensor_type->set_elem_type(tp.data_type());
+      auto* shape = tensor_type->mutable_shape();
+      for (int d = 0; d < tp.dims_size(); ++d) {
+        shape->add_dim()->set_dim_value(tp.dims(d));
+      }
+      ProcessInitializer(tp.name(), tp, initializer_type, input_data_by_name_);
+    }
+    synced_initializers_ = total_inits;
+
+    // Sync newly appended sparse initializers.
+    const int total_sparse_inits = graph_.sparse_initializer_size();
+    for (int i = synced_sparse_initializers_; i < total_sparse_inits; ++i) {
+      const auto& tp = graph_.sparse_initializer(i);
+      TypeProto initializer_type;
+      auto* sparse_type = initializer_type.mutable_sparse_tensor_type();
+      sparse_type->set_elem_type(tp.values().data_type());
+      auto* shape = sparse_type->mutable_shape();
+      for (int d = 0; d < tp.dims_size(); ++d) {
+        shape->add_dim()->set_dim_value(tp.dims(d));
+      }
+      ProcessInitializer(tp.values().name(), tp, initializer_type, input_sparse_data_by_name_);
+    }
+    synced_sparse_initializers_ = total_sparse_inits;
+
+    // Register any pre-existing symbols in newly appended subgraphs before
+    // inferring nodes in this batch, matching InferShapes' graph traversal order.
+    const int total_nodes = graph_.node_size();
+    for (int i = synced_nodes_; i < total_nodes; ++i) {
+      for (const auto& attr : graph_.node(i).attribute()) {
+        if (attr.has_g()) {
+          shape_inference::TraverseGraphsToAddExistingSymbols(attr.g(), symbol_table_);
+        }
+      }
+    }
+
+    // Infer shapes and track constants only for newly appended finalized nodes.
+    for (int i = synced_nodes_; i < total_nodes; ++i) {
+      auto& node = *graph_.mutable_node(i);
+      if (IsOnnxDomain(node.domain()) && node.op_type() == "Constant" && !node.output().empty()) {
+        constant_nodes_[node.output(0)] = &node;
+      }
+      ProcessNode(node);
+    }
+    synced_nodes_ = total_nodes;
+    synced_value_infos_ = graph_.value_info_size();
+  }
+
+  const TypeProto& GetType(const std::string& var) const {
+    if (auto it = value_info_types_.find(var); it != value_info_types_.end()) {
+      return *it->second;
+    }
+    if (auto it = input_types_.find(var); it != input_types_.end()) {
+      return *it->second;
+    }
+    if (auto it = output_types_.find(var); it != output_types_.end()) {
+      return *it->second;
+    }
+    ONNX_ASSERTM(false, "Type unknown for ", var)
+  }
+
+  const NodeProto* FindConstantNode(const std::string& var) const {
+    auto it = constant_nodes_.find(var);
+    return it != constant_nodes_.end() ? it->second : nullptr;
+  }
+
+ private:
+  static shape_inference::ModelLocalFunctionsMap BuildLocalFunctionsMap(const ModelProto& model) {
+    shape_inference::ModelLocalFunctionsMap map;
+    for (const auto& function_proto : model.functions()) {
+      static_cast<void>(GetOpsetImportsForInference(function_proto));
+      map.emplace(GetFunctionIdentifier(function_proto), &function_proto);
+    }
+    return map;
+  }
+
+  void UpdateValueInfo(ValueInfoProto& value_info) {
+    if (value_info.has_type() && value_info.type().value_case() != TypeProto::ValueCase::VALUE_NOT_SET) {
+      value_types_by_name_[value_info.name()] = value_info.mutable_type();
+    } else {
+      undefined_value_types_by_name_[value_info.name()] = value_info.mutable_type();
     }
   }
-  return result;
-}
 
-const TypeProto& GetType(const ModelProto& model, const std::string& var) {
-  for (const auto& vi : model.graph().value_info()) {
-    if (vi.name() == var)
-      return vi.type();
-  }
-  for (const auto& vi : model.graph().input()) {
-    if (vi.name() == var)
-      return vi.type();
-  }
-  for (const auto& vi : model.graph().output()) {
-    if (vi.name() == var)
-      return vi.type();
-  }
-  ONNX_ASSERTM(false, "Type unknown for ", var)
-}
+  void UpdateType(const std::string& name, TypeProto* inferred_type) {
+    if (inferred_type->value_case() == TypeProto::ValueCase::VALUE_NOT_SET) {
+      return;
+    }
+    shape_inference::MaterializeSymbolicShape(inferred_type, symbol_table_);
 
-void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto& function, int target_version) {
-  shape_inference::InferShapes(model);
+    auto iter = value_types_by_name_.find(name);
+    if (iter != value_types_by_name_.end()) {
+      shape_inference::mergeShapesAndTypes(*inferred_type, iter->second);
+    } else {
+      auto* p = graph_.add_value_info();
+      p->set_name(name);
+      *p->mutable_type() = *inferred_type;
+      TypeProto* added_type = p->mutable_type();
+      value_types_by_name_[name] = added_type;
+      value_info_types_.emplace(name, added_type);
+      auto undef_iter = undefined_value_types_by_name_.find(name);
+      if (undef_iter != undefined_value_types_by_name_.end()) {
+        *undef_iter->second = *inferred_type;
+      }
+    }
+  }
+
+  template <typename T>
+  void AddTemporaryConstant(const std::string& name, const T& vec, bool scalar = false) {
+    auto tensor = ToTensor(vec);
+    if (!scalar) {
+      tensor.add_dims(vec.size());
+    }
+    auto [it, _] = input_data_by_name_holder_.insert_or_assign(name, std::move(tensor));
+    input_data_by_name_[name] = &it->second;
+  }
+
+  void ProcessConstant(const NodeProto& n) {
+    if (IsOnnxDomain(n.domain()) && n.op_type() == "Constant" && n.output().size() == 1) {
+      const std::string& output_name = n.output(0);
+      for (const auto& attr : n.attribute()) {
+        if (attr.name() == "value") {
+          if (attr.type() == AttributeProto::TENSOR && attr.has_t()) {
+            input_data_by_name_[output_name] = &attr.t();
+          } else if (attr.type() == AttributeProto::SPARSE_TENSOR && attr.has_sparse_tensor()) {
+            input_sparse_data_by_name_[output_name] = &attr.sparse_tensor();
+          }
+        } else {
+          switch (attr.type()) {
+            case AttributeProto::INTS: {
+              std::vector<int64_t> ints{attr.ints().begin(), attr.ints().end()};
+              AddTemporaryConstant(output_name, ints);
+              break;
+            }
+            case AttributeProto::INT: {
+              std::vector<int64_t> ints({attr.i()});
+              AddTemporaryConstant(output_name, ints, true);
+              break;
+            }
+            case AttributeProto::FLOATS: {
+              std::vector<float> floats{attr.floats().begin(), attr.floats().end()};
+              AddTemporaryConstant(output_name, floats);
+              break;
+            }
+            case AttributeProto::FLOAT: {
+              std::vector<float> floats({attr.f()});
+              AddTemporaryConstant(output_name, floats, true);
+              break;
+            }
+            default:
+              break;
+          }
+        }
+      }
+    }
+  }
+
+  template <typename T>
+  void ProcessInitializer(
+      const std::string& name,
+      const T& tensor_value,
+      TypeProto& initializer_type,
+      std::unordered_map<std::string, const T*>& map) {
+    map[name] = &tensor_value;
+    auto iter = value_types_by_name_.find(name);
+    if (iter != value_types_by_name_.end()) {
+      shape_inference::checkShapesAndTypes(initializer_type, *iter->second);
+    } else if (ir_version_ >= 4) {
+      initializer_type_list_.push_back(std::move(initializer_type));
+      value_types_by_name_[name] = &initializer_type_list_.back();
+    }
+  }
+
+  void ProcessNode(NodeProto& n) {
+    auto dit = opset_imports_.find(n.domain());
+    if (dit == opset_imports_.end()) {
+      if (n.domain() == ONNX_DOMAIN) {
+        dit = opset_imports_.find(AI_ONNX_DOMAIN);
+      }
+      if (dit == opset_imports_.end()) {
+        fail_type_inference(
+            "Cannot infer type and shape for node name ",
+            n.name(),
+            ". No opset import for domain ",
+            n.domain(),
+            " optype ",
+            n.op_type());
+      }
+    }
+    const auto* const schema = schema_registry_->GetSchema(n.op_type(), dit->second, n.domain());
+    shape_inference::InferenceContextImpl ctx(
+        n,
+        value_types_by_name_,
+        input_data_by_name_,
+        input_sparse_data_by_name_,
+        options_,
+        &generated_shape_data_by_name_,
+        &graph_inference_context_);
+
+    ONNX_TRY {
+      if (schema != nullptr) {
+        if (schema->has_type_and_shape_inference_function()) {
+          schema->GetTypeAndShapeInferenceFunction()(ctx);
+        } else if (schema->HasFunction()) {
+          shape_inference::DataValueMap callee_values;
+          shape_inference::InferShapeForFunctionNode(
+              *schema->GetFunction(),
+              schema_registry_,
+              ctx,
+              options_,
+              model_local_functions_map_,
+              &symbol_table_,
+              &callee_values);
+        }
+      } else if (!model_local_functions_map_.empty()) {
+        auto iter = model_local_functions_map_.find(GetFunctionIdentifier(n));
+        if (iter != model_local_functions_map_.end()) {
+          shape_inference::DataValueMap callee_values;
+          shape_inference::InferShapeForFunctionNode(
+              *iter->second,
+              schema_registry_,
+              ctx,
+              options_,
+              model_local_functions_map_,
+              &symbol_table_,
+              &callee_values);
+        } else {
+          return;
+        }
+      } else {
+        return;
+      }
+      for (int i = 0; i < n.output_size(); ++i) {
+        if (!n.output(i).empty()) {
+          UpdateType(n.output(i), ctx.getOutputType(i));
+        }
+      }
+      ProcessConstant(n);
+    }
+    ONNX_CATCH(const ONNX_NAMESPACE::InferenceError&) {
+      // options_.error_mode == 0 matches InferShapes(model) default behavior.
+    }
+    ONNX_CATCH(const std::runtime_error& err) {
+      ONNX_HANDLE_EXCEPTION([&]() { fail_shape_inference(shape_inference::GetErrorWithNodeInfo(n, err)); });
+    }
+  }
+
+  GraphProto& graph_;
+  std::unordered_map<std::string, int> opset_imports_;
+  int64_t ir_version_;
+  const ISchemaRegistry* schema_registry_;
+  ShapeInferenceOptions options_{};
+  shape_inference::SymbolTableImpl symbol_table_;
+  shape_inference::ModelLocalFunctionsMap model_local_functions_map_;
+  shape_inference::DataValueMap generated_shape_data_by_name_;
+  std::unordered_map<std::string, TypeProto*> value_types_by_name_;
+  std::unordered_map<std::string, TypeProto*> undefined_value_types_by_name_;
+  std::unordered_map<std::string, const TypeProto*> value_info_types_;
+  std::unordered_map<std::string, const TypeProto*> input_types_;
+  std::unordered_map<std::string, const TypeProto*> output_types_;
+  std::unordered_map<std::string, const TensorProto*> input_data_by_name_;
+  std::unordered_map<std::string, TensorProto> input_data_by_name_holder_;
+  std::unordered_map<std::string, const SparseTensorProto*> input_sparse_data_by_name_;
+  std::list<TypeProto> initializer_type_list_;
+  std::unordered_map<std::string, const NodeProto*> constant_nodes_;
+  shape_inference::GraphInferenceContext graph_inference_context_;
+  int synced_value_infos_ = 0;
+  int synced_initializers_ = 0;
+  int synced_sparse_initializers_ = 0;
+  int synced_nodes_ = 0;
+};
+
+void ConvertVersion(
+    ModelProto& model,
+    IncrementalModelState& model_state,
+    const NodeProto& call_node,
+    FunctionProto& function,
+    int target_version) {
+  model_state.Sync();
 
   ModelProto function_as_model;
   function_as_model.set_ir_version(model.ir_version());
@@ -458,7 +830,6 @@ void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto
   GraphProto& graph = *function_as_model.mutable_graph();
   // The graph's inputs are all the variables used in the call_node.
   auto used_vars = GetUsedVars(call_node);
-  auto constant_node_map = FindConstantNodes(model.graph());
 
   RepeatedNodeProto& function_nodes = *function.mutable_node();
   RepeatedNodeProto& nodes = *graph.mutable_node();
@@ -468,12 +839,11 @@ void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto
   for (const auto& var : used_vars) {
     auto* new_input = inputs->Add();
     new_input->set_name(var);
-    *new_input->mutable_type() = GetType(model, var);
+    *new_input->mutable_type() = model_state.GetType(var);
     // Create a copy of constants used by the call_node.
     // We do not handle initializers-as-constants for now.
-    auto it = constant_node_map.find(var);
-    if (it != constant_node_map.end()) {
-      *nodes.Add() = *it->second;
+    if (const NodeProto* const_node = model_state.FindConstantNode(var); const_node != nullptr) {
+      *nodes.Add() = *const_node;
     }
   }
 
@@ -483,7 +853,7 @@ void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto
     if (!var.empty()) {
       auto* new_output = outputs->Add();
       new_output->set_name(var);
-      *new_output->mutable_type() = GetType(model, var);
+      *new_output->mutable_type() = model_state.GetType(var);
     }
   }
 
@@ -502,28 +872,24 @@ void ConvertVersion(ModelProto& model, const NodeProto& call_node, FunctionProto
     *model.mutable_graph()->mutable_sparse_initializer()->Add() = added_initializer;
 }
 
-int64_t GetDomainVersion(const ModelProto& model, const std::string& domain) {
-  for (const auto& opset : model.opset_import()) {
-    if (opset.domain() == domain) {
-      return opset.version();
+class HashFunctionIdSet : public FunctionIdSet {
+ public:
+  HashFunctionIdSet(FunctionIdVector&& function_ids, bool invert) : invert_(invert) {
+    for (auto& id : function_ids) {
+      function_ids_[std::move(id.first)].insert(std::move(id.second));
     }
   }
-  return 0;
-}
-
-class VectorSet : public FunctionIdSet {
- public:
-  VectorSet(FunctionIdVector&& function_ids, bool invert) : function_ids_(std::move(function_ids)), invert_(invert) {}
 
   bool Contains(const std::string& function_domain, const std::string& function_name) const override {
-    bool found = std::any_of(function_ids_.begin(), function_ids_.end(), [&](const auto& id) {
-      return id.first == function_domain && id.second == function_name;
-    });
+    bool found = false;
+    if (auto it = function_ids_.find(function_domain); it != function_ids_.end()) {
+      found = it->second.contains(function_name);
+    }
     return invert_ ? !found : found;
   }
 
  private:
-  FunctionIdVector function_ids_;
+  std::unordered_map<std::string, std::unordered_set<std::string>> function_ids_;
   bool invert_;
 };
 
@@ -551,6 +917,8 @@ struct InlinerImpl {
   const FunctionMap* function_map;
   const ISchemaRegistry* schema_registry = nullptr;
   NameGenerator name_generator;
+  std::unordered_map<std::string, int64_t> domain_versions;
+  std::unique_ptr<IncrementalModelState> model_state;
   int inline_count = 0;
 
   // Construct inliner for inlining call-sites inside main graph of a model.
@@ -563,9 +931,27 @@ struct InlinerImpl {
         to_inline(to_inline_),
         function_map(function_map_),
         schema_registry(schema_registry_),
-        name_generator(model_.graph()) {}
+        name_generator(model_.graph()) {
+    for (const auto& opset : model_.opset_import()) {
+      domain_versions.emplace(opset.domain(), opset.version());
+    }
+  }
 
   ~InlinerImpl() = default;
+
+  int64_t GetDomainVersion(const std::string& domain) const {
+    auto it = domain_versions.find(domain);
+    return it != domain_versions.end() ? it->second : 0;
+  }
+
+  IncrementalModelState& EnsureModelStateSynced() {
+    if (model_state == nullptr) {
+      model_state = std::make_unique<IncrementalModelState>(model);
+    } else {
+      model_state->Sync();
+    }
+    return *model_state;
+  }
 
   bool GetCallee(NodeProto& node, FunctionProto& callee, int64_t& target_version) {
     const std::string& domain = node.domain();
@@ -583,7 +969,7 @@ struct InlinerImpl {
       }
     }
     if (schema_registry != nullptr) {
-      const int domain_version = static_cast<int>(GetDomainVersion(model, domain));
+      const int domain_version = static_cast<int>(GetDomainVersion(domain));
       const auto* const op_schema = schema_registry->GetSchema(node.op_type(), domain_version, domain);
 
       if (op_schema == nullptr) {
@@ -603,13 +989,14 @@ struct InlinerImpl {
 
       // Check if this node has a schema defined function proto.
       if (op_schema->HasContextDependentFunction()) {
-        shape_inference::InferShapes(model); // TODO(ONNX): do shape inference incrementally
+        auto& state = EnsureModelStateSynced();
         std::vector<TypeProto> input_types;
+        input_types.reserve(static_cast<size_t>(node.input_size()));
         for (const auto& input : node.input()) {
           if (input.empty()) {
             input_types.emplace_back();
           } else {
-            input_types.emplace_back(GetType(model, input));
+            input_types.emplace_back(state.GetType(input));
           }
         }
         ONNX_NAMESPACE::FunctionBodyBuildContextImpl function_body_ctx(node, input_types);
@@ -643,17 +1030,20 @@ struct InlinerImpl {
         // Rename variable names in callee
         InliningRenamer::Rename(node, callee, "__" + std::to_string(++this->inline_count), this->name_generator);
         if (target_version != kNoConversion) {
-          ConvertVersion(model, node, callee, static_cast<int>(target_version));
+          ConvertVersion(model, EnsureModelStateSynced(), node, callee, static_cast<int>(target_version));
         }
-        std::unordered_set<std::string> actual_parameters;
-        for (const auto& x : node.input())
-          actual_parameters.insert(x);
-        for (const auto& x : node.output())
-          actual_parameters.insert(x);
-        // Append valueinfos of called function
-        for (const auto& callee_vi : callee.value_info()) {
-          if (!actual_parameters.contains(callee_vi.name())) {
-            *value_infos.Add() = callee_vi;
+        if (!callee.value_info().empty()) {
+          std::unordered_set<std::string> actual_parameters;
+          actual_parameters.reserve(static_cast<size_t>(node.input_size() + node.output_size()));
+          for (const auto& x : node.input())
+            actual_parameters.insert(x);
+          for (const auto& x : node.output())
+            actual_parameters.insert(x);
+          // Append valueinfos of called function
+          for (auto& callee_vi : *callee.mutable_value_info()) {
+            if (!actual_parameters.contains(callee_vi.name())) {
+              *value_infos.Add() = std::move(callee_vi);
+            }
           }
         }
         // Append nodes of called function
@@ -699,18 +1089,25 @@ struct InlinerImpl {
   // Erase every model-local function whose id appears in `inlined`.
   static void RemoveInlinedFunctions(ModelProto& model, const FunctionMap& inlined) {
     auto* local_functions = model.mutable_functions();
-    for (auto it = local_functions->begin(); it != local_functions->end();) {
-      if (inlined.contains(GetFunctionImplId(*it)))
-        it = local_functions->erase(it);
-      else
-        ++it;
+    int write = 0;
+    const int count = local_functions->size();
+    for (int read = 0; read < count; ++read) {
+      if (!inlined.contains(GetFunctionImplId(local_functions->Get(read)))) {
+        if (write != read) {
+          local_functions->SwapElements(write, read);
+        }
+        ++write;
+      }
+    }
+    if (write < count) {
+      local_functions->DeleteSubrange(write, count - write);
     }
   }
 
   static void InlineLocalFunctions(ModelProto& model, bool convert_version) {
     checker::check_function_call_cycles(model);
     FunctionIdVector empty_set;
-    VectorSet all_functions(std::move(empty_set), true);
+    HashFunctionIdSet all_functions(std::move(empty_set), true);
     OpsetMap model_imports(model);
     FunctionMap map;
 
@@ -785,7 +1182,7 @@ struct InlinerImpl {
 std::unique_ptr<FunctionIdSet> ONNX_NAMESPACE::inliner::FunctionIdSet::Create(
     FunctionIdVector&& function_ids,
     bool invert) {
-  return std::make_unique<VectorSet>(std::move(function_ids), invert);
+  return std::make_unique<HashFunctionIdSet>(std::move(function_ids), invert);
 }
 
 void InlineLocalFunctions(ModelProto& model, bool convert_version) {
