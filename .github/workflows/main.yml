@@ -59,8 +59,13 @@ jobs:
           echo "Completed $(wc -l < "$ORT_ML_COMPARISON_LOG") ai.onnx.ml comparisons with ONNX Runtime." >> "$GITHUB_STEP_SUMMARY"
 
   test:
+    # Keep the required PR check names; only reviewed upstream main uses secrets.
+    if: >-
+      ${{ !(github.repository == 'onnx/onnx' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || github.event_name == 'schedule' ||
+             github.event_name == 'workflow_dispatch')) }}
     name: Test ${{ matrix.os }}, ${{ matrix.python_version }}, ${{ matrix.protobuf_type }}, debug=${{ matrix.debug_build }}, unity_build=${{ matrix.unity_build }}, onnx_ml=${{ matrix.onnx_ml }}, autogen=${{ matrix.autogenerate_files }}${{ matrix.job_name_suffix }}
-    strategy:
+    strategy: &test-strategy
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
@@ -144,7 +149,7 @@ jobs:
             unity_build: 0
 
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &test-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -322,7 +327,14 @@ jobs:
               !(startsWith(matrix.os, 'windows') && matrix.debug_build == 1) }}
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          # A colon-prefixed branch permits public tokenless uploads, including
+          # same-repository PRs. Keep real main-branch uploads authenticated.
+          token: &codecov-token ${{ github.job == 'test-main' && secrets.CODECOV_TOKEN || '' }}
+          override_branch: &codecov-branch >-
+            ${{ github.event_name == 'pull_request' && format('pr{0}:{1}', github.event.number, github.head_ref) ||
+                (github.job != 'test-main' && format('ci:{0}', github.ref_name) || '') }}
+          override_commit: &codecov-commit ${{ github.event.pull_request.head.sha || github.sha }}
+          override_pr: &codecov-pr ${{ github.event.pull_request.number || '' }}
           files: coverage.xml
           disable_search: true
           plugins: noop
@@ -331,8 +343,14 @@ jobs:
         if: github.repository_owner == 'onnx' && !cancelled()
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          token: *codecov-token
+          override_branch: *codecov-branch
+          override_commit: *codecov-commit
+          override_pr: *codecov-pr
           report_type: test_results
+          files: junit.xml
+          disable_search: true
+          plugins: noop
 
       - name: Run Python tests with numpy<2.0 (win, mac)
         if: (matrix.python_version == '3.11') && (matrix.os == 'windows-latest' || matrix.os == 'macos-latest') && (matrix.debug_build != 1)
@@ -387,8 +405,24 @@ jobs:
               matrix.autogenerate_files == 0 }}
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          token: *codecov-token
+          override_branch: *codecov-branch
+          override_commit: *codecov-commit
+          override_pr: *codecov-pr
           files: cpp-coverage.xml
           disable_search: true
           plugins: noop
           flags: cpp
+
+  test-main:
+    if: >-
+      ${{ github.repository == 'onnx/onnx' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' ||
+           github.event_name == 'workflow_dispatch') }}
+    name: Main test ${{ matrix.os }}, ${{ matrix.python_version }}, ${{ matrix.protobuf_type }}, debug=${{ matrix.debug_build }}, unity_build=${{ matrix.unity_build }}, onnx_ml=${{ matrix.onnx_ml }}, autogen=${{ matrix.autogenerate_files }}${{ matrix.job_name_suffix }}
+    # Restrict this environment to the main branch and store CODECOV_TOKEN there,
+    # removing the repository-level copy. See docs/CIPipelines.md.
+    environment: codecov-main
+    strategy: *test-strategy
+    runs-on: ${{ matrix.os }}
+    steps: *test-steps

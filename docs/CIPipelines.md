@@ -18,6 +18,55 @@ SPDX-License-Identifier: Apache-2.0
 | [Require label](/.github/workflows/check_pr_label.yml) | Every PR | Requires at least one `topic:` or `module:` label (skipped for Dependabot PRs) |
 | [DCO](/.github/workflows/dco_merge_group.yml) | merge\_group | Placeholder DCO job required to enable the GitHub merge queue |
 
+### CI credentials and report uploads
+
+PRs, merge groups and manually dispatched feature branches run the test and
+lint jobs with read-only GitHub token permissions and no upload secrets or OIDC
+permission. CodeQL uses the same policy for PRs and manually dispatched feature
+branches. The required PR check names and test matrix are unchanged.
+The jobs for reviewed `onnx/onnx` main commits reuse the same steps and retain
+authenticated report uploads. A manual run on a different branch does not
+select those main jobs.
+
+Codecov receives PR reports without a token, with an explicit colon-prefixed
+branch name, commit SHA and PR number. This covers same-repository PRs as well
+as forks. Python coverage, C++ coverage and JUnit results use the same metadata;
+the C++ report retains its `cpp` flag. Authentication remains enabled for main
+uploads; do not disable Codecov authentication for the organization.
+
+GitHub permits SARIF uploads triggered by `pull_request` without granting
+`security-events: write`. Only the main lint and CodeQL jobs request that
+permission. Merge-group lint runs retain their SARIF in the `lint-results`
+artifact. Manually dispatched CodeQL runs on feature branches retain SARIF as
+`codeql-results-<language>` artifacts. The CodeQL language categories and the
+`lintrunner` category remain unchanged.
+
+#### Codecov environment setup
+
+Repository maintainers must complete the credential migration alongside this
+workflow change:
+
+1. Create the `codecov-main` environment and configure **Selected branches and
+   tags** with a single **branch** rule for `main`. Do not add PR refs or tag
+   rules. Configure the restriction before relying on the environment.
+2. Store the repository-scoped Codecov upload token as `CODECOV_TOKEN` in that
+   environment. GitHub does not expose existing secret values; obtain it from
+   the authorized Codecov configuration or the project's secret store.
+3. After the updated workflows are on main, verify a main upload using the
+   environment secret and remove the repository-level `CODECOV_TOKEN`. Also
+   check for organization secrets that expose the same credential. Leaving a
+   repository-level copy permits modified internal PR workflows to request it.
+4. Verify internal PR and fork coverage/JUnit/SARIF, merge-group required checks,
+   and main uploads. A feature-branch or PR run must not be able to enter the
+   `codecov-main` environment. Inventory other repository secrets separately.
+
+Until the migration is complete, the YAML change alone does not establish
+credential isolation. The repository's default token permissions also do not
+cap permissions explicitly requested by a modified workflow. Repository write
+access remains a trust boundary. Main builds intentionally retain access to
+their upload credential; separating their upload runner would be additional
+hardening against compromised build dependencies.
+
 ## Release Builds (1)
 
 | Workflow | When it runs | What it does |
