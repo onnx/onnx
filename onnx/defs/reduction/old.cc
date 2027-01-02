@@ -255,6 +255,9 @@ False instead of True.)DOC";
         axes.assign(axes_proto->ints().begin(), axes_proto->ints().end());
 
       for (int64_t& axe : axes) {
+        if (axe < -input_ndim || axe >= input_ndim) {
+          fail_shape_inference("axis must be in [-rank, rank-1]. input rank was ", input_ndim);
+        }
         if (axe < 0)
           axe += input_ndim;
       }

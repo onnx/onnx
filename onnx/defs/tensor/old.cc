@@ -3604,6 +3604,7 @@ ONNX_OPERATOR_SET_SCHEMA(
             }
           }
 
+          checkAxesRange(axes, input_ndim);
           std::transform(axes.begin(), axes.end(), axes.begin(), [&](int64_t axis) -> int64_t {
             return axis < 0 ? axis + input_ndim : axis;
           });
@@ -5794,6 +5795,12 @@ ONNX_OPERATOR_SET_SCHEMA(
               }
               if (input_shape.dim(i).dim_value() == 1) {
                 axes.push_back(i);
+              }
+            }
+          } else {
+            for (const auto axis : axes) {
+              if (axis < 0 || axis >= input_ndim) {
+                fail_shape_inference("axis must be in [0, rank-1]. input rank was ", input_ndim);
               }
             }
           }
