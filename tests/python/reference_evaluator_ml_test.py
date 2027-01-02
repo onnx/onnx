@@ -965,6 +965,18 @@ class TestReferenceEvaluatorAiOnnxMl:
         (actual,) = sess.run(None, {"X": x})
         assert_allclose(actual, expected_result, atol=1e-6)
 
+    @pytest.mark.skipif(not ONNX_ML, reason="onnx not compiled with ai.onnx.ml")
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int64, np.int32])
+    @pytest.mark.parametrize("aggregate_function", ["SUM", "AVERAGE", "MIN", "MAX"])
+    def test_tree_ensemble_regressor_output_is_float(self, dtype, aggregate_function):
+        x = np.array([[1], [3]], dtype=dtype)
+        model = self._get_test_tree_ensemble_regressor(aggregate_function)
+        sess = ReferenceEvaluator(model)
+        (expected,) = sess.run(None, {"X": x.astype(np.float32).repeat(3, axis=1)})
+        (actual,) = sess.run(None, {"X": x.repeat(3, axis=1)})
+        assert actual.dtype == np.float32
+        assert_allclose(actual, expected, atol=1e-6)
+
     @pytest.mark.parametrize(
         "rule, expected, opset5",
         tuple(
