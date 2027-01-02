@@ -479,7 +479,8 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
           [](OpSchema* op, const nb::bytes& bytes, const std::vector<nb::bytes>& input_types_bytes) -> nb::bytes {
             NodeProto proto{};
             ParseProtoFromPyBytesOrThrow(&proto, bytes);
-            if (op->HasContextDependentFunction()) {
+            const auto versions = op->context_dependent_function_opset_versions();
+            if (!versions.empty() && op->since_version() >= versions.front()) {
               std::vector<TypeProto> input_types = ParseProtoVector<TypeProto>(input_types_bytes);
               FunctionBodyBuildContextImpl ctx(proto, input_types);
               FunctionProto func_proto;
