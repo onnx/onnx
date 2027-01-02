@@ -30,9 +30,9 @@ class SelectedIndex:
     def __init__(
         self, batch_index: int = 0, class_index: int = 0, box_index: int = 0
     ) -> None:
-        self.batch_index_ = batch_index
-        self.class_index_ = class_index
-        self.box_index_ = box_index
+        self.batch_index_: int = batch_index
+        self.class_index_: int = class_index
+        self.box_index_: int = box_index
 
 
 def max_min(lhs: float, rhs: float) -> tuple[float, float]:
@@ -112,9 +112,9 @@ def suppress_by_iou(  # noqa: PLR0911
 
 
 class BoxInfo:
-    def __init__(self, score: float = 0, idx: int = -1):
-        self.score_ = score
-        self.idx_ = idx
+    def __init__(self, score: float = 0, idx: int = -1) -> None:
+        self.score_: float = score
+        self.idx_: int = idx
 
     def sort_key(self) -> tuple[float, int]:
         """Sorts by score, then by descending index (lower index is picked first)."""
@@ -163,7 +163,7 @@ class NonMaxSuppression(OpRun):
         max_output_boxes_per_class_tensor: np.ndarray | None,  # int
         iou_threshold_tensor: np.ndarray | None,  # float
         score_threshold_tensor: np.ndarray | None,  # float
-    ):
+    ) -> None:
         pc.boxes_data_ = boxes_tensor
         pc.scores_data_ = scores_tensor
 
