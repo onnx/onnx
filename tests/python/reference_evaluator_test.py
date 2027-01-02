@@ -8824,6 +8824,21 @@ class TestReferenceEvaluator:
         got = ref.run(None, {"data": data, "indices": indices, "updates": updates})
         assert_allclose(got[0], expected)
 
+    @pytest.mark.parametrize("opset", [7, 8])
+    def test_upsample_scales_attribute(self, opset: int) -> None:
+        node = make_node("Upsample", ["X"], ["Y"], scales=[1.0, 2.0])
+        graph = make_graph(
+            [node],
+            "upsample",
+            [make_tensor_value_info("X", TensorProto.FLOAT, [2, 2])],
+            [make_tensor_value_info("Y", TensorProto.FLOAT, [2, 4])],
+        )
+        model = make_model(graph, opset_imports=[make_opsetid("", opset)])
+        check_model(model, full_check=True)
+        x = np.array([[1, 2], [3, 4]], dtype=np.float32)
+        (y,) = ReferenceEvaluator(model).run(None, {"X": x})
+        assert_array_equal(y, [[1, 1, 2, 2], [3, 3, 4, 4]])
+
     @staticmethod
     def _run_resize(
         data: np.ndarray,
