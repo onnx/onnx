@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from onnx.reference.op_run import OpRun, RefAttrName
+from onnx.reference.op_run import OpRun, RefAttrName, SparseTensor
 
 
 def _check_dtype(val):
@@ -52,15 +52,13 @@ class Constant_11(ConstantCommon):
         if getattr(self, "sparse_value", None) is None:
             self.cst = self.value
         else:
-            self.cst = self.sparse_value
+            # Constant produces a dense tensor, sparse_value only stores it.
+            self.cst = self.sparse_value.to_dense()
         _check_dtype(self.cst)
 
-    def _run(self, **overridden_attributes):
-        if overridden_attributes and (
-            len(overridden_attributes) > 1
-            or "value" not in overridden_attributes
-            or id(overridden_attributes["value"]) != id(self.value)
-        ):
+    def _run(self, **overridden_attributes):  # noqa: ARG002
+        # OpRun.run passes every attribute of the node (value or sparse_value).
+        if self.has_linked_attribute:
             raise RuntimeError(
                 "Function attributes are not implemented for opset <= 11. Use opset > 12."
             )
@@ -71,9 +69,16 @@ class Constant_12(ConstantCommon):
     def __init__(self, onnx_node, run_params):
         ConstantCommon.__init__(self, onnx_node, run_params)
         if hasattr(self, "sparse_value") and self.sparse_value is not None:
+            # Constant produces a dense tensor, sparse_value only stores it.
             self.cst_name = "sparse_value"
-            self.cst = self.sparse_value
-            self.cst_convert = lambda v: v
+            self.cst = (
+                self.sparse_value
+                if isinstance(self.sparse_value, RefAttrName)
+                else self.sparse_value.to_dense()
+            )
+            self.cst_convert = lambda v: (
+                v.to_dense() if isinstance(v, SparseTensor) else v
+            )
         elif hasattr(self, "value") and self.value is not None:
             self.cst_name = "value"
             self.cst = self.value
