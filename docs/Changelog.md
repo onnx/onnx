@@ -30128,11 +30128,12 @@ This version of the operator has been available since version 24 of the default 
   if the destination type is not a float 8 type.
 
   * Casting from floating point to:
-    * floating point: +/- infinity if OOR (out of range).
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR (out of range).
     * fixed point: undefined if OOR.
     * bool: +/- 0.0 to False; all else to True.
   * Casting from fixed point to:
-    * floating point: +/- infinity if OOR. (+ infinity in the case of uint)
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR.
+      (+ infinity in the case of uint)
     * fixed point: when OOR, discard higher bits and reinterpret (with respect to two's complement representation for
       signed types). For example, 200 (int16) -> -56 (int8).
     * bool: zero to False; nonzero to True.
@@ -31802,11 +31803,12 @@ This version of the operator has been available since version 25 of the default 
   if the destination type is not a float 8 type.
 
   * Casting from floating point to:
-    * floating point: +/- infinity if OOR (out of range).
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR (out of range).
     * fixed point: undefined if OOR.
     * bool: +/- 0.0 to False; all else to True.
   * Casting from fixed point to:
-    * floating point: +/- infinity if OOR. (+ infinity in the case of uint)
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR.
+      (+ infinity in the case of uint)
     * fixed point: when OOR, discard higher bits and reinterpret (with respect to two's complement representation for
       signed types). For example, 200 (int16) -> -56 (int8).
     * bool: zero to False; nonzero to True.
@@ -33445,11 +33447,12 @@ This version of the operator has been available since version 28 of the default 
   if the destination type is not a float 8 type.
 
   * Casting from floating point to:
-    * floating point: +/- infinity if OOR (out of range).
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR (out of range).
     * fixed point: undefined if OOR.
     * bool: +/- 0.0 to False; all else to True.
   * Casting from fixed point to:
-    * floating point: +/- infinity if OOR. (+ infinity in the case of uint)
+    * floating point: rounded to the nearest representable value, with ties to even (RNE); +/- infinity if OOR.
+      (+ infinity in the case of uint)
     * fixed point: when OOR, discard higher bits and reinterpret (with respect to two's complement representation for
       signed types). For example, 200 (int16) -> -56 (int8).
     * bool: zero to False; nonzero to True.
