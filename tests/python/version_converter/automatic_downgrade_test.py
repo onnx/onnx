@@ -1626,3 +1626,92 @@ class TestAutomaticDowngrade(automatic_conversion_test_base.TestAutomaticConvers
             strict=True,
         ):
             assert_allclose(actual, expected)
+
+    @pytest.mark.parametrize(
+        ("attrs", "expected_attrs"),
+        [
+            ({}, {}),
+            ({"mode": "linear"}, {"mode": b"bilinear"}),
+            ({"mode": "nearest"}, {"mode": b"nearest"}),
+            (
+                {"mode": "cubic", "padding_mode": "border", "align_corners": 1},
+                {"mode": b"bicubic", "padding_mode": b"border", "align_corners": 1},
+            ),
+        ],
+    )
+    def test_grid_sample_20_to_19(self, attrs, expected_attrs) -> None:
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("GridSample", ["x", "grid"], ["y"], **attrs)],
+                "grid_sample",
+                [
+                    helper.make_tensor_value_info(
+                        "x", onnx.TensorProto.FLOAT, [1, 1, 4, 4]
+                    ),
+                    helper.make_tensor_value_info(
+                        "grid", onnx.TensorProto.FLOAT, [1, 2, 3, 2]
+                    ),
+                ],
+                [
+                    helper.make_tensor_value_info(
+                        "y", onnx.TensorProto.FLOAT, [1, 1, 2, 3]
+                    )
+                ],
+            ),
+            opset_imports=[helper.make_opsetid("", 20)],
+        )
+
+        converted = onnx.version_converter.convert_version(model, 19)
+
+        onnx.checker.check_model(converted, full_check=True)
+        converted_attrs = {
+            a.name: helper.get_attribute_value(a)
+            for a in converted.graph.node[0].attribute
+        }
+        assert converted_attrs == expected_attrs
+        feeds = {
+            "x": np.arange(16, dtype=np.float32).reshape(1, 1, 4, 4) ** 2,
+            "grid": np.linspace(-1.1, 0.9, 12, dtype=np.float32).reshape(1, 2, 3, 2),
+        }
+        assert_allclose(
+            ReferenceEvaluator(converted).run(None, feeds)[0],
+            ReferenceEvaluator(model).run(None, feeds)[0],
+        )
+
+    @pytest.mark.parametrize(
+        ("x_type", "grid_type"),
+        [
+            ("float[1, 1, 4]", "float[1, 3, 1]"),
+            ("float[1, 1, 4, 4, 4]", "float[1, 2, 2, 2, 3]"),
+            ("float", "float[1, 2, 3, 2]"),
+        ],
+    )
+    def test_grid_sample_20_to_19_requires_rank_4(self, x_type, grid_type) -> None:
+        model = onnx.parser.parse_model(f"""
+            <ir_version: 9, opset_import: ["" : 20]>
+            grid_sample ({x_type} x, {grid_type} grid) => (float y) {{
+                y = GridSample (x, grid)
+            }}
+        """)
+        # "float" parses as a scalar here, so an unknown rank needs the shape cleared.
+        model.graph.output[0].type.tensor_type.ClearField("shape")
+        if x_type == "float":
+            model.graph.input[0].type.tensor_type.ClearField("shape")
+
+        with pytest.raises(RuntimeError, match="known rank 4"):
+            onnx.version_converter.convert_version(model, 19)
+
+    def test_grid_sample_20_to_19_without_inputs(self) -> None:
+        # Shape inference rejects this at the top level, but not inside a branch.
+        model = onnx.parser.parse_model("""
+            <ir_version: 9, opset_import: ["" : 20]>
+            g (bool c) => (float[1, 1, 2, 2] y) {
+                y = If (c) <
+                    then_branch = a () => (float[1, 1, 2, 2] t) { t = GridSample () },
+                    else_branch = b () => (float[1, 1, 2, 2] e) { e = GridSample () }
+                >
+            }
+        """)
+
+        with pytest.raises(RuntimeError, match="two inputs"):
+            onnx.version_converter.convert_version(model, 19)
