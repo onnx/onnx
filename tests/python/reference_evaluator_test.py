@@ -3849,6 +3849,20 @@ class TestReferenceEvaluator:
         assert_array_equal(scatter_mean(data, update_pairs), data)
         assert traversals == expected_traversals
 
+    def test_tensor_scatter_circular_large_write_index(self):
+        node = make_node(
+            "TensorScatter", ["past", "update", "indices"], ["present"], mode="circular"
+        )
+        feeds = {
+            "past": np.zeros((2, 1, 3, 1), dtype=np.float32),
+            "update": np.array([3, 8, 5, 7], dtype=np.float32).reshape(2, 1, 2, 1),
+            "indices": np.array([np.iinfo(np.int64).max, 2], dtype=np.int64),
+        }
+        # INT64_MAX is 1 modulo 3. The second batch wraps from slot 2 to 0.
+        expected = np.array([[0, 3, 8], [7, 0, 5]], dtype=np.float32)
+        (present,) = ReferenceEvaluator(node).run(None, feeds)
+        assert_array_equal(present, expected.reshape(2, 1, 3, 1))
+
     def test_scatter_elements(self):
         X = make_tensor_value_info("X", TensorProto.FLOAT, [None, None])
         Ind = make_tensor_value_info("I", TensorProto.INT64, [None, None])
