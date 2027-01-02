@@ -13,10 +13,10 @@ SPDX-License-Identifier: Apache-2.0
 | [CI](/.github/workflows/main.yml) | Every PR, merge_group, push to main, daily (midnight UTC) | C++ and Python tests across Linux, Windows, macOS; Python 3.11–3.14 (including free-threading variants); doc generation; proto generation; node test generation; reports Python coverage and a separate GCC C++ coverage report to Codecov. The job summary of the C++ coverage job shows statement and branch coverage for Python and C++. |
 | [CI / Compare ReferenceEvaluator with ONNX Runtime](/.github/workflows/main.yml) | Every PR, merge_group, push to main, daily, manual | Runs the Python reference evaluator tests against the ONNX Runtime CPU wheel on Ubuntu. Reports the number of completed `ai.onnx.ml` comparisons and fails if none run. |
 | [Windows\_No\_Exception\_CI](/.github/workflows/win_no_exception_ci.yml) | Push and PR to main and rel-\* | C++ tests compiled without exceptions; selective schema loading |
-| [Lint / Enforce style](/.github/workflows/lint.yml) | Every PR | Required — runs lintrunner (ruff, mypy, clang-format, etc.) and verifies auto-generated files are up to date |
+| [Lint / Enforce style](/.github/workflows/lint.yml) | Every PR, merge_group, push to main | Required — runs lintrunner (ruff, mypy, clang-format, etc.) and verifies auto-generated files are up to date |
 | [Lint / Python type coverage](/.github/workflows/lint.yml) | Every PR | Non-blocking — compares public API annotations on the base and head commits with Pyrefly. The job summary shows overall and strict coverage (excluding types containing `Any`), with separate counts for backend tests. |
 | [Require label](/.github/workflows/check_pr_label.yml) | Every PR | Requires at least one `topic:` or `module:` label (skipped for Dependabot PRs) |
-| [DCO](/.github/workflows/dco_merge_group.yml) | merge\_group | Placeholder DCO job required to enable the GitHub merge queue |
+| [clang-tidy](/.github/workflows/clang-tidy.yml) | Every PR, merge_group, push to main | Required — runs clang-tidy static analysis on the C++ code |
 
 ## Release Builds (1)
 
@@ -75,7 +75,7 @@ For **Windows PE** (`.pyd`) files, install `binutils-mingw-w64-x86-64` so diffos
 | Workflow | When it runs | What it does |
 |---|---|---|
 | [Pages](/.github/workflows/pages.yml) | PRs to main, push to main | Builds and publishes ONNX documentation to GitHub Pages |
-| [Pixi CI](/.github/workflows/pixi_build.yml) | Weekly (Sunday 23:59 UTC) and on PRs | Builds, lints, and tests with the [pixi](https://pixi.sh/) environment manager on Linux, macOS, and Windows; opens an issue on failure when scheduled |
+| [Pixi CI](/.github/workflows/pixi_build.yml) | Every PR, merge_group, push to main | Builds, lints, and tests with the [pixi](https://pixi.sh/) environment manager on Linux, macOS, and Windows; opens an issue when the install-and-test jobs fail on main |
 | [Check URLs](/.github/workflows/check_urls.yml) | Push to main/rel-\*, monthly | Checks for broken URLs in the codebase |
 | [Stale](/.github/workflows/stale.yml) | Daily | Warns and eventually closes stale issues and PRs |
 | [Dependabot](/.github/dependabot.yml) | Monthly | Creates PRs for updated dependency versions |
