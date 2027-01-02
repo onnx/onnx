@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "onnx/version_converter/adapters/adapter.h"
+#include "onnx/version_converter/adapters/float_attribute_to_input.h"
 
 namespace ONNX_NAMESPACE::version_conversion {
 
@@ -33,14 +34,7 @@ class Pad_10_11 final : public Adapter {
     if (!node->hasAttribute(kmode) || node->s(kmode) == "constant") {
       if (!node->hasAttribute(kvalue))
         node->f_(kvalue, 0.);
-      Tensor t_value;
-      t_value.elem_type() = TensorProto_DataType_FLOAT;
-      auto& data_value = t_value.floats();
-      data_value.emplace_back(static_cast<float>(node->f(kvalue)));
-      Node* constant = graph->create(kConstant);
-      constant->insertBefore(node);
-      constant->t_(kvalue, t_value);
-      node->addInput(constant->output());
+      addFloatAttributeAsInput(graph, node, static_cast<float>(node->f(kvalue)));
       node->removeAttribute(kvalue);
     }
   }

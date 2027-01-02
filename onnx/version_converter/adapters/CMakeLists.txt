@@ -17,6 +17,7 @@ target_sources(onnx PRIVATE
     compatible.h
     dropout_11_12.h
     extend_supported_types.h
+    float_attribute_to_input.h
     gemm_6_7.h
     gemm_7_6.h
     gridsample_19_20.h

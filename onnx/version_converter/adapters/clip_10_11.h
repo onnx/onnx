@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "onnx/version_converter/adapters/adapter.h"
+#include "onnx/version_converter/adapters/float_attribute_to_input.h"
 
 namespace ONNX_NAMESPACE::version_conversion {
 
@@ -22,27 +23,16 @@ class Clip_10_11 final : public Adapter {
 
     // Turn min/max attributes into tensor (if present) and add value as input
     if (has_min) {
-      attrToInput(graph, node, static_cast<float>(node->f(kmin)));
+      addFloatAttributeAsInput(graph, node, static_cast<float>(node->f(kmin)));
       node->removeAttribute(kmin);
     }
     if (has_max) {
       if (!has_min) {
-        attrToInput(graph, node, std::numeric_limits<float>::lowest());
+        addFloatAttributeAsInput(graph, node, std::numeric_limits<float>::lowest());
       }
-      attrToInput(graph, node, static_cast<float>(node->f(kmax)));
+      addFloatAttributeAsInput(graph, node, static_cast<float>(node->f(kmax)));
       node->removeAttribute(kmax);
     }
-  }
-
-  void attrToInput(const std::shared_ptr<Graph>& graph, Node* node, float val) const {
-    Tensor t;
-    t.elem_type() = TensorProto_DataType_FLOAT;
-    auto& data = t.floats();
-    data.emplace_back(val);
-    Node* constant = graph->create(kConstant);
-    constant->insertBefore(node);
-    constant->t_(kvalue, t);
-    node->addInput(constant->output());
   }
 
   Node* adapt(std::shared_ptr<Graph> graph, Node* node) const override {
