@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import collections
+import collections.abc
 from enum import IntEnum
 
 import numpy as np
@@ -11,12 +11,12 @@ import numpy as np
 from onnx.reference.op_run import OpRun
 
 
-class IntMap(collections.UserDict):
-    def __init__(self):
+class IntMap(collections.UserDict[int | str, "NgramPart"]):
+    def __init__(self) -> None:
         super().__init__()
-        self.added_keys = []
+        self.added_keys: list[int | str] = []
 
-    def emplace(self, key, value):
+    def emplace(self, key: int | str, value: NgramPart) -> NgramPart:
         if not isinstance(key, (int, str)):
             raise TypeError(f"key must be a int or str not {type(key)}.")
         if not isinstance(value, NgramPart):
@@ -26,7 +26,7 @@ class IntMap(collections.UserDict):
             self.data[key] = value
         return self.data[key]
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         vals = {k: repr(v) for k, v in self.items()}
         rows = ["{"]
         for k, v in sorted(vals.items()):
@@ -48,33 +48,33 @@ class IntMap(collections.UserDict):
         return "\n".join(rows)
 
     @property
-    def first_key(self):
+    def first_key(self) -> int | str:
         if len(self) == 0:
             raise ValueError("IntMap is empty.")
         return self.added_keys[0]
 
 
 class NgramPart:
-    def __init__(self, nid: int):
-        self.id_ = nid  # 0 - means no entry, search for a bigger N
-        self._leaves_ = None
+    def __init__(self, nid: int) -> None:
+        self.id_: int = nid  # 0 - means no entry, search for a bigger N
+        self._leaves_: IntMap | None = None
 
-    def init(self):
+    def init(self) -> None:
         self._leaves_ = IntMap()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         if self.empty():
             return f"NgramPart({self.id_})"
         return f"NgramPart({self.id_}, {self.leaves_!r})"
 
-    def empty(self):
+    def empty(self) -> bool:
         return self._leaves_ is None
 
-    def has_leaves(self):
+    def has_leaves(self) -> bool:
         return self._leaves_ is not None and len(self._leaves_) > 0
 
     @property
-    def leaves_(self):
+    def leaves_(self) -> IntMap:
         if self._leaves_ is None:
             raise RuntimeError("NgramPart was not initialized.")
         return self._leaves_
@@ -86,7 +86,7 @@ class NgramPart:
             return key
         return None
 
-    def emplace(self, key, value):
+    def emplace(self, key: int | str, value: NgramPart) -> NgramPart:
         return self.leaves_.emplace(key, value)
 
     def __getitem__(self, key):
@@ -101,13 +101,13 @@ class WeightingCriteria(IntEnum):
 
 
 def populate_grams(
-    els,
-    els_index,
+    els: collections.abc.Sequence[int | str],
+    els_index: int,
     n_ngrams: int,
     ngram_size: int,
     ngram_id: int,
-    c,  # : ForwardIter ,  # Map
-):
+    c: NgramPart | IntMap,
+) -> int:
     for _ngrams in range(n_ngrams, 0, -1):
         n = 1
         m = c
