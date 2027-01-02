@@ -51,11 +51,27 @@ int64_t compute_output_dim_for_range(const TensorProto* start, const TensorProto
     return static_cast<int64_t>(n);
   }
 
-  int64_t n = static_cast<int64_t>(ceil((1.0 * (limit_data[0] - start_data[0])) / delta_data[0]));
+  // Converting a NaN, an infinity or a value past the int64 range is undefined behaviour,
+  // so reject those inputs the way the integral path does.
+  if (!std::isfinite(start_data[0]) || !std::isfinite(limit_data[0]) || !std::isfinite(delta_data[0])) {
+    fail_shape_inference("Inputs 'start', 'limit' and 'delta' of 'Range' must be finite");
+  }
+  if (delta_data[0] == 0) {
+    fail_shape_inference("Input 'delta' of 'Range' must not be zero");
+  }
 
-  n = std::max<int64_t>(n, 0);
-
-  return n;
+  const double count = ceil((1.0 * (limit_data[0] - start_data[0])) / delta_data[0]);
+  if (!std::isfinite(count)) {
+    fail_shape_inference("The output dimension of 'Range' is not finite");
+  }
+  if (count <= 0) {
+    return 0;
+  }
+  // 2^63 is exactly representable as a double; int64 max is not.
+  if (count >= 9223372036854775808.0) {
+    fail_shape_inference("The output dimension of 'Range' exceeds int64");
+  }
+  return static_cast<int64_t>(count);
 }
 
 } // namespace ONNX_NAMESPACE
