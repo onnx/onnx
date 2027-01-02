@@ -399,7 +399,9 @@ def _get_all_tensors(
         _get_initializer_tensors(
             onnx_model_proto, include_sparse_values=include_sparse_values
         ),
-        _get_attribute_tensors(onnx_model_proto),
+        _get_attribute_tensors(
+            onnx_model_proto, include_sparse_values=include_sparse_values
+        ),
     )
 
 
@@ -451,7 +453,10 @@ def _get_initializer_tensors(
 
 
 def _get_attribute_tensors_from_graph(
-    graph_or_function: GraphProto | FunctionProto, /
+    graph_or_function: GraphProto | FunctionProto,
+    /,
+    *,
+    include_sparse_values: bool = False,
 ) -> Iterable[TensorProto]:
     """Create an iterator of tensors from node attributes of an ONNX model graph/function."""
     for node in graph_or_function.node:
@@ -459,16 +464,30 @@ def _get_attribute_tensors_from_graph(
             if attribute.HasField("t"):
                 yield attribute.t
             yield from attribute.tensors
+            if include_sparse_values:
+                if attribute.HasField("sparse_tensor"):
+                    yield attribute.sparse_tensor.values
+                for sparse in attribute.sparse_tensors:
+                    yield sparse.values
             yield from _recursive_attribute_processor(
-                attribute, _get_attribute_tensors_from_graph
+                attribute,
+                lambda graph: _get_attribute_tensors_from_graph(
+                    graph, include_sparse_values=include_sparse_values
+                ),
             )
 
 
-def _get_attribute_tensors(onnx_model_proto: ModelProto) -> Iterable[TensorProto]:
+def _get_attribute_tensors(
+    onnx_model_proto: ModelProto, *, include_sparse_values: bool = False
+) -> Iterable[TensorProto]:
     """Create an iterator of tensors from node attributes of an ONNX model."""
-    yield from _get_attribute_tensors_from_graph(onnx_model_proto.graph)
+    yield from _get_attribute_tensors_from_graph(
+        onnx_model_proto.graph, include_sparse_values=include_sparse_values
+    )
     for function in onnx_model_proto.functions:
-        yield from _get_attribute_tensors_from_graph(function)
+        yield from _get_attribute_tensors_from_graph(
+            function, include_sparse_values=include_sparse_values
+        )
 
 
 def _is_valid_filename(filename: str) -> bool:

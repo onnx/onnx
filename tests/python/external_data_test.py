@@ -1447,6 +1447,168 @@ class TestCheckExternalSparseIndicesWithoutFiles:
             checker.check_model(model, check_external_data_files=False)
 
 
+class TestLoadExternalSparseAttributeValues:
+    @staticmethod
+    def make_model() -> ModelProto:
+        sparse = helper.make_sparse_tensor(
+            from_array(np.array([1.5, 2.5], dtype=np.float32), "values"),
+            from_array(np.array([0, 2], dtype=np.int64), "indices"),
+            [3],
+        )
+        graph = helper.make_graph(
+            [helper.make_node("Constant", [], ["y"], sparse_value=sparse)],
+            "sparse_attribute_graph",
+            inputs=[],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        return helper.make_model(
+            graph, opset_imports=[helper.make_opsetid("", 18)]
+        )
+
+    def test_sparse_attribute_values_are_loaded(self, tmp_path: Path) -> None:
+        model = self.make_model()
+        values = model.graph.node[0].attribute[0].sparse_tensor.values
+        raw = values.raw_data
+        set_external_data(values, "values.bin", length=len(raw))
+        values.ClearField("raw_data")
+        (tmp_path / "values.bin").write_bytes(raw)
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(model.SerializeToString())
+        checker.check_model(model_path)
+
+        loaded = onnx.load(model_path)
+        loaded_values = loaded.graph.node[0].attribute[0].sparse_tensor.values
+        assert loaded_values.data_location == TensorProto.DEFAULT
+        np.testing.assert_array_equal(
+            to_array(loaded_values), np.array([1.5, 2.5], dtype=np.float32)
+        )
+
+    def test_missing_sparse_attribute_values_raise(self, tmp_path: Path) -> None:
+        model = self.make_model()
+        values = model.graph.node[0].attribute[0].sparse_tensor.values
+        set_external_data(values, "values.bin", length=len(values.raw_data))
+        values.ClearField("raw_data")
+        model_path = tmp_path / "model.onnx"
+        model_path.write_bytes(model.SerializeToString())
+
+        with pytest.raises(Exception, match="values.bin"):
+            onnx.load(model_path)
+
+    @staticmethod
+    def externalize(values: TensorProto, tmp_path: Path, filename: str) -> None:
+        raw = values.raw_data
+        set_external_data(values, filename, length=len(raw))
+        values.ClearField("raw_data")
+        (tmp_path / filename).write_bytes(raw)
+
+    def test_sparse_tensors_attribute_values_are_loaded(
+        self, tmp_path: Path
+    ) -> None:
+        sparse = [
+            helper.make_sparse_tensor(
+                from_array(np.array([1.5], dtype=np.float32), "values0"),
+                from_array(np.array([0], dtype=np.int64), "indices0"),
+                [3],
+            ),
+            helper.make_sparse_tensor(
+                from_array(np.array([2.5], dtype=np.float32), "values1"),
+                from_array(np.array([2], dtype=np.int64), "indices1"),
+                [3],
+            ),
+        ]
+        graph = helper.make_graph(
+            [helper.make_node("Identity", ["x"], ["y"], sparse_values=sparse)],
+            "sparse_tensors_graph",
+            inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+        attribute = model.graph.node[0].attribute[0]
+        for index, item in enumerate(attribute.sparse_tensors):
+            self.externalize(item.values, tmp_path, f"values{index}.bin")
+
+        load_external_data_for_model(model, str(tmp_path))
+
+        loaded = [
+            to_array(item.values) for item in attribute.sparse_tensors
+        ]
+        np.testing.assert_array_equal(loaded[0], np.array([1.5], dtype=np.float32))
+        np.testing.assert_array_equal(loaded[1], np.array([2.5], dtype=np.float32))
+
+    def test_subgraph_sparse_attribute_values_are_loaded(
+        self, tmp_path: Path
+    ) -> None:
+        sparse = helper.make_sparse_tensor(
+            from_array(np.array([1.5, 2.5], dtype=np.float32), "values"),
+            from_array(np.array([0, 2], dtype=np.int64), "indices"),
+            [3],
+        )
+        branch = helper.make_graph(
+            [helper.make_node("Constant", [], ["y"], sparse_value=sparse)],
+            "then_branch",
+            inputs=[],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        graph = helper.make_graph(
+            [
+                helper.make_node(
+                    "If", ["cond"], ["y"], then_branch=branch, else_branch=branch
+                )
+            ],
+            "subgraph_graph",
+            inputs=[helper.make_tensor_value_info("cond", TensorProto.BOOL, [])],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+        then_branch = model.graph.node[0].attribute[0].g
+        values = then_branch.node[0].attribute[0].sparse_tensor.values
+        self.externalize(values, tmp_path, "values.bin")
+
+        load_external_data_for_model(model, str(tmp_path))
+
+        assert values.data_location == TensorProto.DEFAULT
+        np.testing.assert_array_equal(
+            to_array(values), np.array([1.5, 2.5], dtype=np.float32)
+        )
+
+    def test_function_sparse_attribute_values_are_loaded(
+        self, tmp_path: Path
+    ) -> None:
+        sparse = helper.make_sparse_tensor(
+            from_array(np.array([1.5, 2.5], dtype=np.float32), "values"),
+            from_array(np.array([0, 2], dtype=np.int64), "indices"),
+            [3],
+        )
+        function = helper.make_function(
+            "test",
+            "sparse_function",
+            inputs=[],
+            outputs=["y"],
+            nodes=[helper.make_node("Constant", [], ["y"], sparse_value=sparse)],
+            opset_imports=[helper.make_opsetid("", 18)],
+        )
+        graph = helper.make_graph(
+            [],
+            "function_graph",
+            inputs=[],
+            outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = helper.make_model(
+            graph,
+            opset_imports=[helper.make_opsetid("", 18), helper.make_opsetid("test", 1)],
+        )
+        model.functions.append(function)
+        values = model.functions[0].node[0].attribute[0].sparse_tensor.values
+        self.externalize(values, tmp_path, "values.bin")
+
+        load_external_data_for_model(model, str(tmp_path))
+
+        assert values.data_location == TensorProto.DEFAULT
+        np.testing.assert_array_equal(
+            to_array(values), np.array([1.5, 2.5], dtype=np.float32)
+        )
+
+
 class TestSaveExternalDataLocation:
     """Saving applies the same location checks as checking and loading, so it
     never writes external data that cannot be loaded on another platform.
