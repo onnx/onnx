@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 
 import onnx
 from onnx.backend.test.case.base import Base
@@ -15,18 +16,18 @@ from onnx.reference.ops.op_affine_grid import (
 
 
 def create_affine_matrix_3d(
-    angle1,
-    angle2,
-    offset_x,
-    offset_y,
-    offset_z,
-    shear_x,
-    shear_y,
-    shear_z,
-    scale_x,
-    scale_y,
-    scale_z,
-):
+    angle1: np.ndarray,
+    angle2: np.ndarray,
+    offset_x: np.ndarray,
+    offset_y: np.ndarray,
+    offset_z: np.ndarray,
+    shear_x: np.ndarray,
+    shear_y: np.ndarray,
+    shear_z: np.ndarray,
+    scale_x: np.ndarray,
+    scale_y: np.ndarray,
+    scale_z: np.ndarray,
+) -> npt.NDArray[np.float32]:
     rot_x = np.stack(
         [
             np.ones_like(angle1),
@@ -94,8 +95,14 @@ def create_affine_matrix_3d(
 
 
 def create_affine_matrix_2d(
-    angle1, offset_x, offset_y, shear_x, shear_y, scale_x, scale_y
-):
+    angle1: np.ndarray,
+    offset_x: np.ndarray,
+    offset_y: np.ndarray,
+    shear_x: np.ndarray,
+    shear_y: np.ndarray,
+    scale_x: np.ndarray,
+    scale_y: np.ndarray,
+) -> npt.NDArray[np.float32]:
     rot = np.stack(
         [np.cos(angle1), -np.sin(angle1), np.sin(angle1), np.cos(angle1)], axis=-1
     ).reshape(-1, 2, 2)
@@ -113,7 +120,7 @@ def create_affine_matrix_2d(
     return affine_matrix.astype(np.float32)
 
 
-def create_theta_2d():
+def create_theta_2d() -> npt.NDArray[np.float32]:
     angle = np.array([np.pi / 4, np.pi / 3])
     offset_x = np.array([5.0, 2.5])
     offset_y = np.array([-3.3, 1.1])
@@ -126,7 +133,7 @@ def create_theta_2d():
     )
 
 
-def create_theta_3d():
+def create_theta_3d() -> npt.NDArray[np.float32]:
     angle1 = np.array([np.pi / 4, np.pi / 3])
     angle2 = np.array([np.pi / 6, np.pi / 2])
     offset_x = np.array([5.0, 2.5])
