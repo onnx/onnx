@@ -2961,6 +2961,47 @@ class TestVersionConverter:
         assert len(converted_model.graph.node[0].attribute) == 1
 
     # Test Pad Adapter: 10 -> 11
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            ("constant", [-1.5, 1, 2, 4, -1.5, -1.5]),
+            ("edge", [1, 1, 2, 4, 4, 4]),
+            ("reflect", [2, 1, 2, 4, 2, 1]),
+        ],
+    )
+    def test_pad_mode_10_11(self, mode: str, expected: list[float]) -> None:
+        # Asymmetric padding makes both the mode and the pad order observable.
+        node = helper.make_node(
+            "Pad",
+            ["X"],
+            ["Y"],
+            mode=mode,
+            pads=[1, 2],
+            value=-1.5 if mode == "constant" else None,
+        )
+        graph = helper.make_graph(
+            [node],
+            "pad_mode",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [6])],
+        )
+        converted = self._converted(graph, helper.make_operatorsetid("", 10), 11)
+        assert converted.opset_import[0].version == 11
+        (pad,) = (n for n in converted.graph.node if n.op_type == "Pad")
+        assert {a.name: helper.get_attribute_value(a) for a in pad.attribute} == {
+            "mode": mode.encode()
+        }
+        assert len(pad.input) == (3 if mode == "constant" else 2)
+        pads = next(t for t in converted.graph.initializer if t.name == pad.input[1])
+        assert pads.data_type == TensorProto.INT64
+        np.testing.assert_array_equal(onnx.numpy_helper.to_array(pads), [1, 2])
+
+        x = np.array([1, 2, 4], dtype=np.float32)
+        (actual,) = ReferenceEvaluator(converted).run(None, {"X": x})
+        np.testing.assert_array_equal(
+            actual, np.array(expected, dtype=x.dtype), strict=True
+        )
+
     def test_pad_10_11(self) -> None:
         pads = (0, 1, 2, 0, 2, 1)
         nodes = [helper.make_node("Pad", ["X"], ["Y"], pads=pads)]
