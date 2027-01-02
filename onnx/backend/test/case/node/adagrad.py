@@ -11,7 +11,16 @@ from onnx.backend.test.case.node import expect
 from onnx.defs import AI_ONNX_PREVIEW_TRAINING_DOMAIN
 
 
-def apply_adagrad(r, t, x, g, h, norm_coefficient, epsilon, decay_factor):
+def apply_adagrad(
+    r: np.ndarray,
+    t: np.ndarray,
+    x: np.ndarray,
+    g: np.ndarray,
+    h: np.ndarray,
+    norm_coefficient: float,
+    epsilon: float,
+    decay_factor: float,
+) -> tuple[np.ndarray, np.ndarray]:
     # Compute adjusted learning-rate.
     r_ = r / (1 + t * decay_factor)
     # Add gradient of regularization term.
