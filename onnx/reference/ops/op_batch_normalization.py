@@ -35,9 +35,15 @@ def _batchnorm_training_mode(
     momentum: float = 0.9,
     epsilon: float = 1e-5,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    axis = tuple(np.delete(np.arange(len(x.shape)), 1))
-    saved_mean = x.mean(axis=axis)
-    saved_var = x.var(axis=axis)
+    # The rank-one (N,) form represents a single channel. Retain its
+    # channel dimension in the saved statistics, but not in Y.
+    if x.ndim == 1:
+        saved_mean = x.mean(keepdims=True)
+        saved_var = x.var(keepdims=True)
+    else:
+        axis = tuple(np.delete(np.arange(len(x.shape)), 1))
+        saved_mean = x.mean(axis=axis)
+        saved_var = x.var(axis=axis)
     output_mean = mean * momentum + saved_mean * (1 - momentum)
     output_var = var * momentum + saved_var * (1 - momentum)
     y = _batchnorm_test_mode(x, s, bias, saved_mean, saved_var, epsilon=epsilon)

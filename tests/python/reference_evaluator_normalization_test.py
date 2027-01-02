@@ -103,3 +103,59 @@ def test_normalization_float32_float64_unchanged(dtype):
 
     lrn = _lrn(x)
     assert lrn.dtype == np.dtype(dtype)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("values", [[4.0], [1.0, 3.0], [-2.0, 0.0, 4.0]])
+@pytest.mark.parametrize("training", [0, 1])
+@pytest.mark.parametrize("rank", [1, 2])
+def test_batch_normalization_single_channel(dtype, values, training, rank):
+    # A rank-one input denotes N observations in one channel (opset 15).
+    x = np.asarray(values, dtype=dtype)
+    if rank == 2:
+        x = x[:, None]
+    scale = np.array([1.5], dtype=dtype)
+    bias = np.array([-0.25], dtype=dtype)
+    mean = np.array([0.5], dtype=dtype)
+    var = np.array([2.0], dtype=dtype)
+    names = ["X", "scale", "B", "mean", "var"]
+    inputs = [x, scale, bias, mean, var]
+    output_names = ["Y", "running_mean", "running_var"] if training else ["Y"]
+    node = helper.make_node(
+        "BatchNormalization",
+        names,
+        output_names,
+        training_mode=training,
+        momentum=0.25,
+        epsilon=0.125,
+    )
+    tensor_type = helper.np_dtype_to_tensor_dtype(x.dtype)
+    graph = helper.make_graph(
+        [node],
+        "single_channel_batchnorm",
+        [
+            helper.make_tensor_value_info(n, tensor_type, v.shape)
+            for n, v in zip(names, inputs, strict=True)
+        ],
+        [
+            helper.make_tensor_value_info(n, tensor_type, x.shape if i == 0 else (1,))
+            for i, n in enumerate(output_names)
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 15)])
+    checker.check_model(model, full_check=True)
+    results = ReferenceEvaluator(model).run(None, dict(zip(names, inputs, strict=True)))
+    # Analytic population moments independent of the reference implementation.
+    current_mean = sum(values) / len(values)
+    current_var = sum((v - current_mean) ** 2 for v in values) / len(values)
+    used_mean = current_mean if training else mean[0]
+    used_var = current_var if training else var[0]
+    expected = (x - used_mean) / np.sqrt(used_var + 0.125) * scale[0] + bias[0]
+    assert results[0].shape == x.shape
+    assert results[0].dtype == x.dtype
+    assert_allclose(results[0], expected, rtol=1e-6, atol=1e-6)
+    if training:
+        assert results[1].shape == results[2].shape == (1,)
+        assert results[1].dtype == results[2].dtype == x.dtype
+        assert_allclose(results[1], mean * 0.25 + current_mean * 0.75)
+        assert_allclose(results[2], var * 0.25 + current_var * 0.75)
