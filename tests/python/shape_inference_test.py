@@ -11809,6 +11809,23 @@ class TestShapeInference(TestShapeInferenceHelper):
             ],
         )
 
+    @pytest.mark.parametrize("version", [v for v in all_versions_for("Pad") if v >= 18])
+    def test_pad_with_int32_axes(self, version: int) -> None:
+        graph = self._make_graph(
+            [("x", TensorProto.FLOAT, (2, 3))],
+            [make_node("Pad", ["x", "pads", "", "axes"], ["y"])],
+            [],
+            initializer=[
+                make_tensor("pads", TensorProto.INT64, (2,), (0, 1)),
+                numpy_helper.from_array(np.array([-1], dtype=np.int32), name="axes"),
+            ],
+        )
+        self._assert_inferred(
+            graph,
+            [make_tensor_value_info("y", TensorProto.FLOAT, (2, 4))],
+            opset_imports=[helper.make_opsetid(ONNX_DOMAIN, version)],
+        )
+
     def test_gatherelements_basic(self) -> None:
         graph = self._make_graph(
             [("x", TensorProto.FLOAT, (6,)), ("indices", TensorProto.INT64, (2,))],
