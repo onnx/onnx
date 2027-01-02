@@ -41,7 +41,7 @@ class SymbolTableImpl : public SymbolTable {
     std::string newSymbol;
     do {
       newSymbol = symbol_prefix + std::to_string(index_++);
-    } while (existing_symbols.count(newSymbol) > 0);
+    } while (existing_symbols.count(newSymbol) > 0); // NOLINT(readability-container-contains)
     existing_symbols.insert(newSymbol);
     return newSymbol;
   }
@@ -257,6 +257,7 @@ struct InferenceContextImpl : public InferenceContext {
     // regardless of whether the caller actually provided that optional argument. unboundValueNames_
     // records which formal parameters were not provided by the caller, so that such references are
     // correctly reported as structurally absent here too.
+    // NOLINTNEXTLINE(readability-container-contains)
     if (unboundValueNames_ != nullptr && unboundValueNames_->count(name) > 0) {
       return false;
     }

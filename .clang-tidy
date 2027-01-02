@@ -65,7 +65,6 @@ Checks: >-
   readability-*,
   -readability-trailing-comma,
   -readability-braces-around-statements,
-  -readability-container-contains,
   -readability-convert-member-functions-to-static,
   -readability-else-after-return,
   -readability-function-cognitive-complexity,
@@ -80,7 +79,6 @@ Checks: >-
 
 # Checks that only fire on C++20 or later (modernize-use-constraints,
 # modernize-use-integer-sign-comparison, modernize-use-ranges,
-# readability-container-contains,
 # readability-redundant-typename) stay disabled
 # for now and are enabled in follow-up changes, one check per change.
 

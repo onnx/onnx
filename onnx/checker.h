@@ -185,7 +185,7 @@ class LexicalScopeContext final {
   }
 
   bool this_graph_has(const std::string& name) const {
-    return output_names.count(name) > 0;
+    return output_names.count(name) > 0; // NOLINT(readability-container-contains)
   }
 
   bool this_or_ancestor_graph_has(const std::string& name) const {

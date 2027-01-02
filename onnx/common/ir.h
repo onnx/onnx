@@ -1053,7 +1053,7 @@ struct Graph final {
     // O(1) check against this graph's own initializer/value names, replacing
     // what used to be a linear scan of initializer_names_ plus, per node, two
     // more linear string-comparison scans over its inputs and outputs.
-    if (used_names_.count(name)) {
+    if (used_names_.count(name)) { // NOLINT(readability-container-contains)
       return false;
     }
     // Only nodes that actually carry a subgraph attribute (If/Loop/Scan

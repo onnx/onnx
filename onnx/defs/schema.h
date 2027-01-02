@@ -815,6 +815,7 @@ class OpSchema final {
   }
 
   ONNX_API bool HasContextDependentFunctionWithOpsetVersion(int opset_version) const {
+    // NOLINTNEXTLINE(readability-container-contains)
     return opset_version_to_function_builder_.find(opset_version) != opset_version_to_function_builder_.end();
   }
 
@@ -964,13 +965,13 @@ class OpSchemaRegistry final : public ISchemaRegistry {
     ONNX_API void
     AddDomainToVersion(const std::string& domain, int min_version, int max_version, int last_release_version = -1) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (map_.count(domain) != 0) {
+      if (map_.count(domain) != 0) { // NOLINT(readability-container-contains)
         std::stringstream err;
         err << "Trying to add a domain to DomainToVersion map, but the domain is already exist with version range ("
             << map_.at(domain).first << ", " << map_.at(domain).second << "). domain: \"" << domain << "\"" << '\n';
         fail_schema(err.str());
       }
-      if (last_release_version_map_.count(domain) != 0) {
+      if (last_release_version_map_.count(domain) != 0) { // NOLINT(readability-container-contains)
         std::stringstream err;
         err << "Trying to add a domain to LastReleaseVersion map, but the domain is already exist with last version: "
             << last_release_version_map_.at(domain) << ", domain: \"" << domain << "\"" << '\n';
@@ -988,13 +989,13 @@ class OpSchemaRegistry final : public ISchemaRegistry {
     ONNX_API void
     UpdateDomainToVersion(const std::string& domain, int min_version, int max_version, int last_release_version = -1) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (map_.count(domain) == 0) {
+      if (map_.count(domain) == 0) { // NOLINT(readability-container-contains)
         std::stringstream err;
         err << "Trying to update a domain in DomainToVersion map, but the domain has not been add. domain: \"" << domain
             << "\"" << '\n';
         fail_schema(err.str());
       }
-      if (last_release_version_map_.count(domain) == 0) {
+      if (last_release_version_map_.count(domain) == 0) { // NOLINT(readability-container-contains)
         std::stringstream err;
         err << "Trying to update a domain in LastReleaseVersion map, but the domain has not been add. domain: \""
             << domain << "\"" << '\n';
@@ -1057,7 +1058,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
       }
 
       // Stops because the exact opset_version is registered
-      if (schema_ver_map.count(ver)) {
+      if (schema_ver_map.count(ver)) { // NOLINT(readability-container-contains)
         if (fail_duplicate_schema) {
           const auto& schema = schema_ver_map[ver];
           std::stringstream err;
@@ -1137,6 +1138,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
   static void
   OpSchemaDeregister(const std::string& op_type, const int version, const std::string& domain = ONNX_DOMAIN) {
     auto& schema_map = GetMapWithoutEnsuringRegistration();
+    // NOLINTNEXTLINE(readability-container-contains)
     if (schema_map.count(op_type) && schema_map[op_type].count(domain) && schema_map[op_type][domain].count(version)) {
       schema_map[op_type][domain].erase(version);
     } else {
@@ -1154,7 +1156,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
     // schema_map stores operator schemas in the format of
     // <OpName, <Domain, <OperatorSetVersion, OpSchema>>>
     for (auto&& [_, domain_map] : schema_map) {
-      if (domain_map.count(domain)) {
+      if (domain_map.count(domain)) { // NOLINT(readability-container-contains)
         auto& opset_version_schema_map = domain_map[domain];
         // Invalidates ver-schema pairs and frees memory, leaving m[op_name][op_domain] empty
         opset_version_schema_map.clear();
@@ -1167,7 +1169,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
   // Domain with default value ONNX_DOMAIN means ONNX.
   static const OpSchema* Schema(const std::string& key, const std::string& domain = ONNX_DOMAIN) {
     auto& m = map();
-    if (m.count(key) && m[key].count(domain)) {
+    if (m.count(key) && m[key].count(domain)) { // NOLINT(readability-container-contains)
       const auto& schema_ver_map = m[key][domain];
       if (!schema_ver_map.empty()) {
         return &m[key][domain].rbegin()->second;
@@ -1182,7 +1184,7 @@ class OpSchemaRegistry final : public ISchemaRegistry {
   ONNX_API static const OpSchema*
   Schema(const std::string& key, const int maxInclusiveVersion, const std::string& domain = ONNX_DOMAIN) {
     auto& m = map();
-    if (m.count(key) && m[key].count(domain)) {
+    if (m.count(key) && m[key].count(domain)) { // NOLINT(readability-container-contains)
       const auto& schema_ver_map = m[key][domain];
       if (!schema_ver_map.empty()) {
         auto pos = m[key][domain].lower_bound(maxInclusiveVersion);
