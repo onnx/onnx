@@ -258,11 +258,15 @@ def _compute_attention(
             if attn_mask is None
             else attn_mask.copy()
         )
-        if left_window_size >= 0 or right_window_size >= 0:
-            # Materialize rank-1 masks to rank 2 while preserving standard
-            # right-aligned broadcasting for all higher-rank masks.
-            base = (
-                np.zeros((q_sequence_length, kv_sequence_length), dtype=Q.dtype) + base
+        # Derive the causal frontier from the actual query/key lengths, not
+        # from the mask's possibly missing or singleton query dimension.
+        # Broadcasting provides a view and preserves leading head/batch axes.
+        if base.shape[-2:] != (q_sequence_length, kv_sequence_length):
+            base = np.broadcast_to(
+                base,
+                np.broadcast_shapes(
+                    base.shape, (q_sequence_length, kv_sequence_length)
+                ),
             )
         if past_key is None and nonpad_kv_seqlen is not None:
             # External/static cache: per-batch bottom-right frontier
