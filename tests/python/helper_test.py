@@ -1006,6 +1006,16 @@ class TestHelperOptionalAndSequenceFunctions:
         map_proto = helper.make_map("test", TensorProto.STRING, ["é", b"b"], values)
         assert list(map_proto.string_keys) == ["é".encode(), b"b"]
 
+    @pytest.mark.parametrize("key_type", [TensorProto.FLOAT, TensorProto.BOOL])
+    def test_make_map_unsupported_key_type(self, key_type) -> None:
+        values = helper.make_sequence(
+            "values",
+            SequenceProto.TENSOR,
+            [helper.make_tensor("v", TensorProto.INT64, [], [0])],
+        )
+        with pytest.raises(TypeError, match="key type"):
+            helper.make_map("test", key_type, [1], values)
+
     def test_make_optional_value_info(self) -> None:
         tensor_type_proto = helper.make_tensor_type_proto(elem_type=2, shape=[5])
         tensor_val_into = helper.make_value_info(
