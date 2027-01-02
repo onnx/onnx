@@ -17,7 +17,7 @@ from onnx.reference.ops.aionnxml._op_run_aionnxml import OpRunAiOnnxMl
 from onnx.reference.ops.aionnxml.op_svm_helper import SVMCommon
 
 
-def multiclass_probability(k, R):
+def multiclass_probability(k: int, R: np.ndarray) -> np.ndarray:
     max_iter = max(100, k)
     Q = np.empty((k, k), dtype=R.dtype)
     Qp = np.empty((k,), dtype=R.dtype)
@@ -54,13 +54,18 @@ def multiclass_probability(k, R):
     return P
 
 
-def sigmoid_probability(score, proba, probb):
+def sigmoid_probability(score: float, proba: float, probb: float) -> float:
     # ref: https://github.com/arnaudsj/libsvm/blob/eaaefac5ebd32d0e07902e1ae740e038eaaf0826/svm.cpp#L1818
     val = score * proba + probb
     return 1 - compute_logistic(val)
 
 
-def write_scores(n_classes, scores, post_transform, add_second_class):  # noqa: PLR0911
+def write_scores(  # noqa: PLR0911
+    n_classes: int,
+    scores: np.ndarray,
+    post_transform: str | None,
+    add_second_class: int,
+) -> np.ndarray:
     if n_classes >= 2:
         if post_transform == "PROBIT":
             res = [compute_probit(score) for score in scores]
@@ -98,14 +103,14 @@ def write_scores(n_classes, scores, post_transform, add_second_class):  # noqa: 
 
 
 def set_score_svm(
-    max_weight,
-    maxclass,
-    has_proba,
-    weights_are_all_positive_,
-    classlabels,
-    posclass,
-    negclass,
-):
+    max_weight: float,
+    maxclass: int,
+    has_proba: bool,
+    weights_are_all_positive_: bool,
+    classlabels: list[int],
+    posclass: int,
+    negclass: int,
+) -> tuple[int, int]:
     write_additional_scores = -1
     if len(classlabels) == 2:
         write_additional_scores = 2
