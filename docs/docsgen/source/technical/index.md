@@ -22,4 +22,5 @@ float6
 kv_cache
 linear_attention_prefix_state
 zero_rank_adapters
+static_weight_decode
 ```
