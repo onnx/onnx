@@ -240,6 +240,69 @@ def im2col(
 
 
 class TestReferenceEvaluator:
+    @pytest.mark.parametrize("opset", [12, 13])
+    @pytest.mark.parametrize("output_count", [1, 2])
+    def test_dropout_default_ratio_training(self, opset, output_count):
+        x = np.arange(1, 17, dtype=np.float32)
+        inputs = [
+            make_tensor_value_info("X", TensorProto.FLOAT, [16]),
+            make_tensor_value_info("ratio", TensorProto.FLOAT, []),
+            make_tensor_value_info("training", TensorProto.BOOL, []),
+        ]
+        outputs = [make_tensor_value_info("Y", TensorProto.FLOAT, [16])]
+        if output_count == 2:
+            outputs.append(make_tensor_value_info("mask", TensorProto.BOOL, [16]))
+
+        def run(ratio_name):
+            node = make_node(
+                "Dropout",
+                ["X", ratio_name, "training"],
+                [output.name for output in outputs],
+                seed=42,
+            )
+            model = make_model(
+                make_graph([node], "dropout", inputs, outputs),
+                opset_imports=[make_opsetid("", opset)],
+            )
+            check_model(model, full_check=True)
+            return ReferenceEvaluator(model).run(
+                None,
+                {
+                    "X": x,
+                    "ratio": np.array(0.5, dtype=np.float32),
+                    "training": np.array(True),
+                },
+            )
+
+        expected = run("ratio")
+        actual = run("")
+        for a, e in zip(actual, expected, strict=True):
+            assert_array_equal(a, e)
+        if output_count == 2:
+            assert actual[1].dtype == np.bool_
+            assert actual[1].any() and not actual[1].all()
+            assert_array_equal(actual[0], x * actual[1] * 2)
+
+    @pytest.mark.parametrize(
+        "inputs,feeds",
+        [
+            (["X"], {}),
+            (["X", "ratio"], {"ratio": np.array(0.5, dtype=np.float32)}),
+            (["X", "ratio", ""], {"ratio": np.array(0.5, dtype=np.float32)}),
+            (["X", "", "training"], {"training": np.array(False)}),
+            (
+                ["X", "ratio", "training"],
+                {"ratio": np.array(0, dtype=np.float32), "training": np.array(True)},
+            ),
+        ],
+    )
+    def test_dropout_inference_and_zero_ratio(self, inputs, feeds):
+        x = np.arange(1, 17, dtype=np.float32)
+        node = make_node("Dropout", inputs, ["Y", "mask"], seed=42)
+        y, mask = ReferenceEvaluator(node).run(None, {"X": x, **feeds})
+        assert_array_equal(y, x)
+        assert_array_equal(mask, np.ones_like(x, dtype=bool))
+
     @pytest.mark.parametrize(
         "shape", [(5,), (2, 5), (2, 3, 5), (2, 3, 4, 5), (0, 3, 5), (2, 3, 0)]
     )
