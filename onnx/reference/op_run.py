@@ -381,13 +381,17 @@ class OpRun(abc.ABC):
             )
         res = tuple((np.array(x) if np.isscalar(x) else x) for x in res)
         if any(
-            not (isinstance(t, (np.ndarray, list, dict)) or hasattr(t, "todense"))
+            not (
+                t is None
+                or isinstance(t, np.ndarray | list | dict)
+                or hasattr(t, "todense")
+            )
             for t in res
         ):
             dtypes = [type(t) for t in res]
             raise TypeError(
                 f"One of the results returned by method '_run' of class {self.__class__.__name__!r} "
-                f"has an unexpected type, this is no ONNX corresponding type (Map, List, Tensor, SparseTensor). "
+                f"has an unexpected type, this is no ONNX corresponding type (Map, List, Tensor, SparseTensor, Optional). "
                 f"All returned types: {dtypes!r}."
             )
         return res
