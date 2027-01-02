@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import subprocess
+import sys
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16436,6 +16439,121 @@ class TestCustomSchemaShapeInference(TestShapeInferenceHelper):
             assert [dim.dim_value for dim in output_shape.dim] == [1, 3]
         finally:
             onnx.defs.deregister_schema(op_type, 1, domain)
+
+    def test_custom_schema_shape_inference_cycle_is_collected(self) -> None:
+        op_type = "CyclicCustomOp"
+        domain = "com.example.cycle"
+
+        def make_cyclic_schema() -> weakref.ReferenceType[Any]:
+            schema = OpSchema(
+                op_type,
+                domain,
+                1,
+                inputs=[OpSchema.FormalParameter("input", "float")],
+                outputs=[OpSchema.FormalParameter("output", "float")],
+            )
+
+            def infer(ctx: onnx.shape_inference.InferenceContext) -> None:
+                _ = schema
+                ctx.set_output_type(0, ctx.get_input_type(0))
+
+            schema.set_type_and_shape_inference_function(infer)
+            assert schema.get_type_and_shape_inference_function() is infer
+            onnx.defs.register_schema(schema)
+            return weakref.ref(infer)
+
+        infer_ref = make_cyclic_schema()
+        try:
+            gc.collect()
+            assert infer_ref() is not None
+            graph = make_graph(
+                [make_node(op_type, ["input"], ["output"], domain=domain)],
+                "g",
+                [make_tensor_value_info("input", TensorProto.FLOAT, [2, 4])],
+                [make_tensor_value_info("output", TensorProto.FLOAT, None)],
+            )
+            model = make_model(
+                graph,
+                opset_imports=[make_opsetid(ONNX_DOMAIN, 17), make_opsetid(domain, 1)],
+            )
+            inferred = onnx.shape_inference.infer_shapes(model)
+            output_shape = inferred.graph.output[0].type.tensor_type.shape
+            assert [dim.dim_value for dim in output_shape.dim] == [2, 4]
+        finally:
+            onnx.defs.deregister_schema(op_type, 1, domain)
+
+        gc.collect()
+        assert infer_ref() is None
+
+        schema = OpSchema(
+            "ReplaceOrClearOp",
+            domain,
+            1,
+            inputs=[OpSchema.FormalParameter("input", "float")],
+            outputs=[OpSchema.FormalParameter("output", "float")],
+        )
+        with pytest.raises(TypeError):
+            schema.set_type_and_shape_inference_function(123)  # type: ignore[arg-type]
+
+        def first(ctx: onnx.shape_inference.InferenceContext) -> None:
+            _ = ctx
+
+        first_ref = weakref.ref(first)
+        assert schema.set_type_and_shape_inference_function(func=first) is schema
+        del first
+        assert schema.set_type_and_shape_inference_function(None) is schema
+        gc.collect()
+        assert first_ref() is None
+        assert not schema.has_type_and_shape_inference_function
+        assert callable(schema.get_type_and_shape_inference_function())
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            (
+                "from onnx import defs\n"
+                "def infer(ctx): pass\n"
+                "s = defs.OpSchema('ModLeak', 'com.example.leak', 1)\n"
+                "s.set_type_and_shape_inference_function(infer)\n"
+            ),
+            (
+                "from onnx import defs\n"
+                "def infer(ctx): pass\n"
+                "s = defs.OpSchema('ModRegLeak', 'com.example.leak', 1)\n"
+                "s.set_type_and_shape_inference_function(infer)\n"
+                "defs.register_schema(s)\n"
+            ),
+            (
+                "from onnx import defs, onnx_cpp2py_export as C\n"
+                "class ReReg:\n"
+                "    def __init__(self):\n"
+                "        self.ctx = C.checker.CheckerContext()\n"
+                "    def __call__(self, ctx): pass\n"
+                "    def __del__(self):\n"
+                "        late_ctx = C.checker.CheckerContext()\n"
+                "        s2 = defs.OpSchema('ReRegLate', 'com.example.leak', 1)\n"
+                "        s2.set_type_and_shape_inference_function(\n"
+                "            lambda c, _ctx=late_ctx: None\n"
+                "        )\n"
+                "        defs.register_schema(s2)\n"
+                "s = defs.OpSchema('ReReg', 'com.example.leak', 1)\n"
+                "s.set_type_and_shape_inference_function(ReReg())\n"
+                "defs.register_schema(s)\n"
+            ),
+        ],
+    )
+    def test_custom_schema_shape_inference_no_exit_leak_warnings(
+        self, script: str
+    ) -> None:
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "nanobind: leaked" not in result.stderr
 
     def test_dummy_graph_schema_shape_inference(self) -> None:
         # generate graph

@@ -383,6 +383,12 @@ class OpSchema final {
     }
     return dummyInferenceFunction;
   }
+  // Returns a reference to the underlying inference function (empty when unset)
+  // without copying. Invalidated by subsequent calls to
+  // TypeAndShapeInferenceFunction(...).
+  const InferenceFunction& GetTypeAndShapeInferenceFunctionRef() const noexcept {
+    return tensor_inference_function_;
+  }
 
   ONNX_API OpSchema& PartialDataPropagationFunction(DataPropagationFunction dataPropagationFunction);
   ONNX_API DataPropagationFunction GetDataPropagationFunction() const {

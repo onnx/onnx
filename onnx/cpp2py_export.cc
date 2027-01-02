@@ -14,7 +14,11 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cassert>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -219,12 +223,187 @@ static auto MakeChecker(void (*check_fn)(const ProtoType&, const Ctx&...)) {
   };
 }
 
+namespace {
+// Holds a Python inference callback tracked via weak_ptr in PyCallbackRegistry.
+// Each OpSchema copy gets its own cell (see PyInferenceCallable) so Python's
+// cyclic GC counts one owning edge per OpSchema instance, while atexit cleanup
+// can still release callbacks retained by the process-lifetime registry.
+struct PyInferenceCallbackCell {
+  // Atomic so OpSchemaTraverse can inspect func lock-free during GC; mutex
+  // serializes Clear() vs LockAndGet() on free-threaded builds.
+  mutable nb::ft_mutex mutex;
+  std::atomic<PyObject*> func{nullptr};
+
+  explicit PyInferenceCallbackCell(PyObject* f) : func(f) {
+    assert(f != nullptr);
+    Py_INCREF(f);
+  }
+
+  PyInferenceCallbackCell(const PyInferenceCallbackCell&) = delete;
+  PyInferenceCallbackCell& operator=(const PyInferenceCallbackCell&) = delete;
+  PyInferenceCallbackCell(PyInferenceCallbackCell&&) = delete;
+  PyInferenceCallbackCell& operator=(PyInferenceCallbackCell&&) = delete;
+
+  // Caller must hold an attached Python thread state.
+  nb::object LockAndGet() const {
+    nb::object result;
+    nb::ft_lock_guard lock(mutex);
+    PyObject* target = func.load(std::memory_order_relaxed);
+    if (target != nullptr) {
+      result = nb::borrow<nb::object>(target);
+    }
+    return result;
+  }
+
+  void Clear() noexcept {
+    if (!nb::is_alive()) {
+      return;
+    }
+    nb::gil_scoped_acquire gil;
+#if defined(NB_VERSION_MAJOR) && NB_VERSION_MAJOR >= 3
+    if (!gil.is_valid()) {
+      return;
+    }
+#endif
+    PyObject* old = nullptr;
+    {
+      nb::ft_lock_guard lock(mutex);
+      old = func.exchange(nullptr, std::memory_order_relaxed);
+    }
+    Py_XDECREF(old);
+  }
+
+  ~PyInferenceCallbackCell() {
+    Clear();
+  }
+};
+
+struct PyCallbackRegistry {
+  std::mutex mutex;
+  std::vector<std::weak_ptr<PyInferenceCallbackCell>> cells;
+  size_t prune_threshold = 64;
+
+  static PyCallbackRegistry& Instance() {
+    static PyCallbackRegistry registry;
+    return registry;
+  }
+
+  void Track(const std::shared_ptr<PyInferenceCallbackCell>& cell) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (cells.size() >= prune_threshold) {
+      std::erase_if(cells, [](const std::weak_ptr<PyInferenceCallbackCell>& w) { return w.expired(); });
+      prune_threshold = std::max<size_t>(64, cells.size() * 2);
+    }
+    cells.emplace_back(cell);
+  }
+
+  void ReleaseAll() noexcept {
+    // Drain in a loop so callbacks whose destructors register additional
+    // schemas during atexit are also released (bounded against pathological
+    // self-perpetuating __del__ hooks).
+    for (int pass = 0; pass < 16; ++pass) {
+      std::vector<std::weak_ptr<PyInferenceCallbackCell>> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (cells.empty()) {
+          break;
+        }
+        snapshot.swap(cells);
+        prune_threshold = 64;
+      }
+      for (const auto& weak : snapshot) {
+        if (auto cell = weak.lock()) {
+          cell->Clear();
+        }
+      }
+    }
+  }
+};
+
+struct PyInferenceCallable {
+  std::shared_ptr<PyInferenceCallbackCell> cell;
+
+  explicit PyInferenceCallable(std::shared_ptr<PyInferenceCallbackCell> c) noexcept : cell(std::move(c)) {}
+
+  // Give each OpSchema copy its own owning cell (and PyObject refcount) so
+  // Python's cyclic GC sees the exact reference edge count per OpSchema
+  // instance instead of falsely collecting an object still rooted by another
+  // copy (for example, inside OpSchemaRegistry).
+  PyInferenceCallable(const PyInferenceCallable& other) {
+    if (other.cell == nullptr || !nb::is_alive()) {
+      return;
+    }
+    nb::gil_scoped_acquire gil;
+#if defined(NB_VERSION_MAJOR) && NB_VERSION_MAJOR >= 3
+    if (!gil.is_valid()) {
+      return;
+    }
+#endif
+    nb::object fn = other.cell->LockAndGet();
+    if (fn.is_valid()) {
+      cell = std::make_shared<PyInferenceCallbackCell>(fn.ptr());
+      PyCallbackRegistry::Instance().Track(cell);
+    }
+  }
+
+  PyInferenceCallable& operator=(const PyInferenceCallable& other) {
+    if (this != &other) {
+      PyInferenceCallable copy(other);
+      cell.swap(copy.cell);
+    }
+    return *this;
+  }
+
+  PyInferenceCallable(PyInferenceCallable&&) noexcept = default;
+  PyInferenceCallable& operator=(PyInferenceCallable&&) noexcept = default;
+  ~PyInferenceCallable() = default;
+
+  void operator()(InferenceContext& ctx) const {
+    if (!nb::is_alive()) {
+      throw nb::value_error("Cannot invoke Python inference callback during interpreter shutdown.");
+    }
+    nb::gil_scoped_acquire gil;
+#if defined(NB_VERSION_MAJOR) && NB_VERSION_MAJOR >= 3
+    if (!gil.is_valid()) {
+      throw nb::value_error("Cannot invoke Python inference callback during interpreter shutdown.");
+    }
+#endif
+    if (cell == nullptr) {
+      throw nb::value_error("Cannot invoke Python inference callback after it has been cleared.");
+    }
+    nb::object fn = cell->LockAndGet();
+    if (!fn.is_valid()) {
+      throw nb::value_error("Cannot invoke Python inference callback after it has been cleared.");
+    }
+    fn(&ctx);
+  }
+};
+
+int OpSchemaTraverse(PyObject* self, visitproc visit, void* arg) {
+  if (nb::inst_ready(self)) {
+    const auto* op = nb::inst_ptr<OpSchema>(self);
+    const auto& fn = op->GetTypeAndShapeInferenceFunctionRef();
+    if (const auto* py_cb = fn.target<PyInferenceCallable>(); py_cb != nullptr && py_cb->cell != nullptr) {
+      PyObject* target = py_cb->cell->func.load(std::memory_order_relaxed);
+      Py_VISIT(target); // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+    }
+  }
+  Py_VISIT(Py_TYPE(self)); // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+  return 0;
+}
+
+int OpSchemaClear(PyObject* self) {
+  if (nb::inst_ready(self)) {
+    auto* op = nb::inst_ptr<OpSchema>(self);
+    op->TypeAndShapeInferenceFunction(nullptr);
+  }
+  return 0;
+}
+} // namespace
+
 // NOLINTBEGIN(cppcoreguidelines-pro-type-cstyle-cast, bugprone-signed-bitwise)
 NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
   // NOLINTEND(cppcoreguidelines-pro-type-cstyle-cast, bugprone-signed-bitwise)
-  // Disabling nanobind leak warnings
-  // TODO(#7283): Avoid leaks if possible
-  nb::set_leak_warnings(false);
 
   onnx_cpp2py_export.doc() = "Python interface to ONNX";
 
@@ -241,7 +420,15 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
   defs.doc() = "Schema submodule";
   nb::exception<SchemaError>(defs, "SchemaError"); // NOLINT(bugprone-unused-raii,bugprone-throw-keyword-missing)
 
-  nb::class_<OpSchema> op_schema(defs, "OpSchema", "Schema of an operator.");
+  // Note: supplying Py_tp_traverse skips nanobind's default inst_traverse /
+  // inst_clear; if nb::dynamic_attr() is ever added to OpSchema, traverse and
+  // clear __dict__ here as well.
+  static const PyType_Slot op_schema_type_slots[] = {
+      {.slot = Py_tp_traverse, .pfunc = reinterpret_cast<void*>(OpSchemaTraverse)},
+      {.slot = Py_tp_clear, .pfunc = reinterpret_cast<void*>(OpSchemaClear)},
+      {.slot = 0, .pfunc = nullptr},
+  };
+  nb::class_<OpSchema> op_schema(defs, "OpSchema", "Schema of an operator.", nb::type_slots(op_schema_type_slots));
 
   // Define the class enums first because they are used as default values in function definitions
   nb::enum_<OpSchema::FormalParameterOption>(op_schema, "FormalParameterOption", nb::is_arithmetic())
@@ -447,7 +634,8 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
       .def_prop_ro("attributes", &OpSchema::attributes)
       .def_prop_ro("inputs", &OpSchema::inputs)
       .def_prop_ro("outputs", &OpSchema::outputs)
-      .def_prop_ro("has_type_and_shape_inference_function", &OpSchema::has_type_and_shape_inference_function)
+      .def_prop_ro(
+          "has_type_and_shape_inference_function", &OpSchema::has_type_and_shape_inference_function, nb::lock_self())
       .def_prop_ro("has_data_propagation_function", &OpSchema::has_data_propagation_function)
       .def_prop_ro("type_constraints", &OpSchema::typeConstraintParams)
       .def_prop_ro("node_determinism", &OpSchema::GetNodeDeterminism)
@@ -506,14 +694,38 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
           })
       .def(
           "set_type_and_shape_inference_function",
-          [](OpSchema& op, std::function<void(InferenceContext*)> func) -> OpSchema& {
-            // Move nanobind's guarded Python-callable wrapper into the registered
-            // inference function so it remains valid after this binding returns.
-            auto wrapper = [func = std::move(func)](InferenceContext& ctx) { func(&ctx); };
-            return op.TypeAndShapeInferenceFunction(wrapper);
+          [](OpSchema& op, const nb::object& func) -> OpSchema& {
+            if (func.is_none()) {
+              return op.TypeAndShapeInferenceFunction(nullptr);
+            }
+            if (!PyCallable_Check(func.ptr())) {
+              throw nb::type_error("Expected a callable or None for type and shape inference function.");
+            }
+            auto cell = std::make_shared<PyInferenceCallbackCell>(func.ptr());
+            PyCallbackRegistry::Instance().Track(cell);
+            // std::function move-assign swaps before destroying the old target,
+            // keeping `op` valid if a replaced callback's __del__ re-enters it.
+            return op.TypeAndShapeInferenceFunction(PyInferenceCallable{std::move(cell)});
           },
+          nb::arg("func").none(),
+          nb::lock_self(),
           nb::rv_policy::reference_internal)
-      .def("get_type_and_shape_inference_function", &OpSchema::GetTypeAndShapeInferenceFunction);
+      .def(
+          "get_type_and_shape_inference_function",
+          [](const OpSchema& op) -> nb::object {
+            const auto& fn = op.GetTypeAndShapeInferenceFunctionRef();
+            if (const auto* py_cb = fn.target<PyInferenceCallable>()) {
+              if (py_cb->cell != nullptr) {
+                nb::object target = py_cb->cell->LockAndGet();
+                if (target.is_valid()) {
+                  return target;
+                }
+              }
+              return nb::cast(InferenceFunction{dummyInferenceFunction});
+            }
+            return nb::cast(op.GetTypeAndShapeInferenceFunction());
+          },
+          nb::lock_self());
 
   defs.def(
           "has_schema",
@@ -855,6 +1067,16 @@ NB_MODULE(onnx_cpp2py_export, onnx_cpp2py_export) {
   printer.def("function_to_text", ProtoBytesToText<FunctionProto>);
   printer.def("graph_to_text", ProtoBytesToText<GraphProto>);
   printer.def("node_to_text", ProtoBytesToText<NodeProto>);
+
+  // Release all tracked Python inference callbacks while Python is still alive
+  // (atexit runs LIFO before module teardown and final GC), avoiding leaks from
+  // callbacks retained by OpSchemaRegistry or module-level cycles.
+  // Caveat: user atexit handlers registered before `import onnx` execute after
+  // this cleanup has cleared callbacks.
+  // Lifetime safety during later C++ static destruction is handled by
+  // nb::is_alive() inside PyInferenceCallbackCell::Clear().
+  nb::module_::import_("atexit").attr("register")(
+      nb::cpp_function([] { PyCallbackRegistry::Instance().ReleaseAll(); }));
 }
 
 } // namespace ONNX_NAMESPACE
