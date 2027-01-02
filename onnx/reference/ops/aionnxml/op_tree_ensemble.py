@@ -5,6 +5,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from onnx.reference.ops.aionnxml._common_classifier import (
+    logistic,
+    probit,
+    softmax,
+    softmax_zero,
+)
 from onnx.reference.ops.aionnxml._op_run_aionnxml import OpRunAiOnnxMl
 
 if TYPE_CHECKING:
@@ -141,7 +147,7 @@ class TreeEnsemble(OpRunAiOnnxMl):
         leaf_targetids,
         leaf_weights,
         tree_roots,
-        post_transform=PostTransform.NONE,  # noqa: ARG002
+        post_transform=PostTransform.NONE,
         aggregate_function=AggregationFunction.SUM,
         nodes_hitrates=None,  # noqa: ARG002
         nodes_missing_value_tracks_true=None,
@@ -264,5 +270,14 @@ class TreeEnsemble(OpRunAiOnnxMl):
                 raise NotImplementedError(
                     f"aggregate_transform={aggregate_function!r} not supported yet."
                 )
+
+        if post_transform == PostTransform.SOFTMAX:
+            softmax(result)
+        elif post_transform == PostTransform.LOGISTIC:
+            result[...] = logistic(result)
+        elif post_transform == PostTransform.SOFTMAX_ZERO:
+            softmax_zero(result)
+        elif post_transform == PostTransform.PROBIT:
+            result[...] = probit(result)
 
         return (result,)
